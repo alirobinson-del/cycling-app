@@ -23,7 +23,7 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 
 ## Rider
 - Under 35: standard recovery rules (3:1 by default).
-- No TT bike: TTs are ridden on the road bike, so one threshold.
+- No TT bike and no clip-ons: TTs are ridden on standard road bars, so one threshold with no aero adjustment.
 - FTP: auto-detected from outdoor efforts, short tests only when data is thin, and manual override always available.
 - All sessions are ridden outdoors.
 - Feedback: post-ride RPE only. No morning check-in.
