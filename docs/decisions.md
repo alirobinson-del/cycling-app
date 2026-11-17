@@ -1,0 +1,35 @@
+# Design decisions log
+
+Decisions agreed so far, in order. Evidence lives in `reports/Cycling training app evidence review.md`.
+
+## Product
+- Single user (Ali). Installable phone web app (PWA).
+- Hosting: Supabase (data, scheduled jobs) + Vercel (web app).
+- Claude API budget: £5–20/month. Top model for block planning and weekly review, cheaper model for chat and debriefs, prompt caching.
+
+## Data and integrations
+- Intervals.icu is the data hub (personal API key).
+- Bolt 2 syncs rides directly to Intervals.icu. Strava is social only: its API policy (from 1 June 2026) bans Strava data in AI applications.
+- History backfill from Strava bulk export, not the API.
+- Planned workouts go to the Bolt via Intervals.icu "upload planned workouts" to Wahoo. Power as % FTP, no ramps, single target type.
+
+## Goals and plans
+- Catalogue of ~12-week plans: FTP/threshold, TT (10/25/50), short climbs (<8 min), long climbs (>8 min), sprint/crit/road race. Seasons can chain (winter W/kg, summer TTs).
+- The app recommends weekly hours per goal. Commute is excluded from plan hours, but its load counts in fatigue.
+- Intensity distribution: evidence decides (pyramidal in base, moving towards polarised before racing).
+- Plan engine: code sets block structure, load limits, recovery weeks and taper. Claude designs the weeks and picks and tailors sessions from a research-backed library, and explains each choice. No invented formats.
+- Adapts to: missed or failed sessions, fitness/fatigue/form.
+- Availability: a weekly template, with changes made through chat. Gym days are recorded so key sessions are spaced from heavy legs; the gym programme itself is out of scope.
+
+## Rider
+- Under 35: standard recovery rules (3:1 by default).
+- No TT bike: TTs are ridden on the road bike, so one threshold.
+- FTP: auto-detected from outdoor efforts, short tests only when data is thin, and manual override always available.
+- All sessions are ridden outdoors.
+- Feedback: post-ride RPE only. No morning check-in.
+
+## Coach and experience
+- Coach persona: a direct sports scientist.
+- Home screen leads with today's session.
+- Engagement: goal projection, post-ride debrief, streaks and badges, a modern fun UI (frontend-design skill).
+- Out of v1: route- and wind-aware sessions, HRV and sleep data, calendar sync, multiple users, a native app.
