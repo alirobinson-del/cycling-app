@@ -33,3 +33,9 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - Home screen leads with today's session.
 - Engagement: goal projection, post-ride debrief, streaks and badges, a modern fun UI (frontend-design skill).
 - Out of v1: route- and wind-aware sessions, HRV and sleep data, calendar sync, multiple users, a native app.
+
+## UI direction (mockups: https://claude.ai/artifact/Cd1qy4tdG6KVRc9uem9N7M)
+- Look: dark and data-rich, with power-zone colours and monospaced numbers.
+- Plan picking: a catalogue of plan cards, fine-tuned through chat. The setup screen shows recommended hours against chosen hours.
+- Rewards: key-session streak (counted weekly, so rest days never break it), power PBs, block milestone badges, and a 0–100 execution score per session.
+- Chat changes appear as a before/after card with the effect on load, and need Accept before anything moves.
