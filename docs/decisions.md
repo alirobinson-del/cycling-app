@@ -15,7 +15,10 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 
 ## Goals and plans
 - Catalogue of ~12-week plans: FTP/threshold, TT (10/25/50), short climbs (<8 min), long climbs (>8 min), sprint/crit/road race. Seasons can chain (winter W/kg, summer TTs).
-- The app recommends weekly hours per goal. Commute is excluded from plan hours, but its load counts in fatigue.
+- The app recommends weekly hours per goal. Commutes (about 30 min, RPE 2, not daily) are too light to matter and aren't auto-detected; the rider can tag them in one tap. Some sessions are planned as an extended commute on days the rider marks "commute ride available".
+- The plan is a rolling 14-day horizon: days 1–7 are committed to Intervals.icu and the Bolt, and days 8–14 are a visible draft. It extends nightly and re-plans on triggers.
+- Races and fast group rides are added whenever they come up. Group rides can be marked "key" (arrive fresh, counts as a key session) or "train-through".
+- Intervals.icu: free plan for now.
 - Intensity distribution: evidence decides (pyramidal in base, moving towards polarised before racing).
 - Plan engine: code sets block structure, load limits, recovery weeks and taper. Claude designs the weeks and picks and tailors sessions from a research-backed library, and explains each choice. No invented formats.
 - Adapts to: missed or failed sessions, fitness/fatigue/form.
