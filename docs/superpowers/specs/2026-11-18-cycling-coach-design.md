@@ -11,11 +11,11 @@ A phone-first web app (installable PWA) that plans and adapts 12-week cycling tr
 **Primary job:** on any day, tell the rider the one session that moves them towards their goal, put it on the Bolt, and explain why.
 
 **Success looks like:**
-- Every planned session reaches the Bolt by 06:00 on the day, without manual steps.
-- Every completed ride gets a debrief within 10 minutes of upload.
+- Every planned session reaches the Bolt by 06:00 Europe/London on the day, without manual steps.
+- Every completed ride gets a debrief within 10 minutes of reaching Intervals.icu.
 - No planned week ever breaks a coded safety limit (section 7).
 - The app shows its own track record: projected versus actual threshold change at the end of each block.
-- Running cost under £20 a month, all in.
+- Running cost under £20 a month, all in. Hosting stays on the free tiers (Supabase Free, Vercel Hobby), so the spend is Claude (about £5–10) plus an optional Intervals.icu Supporter plan (about £3). Supabase Pro ($25) would break the budget, so it's out unless the free limits bite.
 
 **Not in v1:** HRV or sleep data, morning readiness check-in, calendar sync, route or wind-aware sessions, TT-bike logic, nutrition and body composition, multiple users, native iOS app, gym programming (only gym days are recorded).
 
@@ -39,10 +39,12 @@ A phone-first web app (installable PWA) that plans and adapts 12-week cycling tr
 ┌──────────────────────── Supabase (EU region) ───────────────────────────┐
 │ Postgres: plan, sessions, activities, debriefs, chat, audit, predictions│
 │ Edge Functions (Deno, TypeScript):                                      │
-│   intervals-webhook  sync-nightly  plan-block  plan-week  adapt         │
-│   debrief  coach-chat  push-workouts                                    │
-│ pg_cron: nightly sync 02:30, workout push 04:30, Sunday review 18:00     │
-│ Secrets: INTERVALS_API_KEY, ANTHROPIC_API_KEY (never sent to browser)   │
+│   intervals-webhook  poll-activities  sync-nightly  job-worker          │
+│   coach-chat  plan-api (UI actions)                                     │
+│ jobs table + pg_cron: job-worker every minute, hourly scheduler that    │
+│   fires local-time jobs (Europe/London), activity poll every 10 min     │
+│ Secrets: INTERVALS_API_KEY, ANTHROPIC_API_KEY, WEBHOOK_SECRET, VAPID    │
+│   (set once with the Supabase CLI; never sent to the browser)           │
 └──────┬──────────────────────────────┬───────────────────────────────────┘
        │ REST (basic auth API_KEY)    │ Messages API (@anthropic-ai/sdk)
        ▼                              ▼
@@ -62,6 +64,9 @@ A phone-first web app (installable PWA) that plans and adapts 12-week cycling tr
 - **All third-party calls run in Edge Functions.** The browser only talks to Supabase. Keys live in Supabase secrets.
 - **Static PWA on Vercel.** No server rendering is needed. Vite keeps the build simple, and the PWA installs to the iPhone home screen.
 - **Single user, still authenticated.** Supabase magic-link auth for one email, with row-level security on every table, so a leaked URL exposes nothing.
+- **Long work runs as jobs.** Supabase Edge Functions have a wall-clock limit of about 150 s on the free tier, so every Claude call and every multi-step pipeline (plan, adapt, debrief) is a row in `jobs`. `job-worker` runs one step per call, then hands over to the next step or a retry. Webhooks return 200 at once and only enqueue a job. Chat is the exception, because it streams within one call; tool loops are capped at 6 steps.
+- **One write path.** Only `commitPlanChange` can write to the Intervals.icu calendar (section 4.6). Nothing else has write access.
+- **Time zones.** pg_cron runs in UTC, so one hourly scheduler job checks Europe/London local time and enqueues daily and weekly jobs. That keeps 04:30 and Sunday 18:00 correct through BST changes.
 
 ## 4. Components
 
@@ -74,9 +79,16 @@ Each unit has one job and a typed interface, and can be tested on its own.
 - All timestamps are UTC internally. Converted to Europe/London only in the UI.
 
 ### 4.2 Sync
-- `intervals-webhook`: receives ACTIVITY_ANALYZED. Idempotent on activity id, because Intervals.icu can deliver the same webhook more than once. Stores the activity, then queues analysis and a debrief.
-- `sync-nightly` (02:30): reconciles the last 14 days of activities, wellness and events, in case webhooks were missed.
-- **Commute tagging:** a ride is tagged as a commute when it starts and ends within 300 m of the saved home and work points, on a weekday, and is under 75 minutes. The rider can flip the tag in one tap, and the choice is stored. Commute load stays in fatigue but doesn't count towards plan hours or execution.
+- **`poll-activities` (every 10 minutes, 05:00–23:00 local) is the guaranteed path.** It lists new activities since the last cursor and enqueues `analyse` then `debrief` jobs. That meets the 10-minute debrief target without depending on webhooks.
+- **`intervals-webhook` is a faster path, if the M0 spike proves it works with a personal API key.**
+  - It needs `verify_jwt = false`, plus a shared-secret check.
+  - It only enqueues jobs, and is idempotent on activity id.
+- `sync-nightly` (02:30 local): reconciles the last 14 days of activities, wellness and events.
+- **Commute tagging (v1, simple):** a weekday ride under 75 minutes that starts 07:00–09:30 or 16:30–19:30 is *suggested* as a commute. The rider confirms or flips it in one tap on the activity, and the tag is written back to Intervals.icu's commute field.
+  - Commute load stays in fatigue (Intervals.icu's ATL).
+  - It doesn't count towards plan hours or execution.
+  - Its time in zone does count in the weekly intensity split.
+- **Commute forecast (validator input):** the trailing 4-week average of commute minutes, time in zone and load, by weekday.
 
 ### 4.3 Metrics engine (deterministic, `_shared/metrics.ts`)
 - Zones as % of FTP. A 3-zone model by time in zone is used for intensity-split checks: below 76% FTP, 76–95%, above 95%.
@@ -94,49 +106,85 @@ The fixed catalogue Claude chooses from. Each entry has:
 - `progression` rules (how to step up across weeks).
 - `terrain` (flat loop, steady climb, quiet sprint road), `outdoor_notes`, `abort_rules`.
 - `easier`, `harder`, `shorter` and `longer` variant ids, used for the one-tap swap buttons.
+- `is_key`: true for threshold, VO2, anaerobic, sprint, race-pace and test sessions, and for races. "Key session" in every rule means a session with `is_key`.
 
-v1 entries come from the evidence review: endurance (Z2, long ride, long ride with late efforts), tempo 3 × 10–3 × 20, threshold 2 × 20, 3 × 12, 1 × 40 race pace, 4 × 8, 5 × 6 at 105%, 30/15s, 40/20s, 5 × 4 min, 1–3 min anaerobic reps, 8–15 s sprints, 30 s sprints, surge sets, race simulation, openers, recovery spin, and an FTP check test (20-min). Sweet spot and over-unders are included but tagged weak.
+v1 entries are only those with a source in the evidence review:
+- endurance (Z2, long ride, long ride with late efforts)
+- tempo 3 × 10 to 3 × 20
+- threshold 2 × 20, 3 × 12 and 1 × 40 race pace
+- 4 × 8, 30/15s and 5 × 4 min
+- 1–3 min anaerobic reps, 8–15 s sprints and 30 s sprints
+- openers, recovery spin, and an FTP check test (20-min)
+
+Sweet spot and over-unders are included but tagged weak. Surge sets, race simulation, 40/20s and 5 × 6 at 105% are left out of v1, because their only support is practitioner practice. They can be added later, tagged weak, once the rider asks for them.
 
 ### 4.5 Plan engine
 Two stages: code builds the structure, then Claude fills it within limits.
 
-1. **Block skeleton (code, `plan-block`).** Input: goal type, event date or target date, weekly hours, availability template, gym days.
-   - Output: 12 weeks, each with a phase, target hours, target weekly load (TSS), a key-session budget and an intensity split.
-   - Default pattern: 3 build weeks then 1 easier week (weeks 4 and 8 at 60–70% of volume), then a taper of 10–14 days for an A-race.
-   - Hours come from the goal table in the evidence review, capped at a 10% weekly rise.
+1. **Block skeleton (code, `plan-block` job).** Input: goal type, event date or target date, weekly hours, availability template, gym days.
+   - Output: N weeks, each with a `week_type` (base, build, specialty, recovery, taper, race), target hours, target weekly load (TSS), a key-session budget and an intensity split.
+   - Default pattern for 12 weeks: 3 loading weeks then 1 recovery week (weeks 4 and 8 at 60–70% of volume), with the last 10–14 days as an A-race taper.
+   - Hours come from the goal table in the evidence review.
+   - **Short runway:** if the event is under 12 weeks away, base is cut first, then build. The minimum is 6 weeks (3 loading, 1 recovery, 2 taper and race). Under 6 weeks the app offers a "sharpen" mini-block of loading weeks and a taper only.
+   - **B-race:** a 3–5 day mini-taper with volume down about 30%. The race counts as that week's key session.
+   - **Overload week:** there's no separate type in v1. A HIT block week is out of scope, so rule 3 is simply "3 key sessions at most".
 2. **Week design (Claude, `plan-week`).** Runs at block start and every Sunday at 18:00 for the next week.
    - Input: skeleton week, availability, last 28 days of riding, current fitness/fatigue/form, FTP, recent debriefs, coach memory.
    - Claude returns a structured week (JSON schema): one entry per day, each with a library session id, parameters and a reason.
-3. **Validator (code).** Checks the week against every rule in section 7.
-   - On failure, the week goes back to Claude with the failed rules listed, up to 2 retries.
-   - If the week still fails, the engine falls back to the deterministic default week for that phase and logs it.
+3. **Validator (code).** A pure function, `validate(week, context) -> {ok, failures[]}`, checking every rule in section 7.
+   - Context includes the commute forecast, gym days with time of day, health flags, the skeleton and the last 6 weeks of actual load.
+   - On failure, a new job sends the week back to Claude with the failed rules listed, up to 2 retries.
+   - If the week still fails, the engine uses the deterministic default week for that `week_type`. Default weeks are stored templates, and they too must pass the validator in CI.
 4. **Workout compiler.** Turns each session into Intervals.icu workout text, using %FTP power steps, repeats and text cues only. No ramps and no mixed target types.
-   - Parses the text back and recalculates its load; any mismatch blocks upload.
-   - Writes with `events/bulk?upsert=true`, using a stable `external_id` of the form `block-week-day-session`.
-5. **Push.** Intervals.icu's Wahoo upload sends the next 7 days. `push-workouts` (04:30) checks each event's sync status and flags the session card if it hasn't reached Wahoo.
+   - It parses the text back and recalculates load; a gap of more than 5% blocks the write.
+   - Stable `external_id` of the form `block-week-day-slot`.
+5. **Commit.** Every write goes through `commitPlanChange` (4.6), which upserts with `events/bulk?upsert=true`.
+6. **Bolt delivery.** Intervals.icu's Wahoo upload sends the next 7 days. The app shows "Planned" until delivery can be confirmed. If the M0 spike finds a sync status in the API, a 05:15 local check turns the card to "On your Bolt", or to "Not on your Bolt yet" with instructions to open the Wahoo app and sync. If the API has no sync status, the card says "Planned, syncs to your Bolt overnight" and never claims delivery.
 
-### 4.6 Adaptation engine (`adapt`)
-Triggers and what each one does:
+### 4.6 The single write path and the adaptation engine
+
+**`commitPlanChange(before, after, rule, approver)`** is the only code that can write planned events to Intervals.icu.
+- It runs four steps in order: validate the whole affected week (`after` plus the rest of that week), compile and round-trip, upsert, then log to `plan_changes`.
+- It is called by every route:
+  - plan-week and plan-block
+  - adapt
+  - default weeks
+  - the one-tap easier, harder, shorter and longer swaps
+  - accepted chat proposals
+  - manual edits from the Plan screen
+- Accepting a chat change **re-validates against the current plan**. If the plan has moved on since the proposal, the card says the change is out of date and asks the coach to re-propose.
+- The Intervals.icu write helper is not exported from any other module, and a lint rule enforces this.
+
+**Adaptation (`adapt` job).** Triggers and what each one does:
 
 | Trigger | Response | Needs approval? |
 |---|---|---|
 | Key session missed | Move it within the week if gym and recovery spacing still hold, otherwise drop it. Never put two key sessions on back-to-back days. | No. Auto-apply and log, with a card in Coach. |
 | Key session failed (execution under 60, or abort rule fired) | Repeat it next week at the same level, or step it down one level after two fails | No, logged |
 | Form below −25 | Warn on Today, and offer a swap to easier | Rider taps |
-| Form below −30 (outside a planned overload week) | Block added load and swap the next key session for endurance | No, logged |
-| Rider reports illness, injury or pain (chat or a button) | Freeze load increases and FTP rises. After 3 or more days off, the first session back is easy and the next key session runs at about 80%. | No |
+| Form below −30 | Block added load and swap the next key session for endurance | No, logged |
+| Rider reports illness, injury or pain (chat or the "I'm unwell" button) | Create a `health_flags` row and freeze load increases and FTP rises. The freeze lifts only when the rider taps "I'm cleared" on Today, which the coach also offers after 3 days. After 3 or more days off, the first session back is easy and the next key session runs at about 80%. | No |
 | Chat request from the rider | Claude proposes a change, the validator checks it, and it's shown as a before/after card | Yes, always |
 | Block-level changes (goal, date, hours, phase) | Rebuild the skeleton from today | Yes, always |
 | Small deviations (an extra easy ride, a session within ±10% of planned load) | Nothing | n/a |
 
-Scope: re-plan only the rest of this week and next week. Every change is written to `plan_changes`, with the before and after, the reason, the rule that triggered it and who approved it.
+Scope: re-plan only the rest of the current week, plus next week if Sunday's job has already created it. Every change is written to `plan_changes`, with the before and after, the reason, the rule that triggered it and who approved it.
+
+"Form" means Intervals.icu's absolute TSB (fitness minus fatigue), not the percentage view.
 
 ### 4.7 Coach chat (`coach-chat`)
 - Claude has read tools: `get_today`, `get_week(offset)`, `get_activity(id)`, `get_fitness(range)`, `get_power_bests(range)`, `get_block`, `get_memory`.
 - It has one write tool: `propose_change`. It never writes to the plan directly. The validator checks each proposal, which comes back as a change card with Accept and Keep original.
-- **Number rule:** every number the coach states must come from a tool result. Anything else is labelled "estimate, not measured". The system prompt forbids inventing measurements, and the app checks numbers in replies against the tool results and flags any that don't match.
+- **Number rule (all routes: chat, debrief, plan reasons):** every number the model states must come from data it was given. Anything else is labelled "estimate, not measured". This is enforced in two layers.
+  - **Structured routes (debrief, plan reasons):** the model returns text with placeholders such as `{rep4_avg_w}` that name fields in the facts JSON. The app fills them in, so it can't show a number that isn't in the data.
+  - **Chat (streamed):** after the stream ends, a checker pulls out every number and matches it against the turn's tool results.
+    - Rounding is allowed (to the stated precision), and units are normalised (W, W/kg, %, min:s, km).
+    - Derived values are recomputed from listed inputs: W/kg, % change and differences.
+    - An unmatched number gets a small "not from your data" marker added beside the message. This only flags the number; it doesn't block the message.
+    - Unmatched rates are logged and tracked in the evals.
 - **Persona:** blunt sports scientist. Bluntness is for measured facts and evidence grades, and it holds firm on safety limits. When evidence is weak, it says so.
-- **Memory:** `coach_memory` holds durable facts (injuries, preferences, race dates, what the rider said about life load). Claude can propose a memory item through a tool, and the rider can see and delete every item. Each chat sends the profile, the current block, a 14-day summary and the memory items. Threads older than 20 turns are summarised.
+- **Memory (v1):** `coach_memory` holds durable facts (injuries, preferences, race dates, life load). The rider adds or edits items on a Memory screen. Claude can suggest one with a "Remember this?" chip, but nothing is saved without a tap.
+- **Context:** each chat sends the profile, the current block, a 14-day summary and active memory items. The history is never edited in place. After 20 turns, the app starts a new thread seeded with a summary, so cached prefixes and thinking blocks stay valid.
 
 ### 4.8 Debrief (`debrief`)
 1. The metrics engine produces a facts JSON: reps against targets, execution score, decoupling, bests, plausibility flags and commute flag.
@@ -145,29 +193,36 @@ Scope: re-plan only the rest of this week and next week. Every change is written
 4. RPE entered after the ride is stored and fed into the next week's design.
 
 ### 4.9 Progress, projection and rewards
-- **Projection:** central range of +2–5% threshold over 12 weeks, adjusted by adherence so far. The app refuses to show a projection above +8%.
-   - Every projection is stored in `predictions`. At block end, the app shows predicted against actual.
-- **FTP:** taken from Intervals.icu's eFTP, after the rider accepts it. It can go down as well as up, with the evidence shown. Manual override is always available.
+- **Projection:** start FTP × (1.02 to 1.05) at block end.
+   - Each missed key session takes 0.25 percentage points off both ends.
+   - The app never shows more than +8%.
+   - Every projection is stored in `predictions`, and at block end the app shows predicted against actual.
+- **FTP:** taken from Intervals.icu's eFTP when it moves by 2% or more, and the rider accepts the change. It can go down as well as up, with the evidence shown. Manual override is always available. An FTP check test is scheduled only if eFTP hasn't been refreshed by a hard effort for 6 weeks.
 - **Streak:** consecutive weeks with all key sessions done and the rest day kept. Rest days never break it.
 - **Badges:** phase complete, perfect recovery week, taper kept, streak milestones (4, 8, 12 weeks), PB at a tracked duration, block complete. Never for raw volume.
 - **Cues:** reward events (`pb`, `badge`, `plan_built`) are emitted to the client, which plays the cues in `docs/motion-sound-touch.md`.
 
 ### 4.10 Notifications
 - Opt-in web push. iOS supports it for installed PWAs.
-- Two types only: "Debrief ready" after a ride, and "Week 2 is on your Bolt" on Sunday evening. No reminders and no nagging.
+- Two types only: "Debrief ready" after a ride, and "Week N is planned" on Sunday evening. No reminders and no nagging.
+- VAPID keys are stored as secrets, and subscriptions live in `push_subscriptions`.
 
 ## 5. Data model (Postgres)
 
 | Table | Key fields |
 |---|---|
-| `profile` | ftp, ftp_source, weight_kg, max_hr, home_point, work_point, tz, sound_on |
+| `profile` | ftp, ftp_source, weight_kg, max_hr, commute_windows, tz, sound_on |
 | `availability_template` | weekday, max_minutes, notes |
 | `availability_override` | date, max_minutes or unavailable, source (chat or UI) |
-| `gym_days` | weekday or date, type (heavy legs, upper body) |
+| `gym_days` | weekday or date, type (heavy legs, upper body), time (morning, evening) |
+| `health_flags` | kind (ill, injured, pain), note, started_at, cleared_at |
+| `default_weeks` | week_type, goal_type, sessions json (validated in CI) |
+| `jobs` | kind, payload, status, attempts, run_after, last_error |
+| `push_subscriptions` | endpoint, keys, created_at |
 | `goals` | type (ftp, tt10, tt25, tt50, short_climb, long_climb, sprint_crit_road), target value, target date, priority A/B |
 | `blocks` | goal_id, start_date, weeks, hours, status |
 | `block_weeks` | block_id, week_no, phase, target_hours, target_tss, key_budget, split |
-| `planned_sessions` | date, library_id, params, reason, external_id, intervals_event_id, wahoo_status, status (planned, done, missed, swapped) |
+| `planned_sessions` | date, slot, library_id, params, reason, is_key, external_id, intervals_event_id, delivery (planned, on_bolt, not_on_bolt, unknown), status (planned, done, missed, swapped) |
 | `activities` | intervals_id, start_utc, duration, tss, np, if, is_commute, has_power, raw summary json |
 | `activity_analysis` | activity_id, planned_session_id, facts json, execution_score, flags |
 | `debriefs` | activity_id, verdict json, model, tokens, created_at |
@@ -183,44 +238,55 @@ Row-level security on everything is keyed to the one user id. No Strava data is 
 
 ## 6. Claude usage
 
-- **Model:** `claude-opus-5-5` on every route, with effort tuned per route. Adaptive thinking is always on with this model; effort is the control.
-- **SDK:** `@anthropic-ai/sdk` in Deno Edge Functions. Streaming for chat, with `finalMessage()` on the other routes. Server-side `fallbacks: "default"` handles refusals.
+- **Models (as agreed in decisions.md: top model for planning, cheaper models day to day):**
 
-| Route | Effort | Output | Calls a month (est.) |
-|---|---|---|---|
-| plan-block | high | structured JSON | 1–2 |
-| plan-week (Sunday) | high | structured JSON | about 5 (plus retries) |
-| adapt (re-plan) | medium | structured JSON | about 8 |
-| debrief | low | structured JSON | about 30 |
-| coach-chat | medium | text + tools | about 100 turns |
+| Route | Model | Effort | Output | Calls a month (est.) |
+|---|---|---|---|---|
+| plan-block | `claude-opus-5-5` | high | structured JSON | 1–2 |
+| plan-week (Sunday) | `claude-opus-5-5` | high | structured JSON | about 5 (plus retries) |
+| adapt (re-plan) | `claude-opus-5-5` | medium | structured JSON | about 8 |
+| coach-chat | `claude-sonnet-5-5` | medium | text + tools, streamed | about 100 turns |
+| debrief | `claude-haiku-5-5` | medium | structured JSON with number placeholders | about 30 |
+
+- The model per route is config, not code. A route moves to a different model only if it passes the eval set (section 10). If Haiku's debriefs read as generic, debriefs move to Sonnet 5.5.
+- **SDK:** `@anthropic-ai/sdk` in Deno Edge Functions. Streaming for chat; `finalMessage()` everywhere else. Adaptive thinking (the default on these models) and an explicit effort setting on every call.
+- **Refusals:** on the Opus and Sonnet routes, the server-side fallback is on (beta header `server-side-fallback-2026-07-01` with `fallbacks: "default"`). Every route checks `stop_reason` before reading content, and Haiku handles refusals as a failure (section 9).
 
 - **Prompt caching:** tools, the system prompt (persona, rules summary, session library) and the profile form a stable prefix, with a cache breakpoint after it. Volatile data (dates, recent rides) goes after the breakpoint. Cache hits are checked via `usage.cache_read_input_tokens`.
-- **Cost estimate:** at $4 / $20 per million input/output tokens (cache reads $0.20), with thinking tokens billed as output, the rough working is:
-   - plan-week: about 7 calls at about $0.45 each, about $3.
-   - plan-block: about $1.
-   - adapt: about $2.
-   - debrief: about $2.
-   - chat: 100 turns, some with several tool calls, about $3–5.
-   - Total roughly $10–15 a month (about £8–12). These are estimates to be replaced by measured figures in M2. Every call is logged in `llm_usage`.
-   - The Progress screen's settings show month-to-date spend.
-   - A hard stop at £18 pauses non-essential calls (chat beyond 10 turns a day), and plan and debrief carry on.
-   - Dropping chat to Haiku 5.5 is a fallback switch the rider can choose; it's off by default.
-- **No forced tool choice** (not supported on this model). Tools are `strict: true`, and structured output uses `output_config.format`.
+- **Cost estimate (to be replaced by measured figures in M2):** thinking tokens are billed as output.
+   - **Opus 5.5 ($4 / $20 per million input/output tokens):** plan-week about $3, plan-block about $1, adapt about $2.
+   - **Sonnet 5.5 ($2 / $10):** chat about $2–3.
+   - **Haiku 5.5 ($0.10 / $0.50):** debriefs under $0.10.
+   - **Total:** about $8–10 a month (about £6–8).
+- **Spend cap:**
+   - Every call is logged in `llm_usage`.
+   - At £15 month-to-date, chat is limited to 10 turns a day.
+   - At £18, chat pauses until the month ends.
+   - Plan, adapt and debrief always run.
+   - A banner explains which limit applies.
+- **No forced tool choice** (not supported on these models). Tools are `strict: true`, and structured output uses `output_config.format`.
 
 ## 7. Safety rules (validator)
 
 The validator owns all of these, and Claude cannot override them. The evidence grade is in brackets.
 
-1. Planned weekly CTL rise ≤ 5 by default, never above 8, and no more than 2 consecutive weeks above 6. (weak)
-2. Form warning below −25, and extra load blocked below −30 outside a planned overload week. (weak)
-3. 2 key sessions a week, 3 at most in build weeks. At most one 5-session HIT week in any 4 weeks. A race counts as a key session. (moderate)
-4. Time in the middle zone (76–95% FTP) ≤ 25% of weekly ride time, and phase splits as in the evidence review: base 80–85/10–15/3–7, build 75–80/10–15/8–12, race 75–80/5–10/12–18. (strong to moderate)
+All load comparisons use planned sessions plus the commute forecast. "Reference week" means the most recent loading week (base, build or specialty), so recovery and taper weeks never set the baseline.
+
+1. Projected CTL rise ≤ 5 per loading week by default, never above 8, and no more than 2 consecutive weeks above 6. Measured from the start of the reference week, so the return after a recovery week is checked against the last loading week. (weak)
+2. Form warning below −25, and extra load blocked below −30. (weak)
+3. 2 key sessions a week, 3 at most in build and specialty weeks, 1 in recovery weeks. A race counts as a key session. (moderate)
+4. Time in the middle zone (76–95% FTP) ≤ 25% of weekly ride time, commutes included, with phase splits as in the evidence review: base 80–85/10–15/3–7, build 75–80/10–15/8–12, race 75–80/5–10/12–18. The split bands are checked within ±5 points. (strong to moderate)
 5. At least one rest day, or one day of 45 minutes or less of very easy riding, every week. (weak)
-6. Planned hours rise no more than 10% week on week. Every session fits its day's available minutes. (weak)
+6. Planned hours rise no more than 10% above the reference week. Recovery and taper weeks are exempt, and the week after a recovery week may return to the reference week's hours. Every session fits its day's available minutes. (weak)
 7. No two key sessions on back-to-back days. (practice)
-8. Gym spacing: no sprint session within 48 h after heavy legs, and no VO2 or anaerobic session within 24 h. The day after heavy legs defaults to easy. No heavy legs in the last 7–10 days before an A-race. (weak to moderate)
+8. Gym spacing, using gym time of day (morning or evening): (weak to moderate)
+   - No sprint session within 48 h after heavy legs, and no VO2 or anaerobic session within 24 h.
+   - If the gym comes first on a day, that day's ride is easy.
+   - The day after heavy legs defaults to easy.
+   - The app warns if more than two heavy-legs days are logged in a week, and if any fall in the last 7 days before an A-race. It only warns, because the rider owns the gym programme.
+   - Upper-body-only days carry no restrictions.
 9. Recovery weeks 4 and 8 at 60–70% of volume, with one short key session. (weak)
-10. Taper for an A-race: 10–14 days, volume down 40–50%, intensity kept, ride frequency down no more than 20%. (strong)
+10. Taper for an A-race: 10–14 days, volume down 40–50%, intensity kept, ride frequency down no more than 20%. B-race: 3–5 days, volume down about 30%. (strong / weak)
 11. Weekly long ride of 3–5 h when the week totals 12 h or more. From build onwards, one session a week puts key efforts after 16–27 kJ/kg of work. (moderate)
 12. Illness or injury freeze, as in 4.6. (consensus)
 13. Every workout compiles to valid Intervals.icu text and its recalculated load matches within 5%. (engineering)
@@ -230,37 +296,38 @@ The validator owns all of these, and Claude cannot override them. The evidence g
 
 **Onboarding (one-off, about 15 minutes):**
 1. Sign in by magic link.
-2. Paste the Intervals.icu API key; it's stored as a secret by an admin function.
+2. The Intervals.icu API key is set once as a Supabase secret with the CLI during setup (single user, so no in-app key entry). The app's checklist confirms the key works.
 3. In Intervals.icu, connect Wahoo with "Upload planned workouts" turned on. A checklist screen shows each step.
 4. Upload the Strava bulk export to Intervals.icu. The app links to the instructions.
-5. Confirm FTP, weight, home and work points, the weekly template and gym days.
+5. Confirm FTP, weight, the weekly template and gym days (with time of day).
 6. Choose a plan from the catalogue, then set the date and hours.
 
-**Daily:** 04:30 push check → Today shows the session and its Bolt status → ride → webhook → analysis → debrief, with push notification and RPE prompt → the week updates.
+**Daily:** 05:15 delivery check (if supported) → Today shows the session and its status → ride → poll or webhook → `analyse` job → `debrief` job, with push notification and RPE prompt → the week updates if adapt triggers.
 
-**Weekly (Sunday 18:00):** review the week → Claude designs next week → validator → compiler → upsert → push note "Week N is on your Bolt".
+**Weekly (Sunday 18:00 local):** review the week → `plan-week` job (Claude) → `commitPlanChange` → push note "Week N is planned".
 
-**Chat change:** the rider asks → Claude calls tools → `propose_change` → validator → change card → Accept → upsert → confirm cue.
+**Chat change:** the rider asks → Claude calls tools → `propose_change` → dry-run validation → change card → Accept → `commitPlanChange` (re-validates against the current plan) → confirm cue.
 
 ## 9. Failure handling
 
 | Failure | Behaviour |
 |---|---|
-| Intervals.icu down or 5xx | Retry with backoff. Writes are queued in `pending_writes` and replayed. The UI shows "Last synced 02:30" on a quiet banner. |
-| Workout not on the Bolt by 05:30 | Session card says "Not on your Bolt yet", with a one-tap "Retry sync" and a "Download .fit" fallback |
-| Webhook missed or sent twice | Nightly reconcile covers missed ones; duplicates are ignored |
+| Intervals.icu down or 5xx | The job retries with backoff. Failed commits stay as `jobs` rows and re-run `commitPlanChange` in full, re-validated, when Intervals.icu is back. The UI shows "Last synced 02:30" on a quiet banner. |
+| Workout not confirmed on the Bolt by 05:15 (if status is available) | The session card says "Not on your Bolt yet. Open the Wahoo app and sync." |
+| Webhook missed or sent twice | The 10-minute poll and nightly reconcile cover missed ones; duplicates are ignored by activity id |
 | Ride without power (meter dead) | HR-based summary only. No execution score, no FTP or PB update, and the debrief says why. |
 | Laps not pressed | Efforts are auto-detected from the file and matched to the plan, flagged "auto-matched" |
 | Power spike or bad data | Plausibility guard excludes it, and the debrief mentions it |
 | Claude timeout, overload or refusal | Server fallback model first. Plan: keep the current week, or use the deterministic default week. Debrief: show the facts card without a verdict and retry within an hour. Chat: say it plainly and keep the draft. |
 | Validator rejects 3 times | Deterministic default week for the phase, logged and shown as "Standard week, coach unavailable" |
-| Spend cap reached | Chat is limited, and plan and debrief carry on. A banner explains. |
+| Spend cap reached | £15: chat limited to 10 turns a day. £18: chat paused. Plan, adapt and debrief carry on. A banner explains. |
+| Edge Function time limit | Long work is split into one-step jobs. A job that times out is retried once, then marked failed and surfaced in Coach. |
 | Timezone or DST edge cases | UTC everywhere, Europe/London only at display. Tests cover the March and October changes. |
 | Offline on phone | Service worker serves the cached Today and the last debrief read-only |
 
 ## 10. Testing
 
-- **Unit tests:** the metrics engine (zones, rep matching, score), the validator (one test per rule, plus property tests that generate random weeks) and the workout compiler (round trip: compile, parse, recalculate load).
+- **Unit tests:** the metrics engine (zones, rep matching, score), the validator (pass and fail cases for each rule, including the week after recovery and taper edges), every default week template, `commitPlanChange` (no write without validation) and the workout compiler (round trip: compile, parse, recalculate load).
 - **Fixture rides:** synthetic power and HR streams for each session type, including dead power, missed laps, a spike and a commute.
 - **Claude evals:** about 25 scenarios across plan-week, adapt, debrief and chat (missed session, illness, a "give me a harder week" push, invented-number bait, a gym clash).
    - Pass means the validator passes, the rubric is met, and every number in the reply traces to a tool result.
@@ -270,7 +337,12 @@ The validator owns all of these, and Claude cannot override them. The evidence g
 
 ## 11. Milestones
 
-1. **M0 Foundations:** repo, Supabase project, auth, Intervals.icu client, nightly sync, history backfill check.
+1. **M0 Foundations and spike:** repo, Supabase project, auth, Intervals.icu client, jobs and the scheduler, 10-minute poll, nightly sync, history backfill check. The spike must prove or disprove these, and the spec is updated with the results:
+   - webhooks with a personal API key
+   - an event's Wahoo delivery status in the API
+   - whether edited events update on the Bolt or duplicate
+   - the commute field write-back
+   - real Edge Function run times for one Opus call
 2. **M1 Read-only coach:** Today shows Intervals.icu events, deterministic analysis and facts-only debriefs.
 3. **M2 Plan engine:** library, skeleton, Claude week design, validator, compiler, push to the Bolt. First real block starts here.
 4. **M3 Adaptation and chat:** adapt triggers, coach chat with tools, change cards, memory.
@@ -279,7 +351,10 @@ The validator owns all of these, and Claude cannot override them. The evidence g
 
 ## 12. Open questions
 
-1. Commute tagging by home and work geofence: are the routes consistent enough, or should commutes always be tagged by hand?
-2. A-race calendar for 2027: which events, and is any of them a B-race?
-3. Intervals.icu Supporter plan ($4 a month): not needed for the API today, but may be if rate limits tie to supporter status. Worth paying as insurance?
-4. Should chat changes under about 10% of a day's load auto-apply, or must every chat change be accepted? The current design says always accept.
+1. A-race calendar for 2027: which events, and is any of them a B-race?
+2. Intervals.icu Supporter plan ($4 a month): not needed for the API today, but may be if rate limits tie to supporter status. Worth paying as insurance?
+3. Should chat changes under about 10% of a day's load auto-apply, or must every chat change be accepted? The current design says always accept.
+4. Commute time windows (07:00–09:30, 16:30–19:30): are these right for your commute?
+
+## 13. Deferred from v1 (on review)
+Geofence commute detection, a separate queue for failed Intervals.icu writes (jobs plus upsert cover it), property-based tests, a spend dashboard UI (a log query is enough), a model toggle UI, memory written by Claude without a tap, a .fit download fallback, HIT block weeks, and the practitioner-only sessions listed in 4.4.
