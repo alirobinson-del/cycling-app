@@ -1,6 +1,6 @@
 # Personal AI cycling coach: design spec
 
-Status: draft for review, 18 November 2026
+Status: approved by Ali, 18 November 2026
 Owner: Ali (the only user)
 Related: `docs/decisions.md`, `docs/motion-sound-touch.md`, `reports/Cycling training app evidence review.md`, mockups at https://claude.ai/artifact/Cd1qy4tdG6KVRc9uem9N7M
 
@@ -380,13 +380,12 @@ All load comparisons use planned sessions and events (expected load). "Reference
 
 ## 12. Open questions
 
-Settled with the rider on 18 November:
+Settled with the rider on 18 November (no open questions remain):
 - Races are added during 2027 as they come up. There is no fixed calendar.
 - Intervals.icu stays on the free plan for now.
 - Commutes are short and easy, so the app doesn't try to detect them.
 
-Still open:
-1. Should chat changes under about 10% of a day's load auto-apply, or must every chat change be accepted? The current design says always accept.
+- Every chat change needs Accept. There's no auto-apply from chat.
 
 ## 13. Deferred from v1 (on review)
 Automatic commute detection (geofence or time windows), a separate queue for failed Intervals.icu writes (jobs plus upsert cover it), property-based tests, a spend dashboard UI (a log query is enough), a model toggle UI, memory written by Claude without a tap, a .fit download fallback, HIT block weeks, and the practitioner-only sessions listed in 4.4.

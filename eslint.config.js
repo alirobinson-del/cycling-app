@@ -1,0 +1,16 @@
+import js from "@eslint/js";
+import tseslint from "typescript-eslint";
+
+export default tseslint.config(
+  { ignores: ["node_modules", "dist", "research_notes", "reports"] },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    // Spec 4.6: only the commit path may import the Intervals.icu write helper.
+    files: ["**/*.ts"],
+    ignores: ["supabase/functions/_shared/commit.ts", "supabase/functions/_shared/intervals-write.ts"],
+    rules: {
+      "no-restricted-imports": ["error", { patterns: [{ group: ["**/intervals-write*"], message: "Only commit.ts may write to Intervals.icu (spec 4.6)." }] }]
+    }
+  }
+);
