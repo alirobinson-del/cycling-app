@@ -1,0 +1,138 @@
+// Block skeleton (spec 4.5 step 1): week types, target hours, key budgets and splits.
+
+import { addDays, daysBetween, weekStart } from "./dates";
+import type { WeekType } from "./types";
+
+export type GoalType = "ftp" | "tt10" | "tt25" | "tt50" | "short_climb" | "long_climb" | "sprint_crit_road";
+
+/** Build-week hours by goal (evidence review, hours table). Commutes excluded. */
+export const HOURS_BY_GOAL: Record<GoalType, [number, number]> = {
+  ftp: [10, 13],
+  tt10: [10, 12],
+  tt25: [10, 12],
+  tt50: [12, 14],
+  short_climb: [11, 14],
+  long_climb: [11, 15],
+  sprint_crit_road: [11, 15],
+};
+
+export interface Split {
+  low: number;
+  mid: number;
+  high: number;
+}
+
+/** Target intensity split in % of time (spec rule 4). */
+export const SPLIT_BY_TYPE: Record<WeekType, Split | null> = {
+  base: { low: 82.5, mid: 12.5, high: 5 },
+  build: { low: 77.5, mid: 12.5, high: 10 },
+  specialty: { low: 77.5, mid: 7.5, high: 15 },
+  recovery: null,
+  taper: null,
+  race: null,
+};
+
+export const KEY_MAX_BY_TYPE: Record<WeekType, number> = {
+  base: 3,
+  build: 3,
+  specialty: 3,
+  recovery: 1,
+  taper: 3,
+  race: 3,
+};
+
+export interface SkeletonWeek {
+  weekNo: number;
+  start: string; // Monday
+  type: WeekType;
+  targetHours: number;
+  keyDefault: number;
+}
+
+export interface SkeletonInput {
+  goal: GoalType;
+  start: string; // any day; the block starts on that week's Monday
+  hours: number; // rider's chosen build-week hours
+  eventDate?: string; // A-race date, if the goal is an event
+  weeks?: number; // default 12; ignored when an event sets the length
+}
+
+export class SkeletonError extends Error {}
+
+/** Recommended hours, nudged to the low end if recent volume is lower (rule from evidence review). */
+export function recommendHours(goal: GoalType, recentWeeklyHours?: number): { low: number; high: number; suggested: number } {
+  const [low, high] = HOURS_BY_GOAL[goal];
+  const suggested = recentWeeklyHours === undefined ? Math.round((low + high) / 2) : Math.min(high, Math.max(low, Math.round(recentWeeklyHours * 1.1)));
+  return { low, high, suggested };
+}
+
+export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
+  if (input.hours < 4 || input.hours > 25) throw new SkeletonError(`Unrealistic hours: ${input.hours}`);
+  const first = weekStart(input.start);
+  let n: number;
+  if (input.eventDate) {
+    const days = daysBetween(first, input.eventDate);
+    if (days < 0) throw new SkeletonError("Event is before the block starts");
+    n = Math.min(12, Math.floor(days / 7) + 1); // the race week is the last week
+  } else {
+    n = input.weeks ?? 12;
+  }
+  if (n < 2) throw new SkeletonError("Block needs at least 2 weeks");
+
+  const types: WeekType[] = [];
+  const hasEvent = Boolean(input.eventDate);
+  const tail: WeekType[] = hasEvent ? (n >= 6 ? ["taper", "race"] : ["race"]) : ["recovery"];
+  const loading = n - tail.length;
+
+  if (hasEvent && n < 6) {
+    // Sharpen mini-block: loading weeks only, then race week (spec 4.5).
+    for (let i = 0; i < loading; i++) types.push("specialty");
+  } else {
+    // 3:1 loading/recovery; never put a recovery week immediately before the tail.
+    let run = 0;
+    for (let i = 0; i < loading; i++) {
+      if (run === 3 && i !== loading - 1) {
+        types.push("recovery");
+        run = 0;
+      } else {
+        types.push("build");
+        run++;
+      }
+    }
+    // Phase by mesocycle (runs of loading weeks between recovery weeks): the last is
+    // specialty, the one before build, earlier ones base. Base is cut first on short runways.
+    const mesos: number[][] = [[]];
+    types.forEach((t, i) => {
+      if (t === "recovery") mesos.push([]);
+      else mesos[mesos.length - 1]!.push(i);
+    });
+    const filled = mesos.filter((m) => m.length > 0);
+    filled.forEach((m, k) => {
+      const fromEnd = filled.length - k;
+      for (const i of m) types[i] = fromEnd === 1 ? "specialty" : fromEnd === 2 ? "build" : "base";
+    });
+  }
+  types.push(...tail);
+
+  const h = input.hours;
+  let mesoPos = 0;
+  return types.map((type, i) => {
+    let targetHours: number;
+    if (type === "recovery") {
+      targetHours = h * 0.65;
+      mesoPos = 0;
+    } else if (type === "taper") targetHours = h * 0.55;
+    else if (type === "race") targetHours = h * 0.45;
+    else {
+      targetHours = h * [0.9, 0.95, 1][Math.min(mesoPos, 2)]!;
+      mesoPos++;
+    }
+    return {
+      weekNo: i + 1,
+      start: addDays(first, i * 7),
+      type,
+      targetHours: Math.round(targetHours * 2) / 2,
+      keyDefault: type === "recovery" || type === "race" ? 1 : 2,
+    };
+  });
+}

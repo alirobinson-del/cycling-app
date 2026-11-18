@@ -1,0 +1,286 @@
+// The plan validator (spec 4.5 step 3 and section 7). Pure: validate(plan, context).
+// Claude proposes; this decides. Nothing reaches Intervals.icu without ok === true.
+
+import { addDays, daysBetween, range, weekStart } from "./dates";
+import { LIBRARY_BY_ID, ParamError, resolveParams } from "./library";
+import { addLoad, type LoadSummary, stepFitness, summarise, ZERO_LOAD } from "./metrics";
+import { KEY_MAX_BY_TYPE, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
+import type { GymDay, HealthFlag, Params, Slot, TrainingEvent, WeekType } from "./types";
+import { compileChecked, WorkoutError } from "./workout";
+
+export interface PlannedSessionInput {
+  date: string;
+  slot: Slot;
+  libraryId: string;
+  params: Params;
+}
+
+export interface ActualDay {
+  date: string;
+  minutes: number;
+  tss: number;
+  hadKey: boolean;
+}
+
+export interface ValidationContext {
+  today: string;
+  skeleton: SkeletonWeek[];
+  /** Available minutes per date; missing dates mean unavailable. */
+  availability: Record<string, number>;
+  gymDays: GymDay[];
+  events: TrainingEvent[];
+  healthFlags: HealthFlag[];
+  /** Completed days before `today` (at least the last 6 weeks). */
+  history: ActualDay[];
+  /** Fitness and fatigue at the start of `today` (from Intervals.icu). */
+  ctl: number;
+  atl: number;
+}
+
+export type Severity = "fail" | "warn";
+
+export interface Finding {
+  rule: number;
+  severity: Severity;
+  date?: string;
+  message: string;
+}
+
+export interface ValidationResult {
+  ok: boolean;
+  findings: Finding[];
+}
+
+interface DayLoad {
+  date: string;
+  load: LoadSummary;
+  keys: number;
+  energy: Set<string>;
+  sessions: PlannedSessionInput[];
+}
+
+const EVENT_ZONES = { low: 0.55, mid: 0.25, high: 0.2 };
+
+function isKeyEvent(e: TrainingEvent): boolean {
+  return e.kind === "race" || e.priority === "key";
+}
+
+function eventLoad(e: TrainingEvent): LoadSummary {
+  const m = e.expectedMinutes;
+  return { minutes: m, tss: e.expectedTss, zones: { low: m * EVENT_ZONES.low, mid: m * EVENT_ZONES.mid, high: m * EVENT_ZONES.high } };
+}
+
+function skeletonWeekFor(ctx: ValidationContext, date: string): SkeletonWeek | undefined {
+  const ws = weekStart(date);
+  return ctx.skeleton.find((w) => w.start === ws);
+}
+
+const LOADING: WeekType[] = ["base", "build", "specialty"];
+
+/** Most recent loading week that starts before `ws` (the reference week, spec section 7). */
+function referenceWeek(ctx: ValidationContext, ws: string): SkeletonWeek | undefined {
+  return [...ctx.skeleton].filter((w) => w.start < ws && LOADING.includes(w.type)).pop();
+}
+
+export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): ValidationResult {
+  const findings: Finding[] = [];
+  const fail = (rule: number, message: string, date?: string) => findings.push(date ? { rule, severity: "fail", message, date } : { rule, severity: "fail", message });
+  const warn = (rule: number, message: string, date?: string) => findings.push(date ? { rule, severity: "warn", message, date } : { rule, severity: "warn", message });
+
+  if (plan.length === 0) return { ok: true, findings };
+  const dates = plan.map((s) => s.date).sort();
+  const first = dates[0]!;
+  const last = dates[dates.length - 1]!;
+  if (first < ctx.today) fail(0, `Plan contains a past date ${first}`);
+
+  // Build per-day loads; rules 13 and 14 are checked while building.
+  const days = new Map<string, DayLoad>();
+  const day = (d: string): DayLoad => {
+    let x = days.get(d);
+    if (!x) {
+      x = { date: d, load: ZERO_LOAD, keys: 0, energy: new Set(), sessions: [] };
+      days.set(d, x);
+    }
+    return x;
+  };
+  for (const s of plan) {
+    const entry = LIBRARY_BY_ID[s.libraryId];
+    if (!entry) {
+      fail(14, `Unknown session "${s.libraryId}"`, s.date);
+      continue;
+    }
+    let params: Params;
+    try {
+      params = resolveParams(entry, s.params);
+    } catch (e) {
+      fail(14, (e as ParamError).message, s.date);
+      continue;
+    }
+    const w = entry.build(params);
+    try {
+      compileChecked(w);
+    } catch (e) {
+      fail(13, `${entry.id}: ${(e as WorkoutError).message}`, s.date);
+      continue;
+    }
+    const d = day(s.date);
+    d.load = addLoad(d.load, summarise(w));
+    if (entry.isKey) d.keys++;
+    d.energy.add(entry.energySystem);
+    d.sessions.push(s);
+  }
+  for (const e of ctx.events) {
+    if (e.date < ctx.today || e.date > last) continue;
+    const d = day(e.date);
+    d.load = addLoad(d.load, eventLoad(e));
+    if (isKeyEvent(e)) {
+      d.keys++;
+      d.energy.add(e.kind === "race" ? "race" : "group_ride_key");
+    }
+  }
+
+  // The plan covers every day from today to its last date; a day with no session is a rest day.
+  const span = range(ctx.today, daysBetween(ctx.today, last) + 1);
+  const hist = new Map(ctx.history.map((h) => [h.date, h]));
+  const minutesOn = (d: string) => days.get(d)?.load.minutes ?? hist.get(d)?.minutes ?? 0;
+  const keysOn = (d: string) => days.get(d)?.keys ?? (hist.get(d)?.hadKey ? 1 : 0);
+
+  // Rule 6b: each day fits its available minutes.
+  for (const d of span) {
+    const m = days.get(d)?.load.minutes ?? 0;
+    const plannedOnly = (days.get(d)?.sessions.length ?? 0) > 0;
+    if (plannedOnly && m > (ctx.availability[d] ?? 0) + 1) fail(6, `Planned ${Math.round(m)} min but only ${ctx.availability[d] ?? 0} available`, d);
+  }
+
+  // Rule 7: no key sessions on consecutive days.
+  for (const d of span) {
+    if (keysOn(d) > 0 && keysOn(addDays(d, -1)) > 0) fail(7, "Key sessions on consecutive days", d);
+  }
+
+  // Rule 3 (rolling): at most 3 key sessions in any 7 days.
+  for (const d of span) {
+    const n = range(addDays(d, -6), 7).reduce((t, x) => t + keysOn(x), 0);
+    if (n > 3) fail(3, `${n} key sessions in the 7 days to ${d}`, d);
+  }
+
+  // Rule 8: gym spacing.
+  const heavy = ctx.gymDays.filter((g) => g.type === "heavy_legs");
+  for (const d of span) {
+    const dl = days.get(d);
+    if (!dl) continue;
+    for (const g of heavy) {
+      const gap = daysBetween(g.date, d); // days after the gym day
+      const sameDay = gap === 0;
+      if (sameDay && g.time === "morning" && dl.keys > 0) fail(8, "Gym first today, so the ride must be easy", d);
+      if (gap === 1 && dl.keys > 0) fail(8, "Day after heavy legs defaults to easy", d);
+      if (dl.energy.has("sprint") && (gap === 1 || gap === 2 || (sameDay && g.time === "morning"))) fail(8, "Sprints within 48 h after heavy legs", d);
+      if ((dl.energy.has("vo2") || dl.energy.has("anaerobic")) && (gap === 1 || (sameDay && g.time === "morning"))) fail(8, "VO2 or anaerobic work within 24 h after heavy legs", d);
+    }
+  }
+  for (const e of ctx.events.filter((x) => x.kind === "race" && x.priority === "A")) {
+    for (const g of heavy) {
+      const before = daysBetween(g.date, e.date);
+      if (before >= 0 && before <= 10) warn(8, `Heavy legs ${before} days before an A-race`, g.date);
+    }
+  }
+
+  // Health freeze (rule 12): no key sessions and no load above the last completed week.
+  const frozen = ctx.healthFlags.some((f) => !f.clearedAt);
+  if (frozen) {
+    const lastWeekTss = range(addDays(ctx.today, -7), 7).reduce((t, x) => t + (hist.get(x)?.tss ?? 0), 0);
+    let plannedWeekTss = 0;
+    for (const d of range(ctx.today, 7)) plannedWeekTss += days.get(d)?.load.tss ?? 0;
+    for (const d of span) if ((days.get(d)?.keys ?? 0) > 0) fail(12, "Health flag active: no key sessions until cleared", d);
+    if (plannedWeekTss > lastWeekTss + 1) fail(12, `Health flag active: planned load ${Math.round(plannedWeekTss)} exceeds last week's ${Math.round(lastWeekTss)}`);
+  }
+
+  // Rule 2: projected form.
+  let ctl = ctx.ctl;
+  let atl = ctx.atl;
+  const ctlByDate = new Map<string, number>();
+  for (const d of range(ctx.today, daysBetween(ctx.today, last) + 1)) {
+    const tsb = ctl - atl;
+    const added = days.get(d)?.load.tss ?? 0;
+    if (added > 0 && tsb < -30) fail(2, `Form ${tsb.toFixed(1)} is below −30, so no added load`, d);
+    else if (added > 0 && tsb < -25) warn(2, `Form ${tsb.toFixed(1)} is below −25`, d);
+    ({ ctl, atl } = stepFitness(ctl, atl, added));
+    ctlByDate.set(d, ctl);
+  }
+
+  // Weekly rules on calendar weeks touched by the plan.
+  const weekStarts = [...new Set(span.map(weekStart))];
+  const weekMinutes = (ws: string) => range(ws, 7).reduce((t, x) => t + minutesOn(x), 0);
+  let consecutiveAbove6 = 0;
+  for (const ws of weekStarts) {
+    const sk = skeletonWeekFor(ctx, ws);
+    if (!sk) {
+      fail(0, "No skeleton week covers this date", ws);
+      continue;
+    }
+    const weekDays = range(ws, 7);
+    const fullyKnown = weekDays.every((d) => d <= last);
+    let load = ZERO_LOAD;
+    for (const d of weekDays) if (days.has(d)) load = addLoad(load, days.get(d)!.load);
+    const keys = weekDays.reduce((t, x) => t + keysOn(x), 0);
+
+    // Rule 3: weekly key budget by week type.
+    if (keys > KEY_MAX_BY_TYPE[sk.type]) fail(3, `${keys} key sessions in a ${sk.type} week (max ${KEY_MAX_BY_TYPE[sk.type]})`, ws);
+
+    // Rule 4: middle zone ≤ 25% and phase bands ±5 points.
+    if (load.minutes > 0) {
+      const pct = (m: number) => (100 * m) / load.minutes;
+      const mid = pct(load.zones.mid);
+      if (mid > 25) fail(4, `Middle zone ${mid.toFixed(0)}% of time (max 25%)`, ws);
+      const target = SPLIT_BY_TYPE[sk.type];
+      if (target && fullyKnown) {
+        for (const z of ["low", "mid", "high"] as const) {
+          const v = pct(load.zones[z]);
+          if (Math.abs(v - target[z]) > 7.5) warn(4, `${z} zone ${v.toFixed(0)}% vs target ${target[z]}%`, ws);
+        }
+      }
+    }
+
+    // Rule 5: one rest or very easy day per week.
+    if (fullyKnown) {
+      const easy = weekDays.some((d) => {
+        const m = minutesOn(d);
+        const dl = days.get(d);
+        return m === 0 || (m <= 45 && keysOn(d) === 0 && (!dl || [...dl.energy].every((e) => e === "recovery")));
+      });
+      if (!easy) fail(5, "No rest day or very easy day this week", ws);
+    }
+
+    // Rules 6, 9, 10: volume against the reference week.
+    const ref = referenceWeek(ctx, ws);
+    const refMinutes = ref ? weekMinutes(ref.start) || ref.targetHours * 60 : sk.targetHours * 60;
+    const mins = weekMinutes(ws);
+    if (LOADING.includes(sk.type) && ref && mins > refMinutes * 1.1 + 1) fail(6, `Week is ${(mins / 60).toFixed(1)} h, over 10% above the reference week (${(refMinutes / 60).toFixed(1)} h)`, ws);
+    if (sk.type === "recovery" && mins > refMinutes * 0.7 + 1) fail(9, `Recovery week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 70%)`, ws);
+    if (sk.type === "taper" && mins > refMinutes * 0.6 + 1) fail(10, `Taper week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 60%)`, ws);
+
+    // Rule 11: long ride when the week is 12 h or more.
+    if (LOADING.includes(sk.type) && fullyKnown && mins >= 12 * 60) {
+      const longest = Math.max(...weekDays.map((d) => days.get(d)?.load.minutes ?? hist.get(d)?.minutes ?? 0));
+      if (longest < 180) fail(11, "12 h+ week without a ride of 3 h or more", ws);
+    }
+
+    // Rule 1: CTL rise per loading week (against the reference week's end).
+    if (LOADING.includes(sk.type) && ref) {
+      const endCtl = ctlByDate.get(addDays(ws, 6));
+      const refEnd = addDays(ref.start, 6);
+      const refCtl = ctlByDate.get(refEnd) ?? (refEnd < ctx.today ? ctx.ctl : undefined);
+      if (endCtl !== undefined && refCtl !== undefined) {
+        const loadingBetween = ctx.skeleton.filter((w) => w.start > ref.start && w.start <= ws && LOADING.includes(w.type)).length || 1;
+        const rise = endCtl - refCtl;
+        if (rise > 8 * loadingBetween) fail(1, `CTL rise ${rise.toFixed(1)} exceeds ceiling`, ws);
+        else if (rise > 5 * loadingBetween) warn(1, `CTL rise ${rise.toFixed(1)} above the default of 5 a week`, ws);
+        const prevEnd = ctlByDate.get(addDays(ws, -1)) ?? ctx.ctl;
+        const weekRise = endCtl - prevEnd;
+        consecutiveAbove6 = weekRise > 6 ? consecutiveAbove6 + 1 : 0;
+        if (consecutiveAbove6 > 2) fail(1, "CTL rose more than 6 for 3 weeks running", ws);
+      }
+    }
+  }
+
+  return { ok: !findings.some((f) => f.severity === "fail"), findings };
+}
