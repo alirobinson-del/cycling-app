@@ -1,0 +1,27 @@
+# Handover brief (for the next session)
+
+Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, then the spec `docs/superpowers/specs/2026-11-18-cycling-coach-design.md` (approved), then the build plan `docs/superpowers/plans/2026-11-18-cycling-coach-build-plan.md`.
+
+## Done
+- Research: `reports/Cycling training app evidence review.md` (notes in `research_notes/`).
+- Mockups (dark, data-rich, with motion and sound): https://claude.ai/artifact/Cd1qy4tdG6KVRc9uem9N7M. Motion, sound and touch rules are in `docs/motion-sound-touch.md`.
+- `packages/core` (pure TypeScript, 102 tests, run with `npm run check`):
+  - `library.ts`: 18 sessions with sources
+  - `workout.ts`: Intervals.icu compiler and parser with round-trip check
+  - `skeleton.ts`: block builder
+  - `validator.ts`: rules 1–14
+  - `analysis.ts`: rep matching, execution score, bests, decoupling, plausibility
+- `supabase/migrations/20261118000000_initial_schema.sql`: written, **not applied, and not yet checked against a database**.
+
+## Next steps, in order
+1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
+   - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.
+2. Apply the migration and fix any SQL errors.
+3. Set up magic-link auth for Ali's email (ask Ali; don't hard-code it).
+4. M0b spike (build plan): ask for the Intervals.icu API key with `request_credential` for host `intervals.icu` (basic auth, username `API_KEY`). Write `scripts/spike.ts` and record the results in `docs/spike-results.md`.
+5. Then M1: jobs and scheduler, poll, nightly sync, PWA shell.
+
+## Standing rules
+- Never read the Strava API. A Strava MCP connector is attached to the session, but the app must not use it. This is Strava API policy s.5.3/5.16, spec section 3.
+- Every write to the Intervals.icu calendar goes through `commitPlanChange`, and every chat change needs Accept.
+- Write in British English with no em dashes. Ali likes being challenged and wants decisions offered as labelled options.
