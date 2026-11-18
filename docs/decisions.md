@@ -39,3 +39,6 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - Plan picking: a catalogue of plan cards, fine-tuned through chat. The setup screen shows recommended hours against chosen hours.
 - Rewards: key-session streak (counted weekly, so rest days never break it), power PBs, block milestone badges, and a 0–100 execution score per session.
 - Chat changes appear as a before/after card with the effect on load, and need Accept before anything moves.
+
+## Motion, sound and touch
+- See `docs/motion-sound-touch.md`. One orchestrated moment per screen, tick, confirm and win sound cues, haptics on Android only, reduced motion respected.
