@@ -1,0 +1,124 @@
+// Persistence interface for the server. SupabaseStore implements it in production (M1 deploy);
+// MemoryStore backs the tests and local dry runs. Mirrors supabase/migrations tables.
+
+import type { PlannedSessionInput, RideFacts } from "@coach/core";
+
+export interface StoredSession extends PlannedSessionInput {
+  externalId: string;
+  horizonState: "committed" | "draft";
+  intervalsEventId?: number;
+  reason: string;
+  isKey: boolean;
+  status: "planned" | "done" | "missed" | "swapped";
+}
+
+export interface PlanChange {
+  before: StoredSession[];
+  after: StoredSession[];
+  reason: string;
+  rule?: string;
+  approvedBy: "rider" | "rider_external" | "auto_rule" | "planner";
+  at: string;
+}
+
+export type JobStatus = "queued" | "running" | "done" | "failed";
+
+export interface Job {
+  id: number;
+  kind: string;
+  payload: Record<string, unknown>;
+  status: JobStatus;
+  attempts: number;
+  runAfter: number; // epoch ms
+  lastError?: string;
+  dedupeKey?: string;
+}
+
+export interface StoredActivity {
+  intervalsId: string;
+  date: string;
+  minutes: number;
+  tss: number | null;
+  isCommute: boolean;
+  hasPower: boolean;
+}
+
+export interface Store {
+  sessionsBetween(from: string, to: string): Promise<StoredSession[]>;
+  replaceSessions(from: string, to: string, sessions: StoredSession[]): Promise<void>;
+  logChange(c: PlanChange): Promise<void>;
+  changes(): Promise<PlanChange[]>;
+
+  enqueue(kind: string, payload?: Record<string, unknown>, opts?: { dedupeKey?: string; runAfter?: number }): Promise<Job | null>;
+  nextJob(now: number): Promise<Job | null>;
+  finishJob(id: number, ok: boolean, error?: string, retryAt?: number): Promise<void>;
+  jobs(): Promise<Job[]>;
+
+  getCursor(name: string): Promise<string | null>;
+  setCursor(name: string, value: string): Promise<void>;
+  saveActivity(a: StoredActivity): Promise<boolean>; // false if already known
+  saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts): Promise<void>;
+  analysis(activityId: string): Promise<{ plannedExternalId: string | null; facts: RideFacts } | null>;
+}
+
+export class MemoryStore implements Store {
+  sessions: StoredSession[] = [];
+  changeLog: PlanChange[] = [];
+  jobList: Job[] = [];
+  cursors = new Map<string, string>();
+  activities = new Map<string, StoredActivity>();
+  analyses = new Map<string, { plannedExternalId: string | null; facts: RideFacts }>();
+  private seq = 1;
+
+  async sessionsBetween(from: string, to: string) {
+    return this.sessions.filter((s) => s.date >= from && s.date <= to).map((s) => ({ ...s }));
+  }
+  async replaceSessions(from: string, to: string, sessions: StoredSession[]) {
+    this.sessions = [...this.sessions.filter((s) => s.date < from || s.date > to), ...sessions.map((s) => ({ ...s }))];
+  }
+  async logChange(c: PlanChange) {
+    this.changeLog.push(c);
+  }
+  async changes() {
+    return [...this.changeLog];
+  }
+  async enqueue(kind: string, payload: Record<string, unknown> = {}, opts: { dedupeKey?: string; runAfter?: number } = {}) {
+    if (opts.dedupeKey && this.jobList.some((j) => j.dedupeKey === opts.dedupeKey)) return null;
+    const job: Job = { id: this.seq++, kind, payload, status: "queued", attempts: 0, runAfter: opts.runAfter ?? 0, ...(opts.dedupeKey ? { dedupeKey: opts.dedupeKey } : {}) };
+    this.jobList.push(job);
+    return job;
+  }
+  async nextJob(now: number) {
+    const j = this.jobList.filter((x) => x.status === "queued" && x.runAfter <= now).sort((a, b) => a.runAfter - b.runAfter || a.id - b.id)[0];
+    if (!j) return null;
+    j.status = "running";
+    j.attempts++;
+    return { ...j };
+  }
+  async finishJob(id: number, ok: boolean, error?: string, retryAt?: number) {
+    const j = this.jobList.find((x) => x.id === id)!;
+    if (ok) j.status = "done";
+    else if (retryAt !== undefined) Object.assign(j, { status: "queued", runAfter: retryAt, lastError: error });
+    else Object.assign(j, { status: "failed", lastError: error });
+  }
+  async jobs() {
+    return this.jobList.map((j) => ({ ...j }));
+  }
+  async getCursor(name: string) {
+    return this.cursors.get(name) ?? null;
+  }
+  async setCursor(name: string, value: string) {
+    this.cursors.set(name, value);
+  }
+  async saveActivity(a: StoredActivity) {
+    if (this.activities.has(a.intervalsId)) return false;
+    this.activities.set(a.intervalsId, a);
+    return true;
+  }
+  async saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts) {
+    this.analyses.set(activityId, { plannedExternalId, facts });
+  }
+  async analysis(activityId: string) {
+    return this.analyses.get(activityId) ?? null;
+  }
+}

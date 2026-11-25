@@ -1,0 +1,122 @@
+// commitPlanChange (spec 4.6): the ONLY path that writes planned workouts to Intervals.icu.
+// validate -> compile with round-trip check -> upsert committed days -> store -> log.
+// Committed days (today to today+6) are never deleted on Intervals.icu, because deletes don't
+// reliably reach the Bolt (M0b spike); a dropped committed session is overwritten instead.
+
+import {
+  addDays,
+  buildSession,
+  compileChecked,
+  durationS,
+  estimateTss,
+  LIBRARY_BY_ID,
+  type PlannedSessionInput,
+  validate,
+  type ValidationContext,
+  type ValidationResult,
+} from "@coach/core";
+import type { IntervalsEvent } from "./intervals";
+import type { IntervalsWriter } from "./intervals-write";
+import type { PlanChange, Store, StoredSession } from "./store";
+
+export const COMMITTED_DAYS = 7;
+const DROPPED: PlannedSessionInput["libraryId"] = "recovery-spin";
+
+export interface CommitInput {
+  /** The full desired plan for [from, to]. Days with no session are rest days. */
+  plan: (PlannedSessionInput & { reason: string })[];
+  from: string;
+  to: string;
+  ctx: ValidationContext;
+  reason: string;
+  rule?: string;
+  approvedBy: PlanChange["approvedBy"];
+  /** For accepted chat proposals: the plan the proposal was made against (spec 4.6 re-validation). */
+  expectedBefore?: StoredSession[];
+}
+
+export type CommitResult =
+  | { ok: true; written: number; validation: ValidationResult }
+  | { ok: false; reason: "invalid"; validation: ValidationResult }
+  | { ok: false; reason: "stale"; message: string };
+
+export function externalId(s: Pick<PlannedSessionInput, "date" | "slot">): string {
+  return `coach-${s.date}-${s.slot}`;
+}
+
+function toEvent(s: StoredSession, ftpNote = ""): IntervalsEvent {
+  const w = buildSession(s.libraryId, s.params);
+  const text = compileChecked(w); // throws if the round trip fails; nothing is written
+  return {
+    category: "WORKOUT",
+    type: "Ride",
+    start_date_local: `${s.date}T00:00:00`,
+    name: LIBRARY_BY_ID[s.libraryId]?.name ?? s.libraryId,
+    description: `${text}\n${s.reason}${ftpNote}`.trim(),
+    external_id: s.externalId,
+    moving_time: durationS(w),
+    icu_training_load: Math.round(estimateTss(w)),
+  };
+}
+
+const sameSession = (a: StoredSession, b: StoredSession) => a.libraryId === b.libraryId && JSON.stringify(a.params) === JSON.stringify(b.params) && a.reason === b.reason;
+
+export async function commitPlanChange(store: Store, writer: Pick<IntervalsWriter, "upsertEvents" | "deleteEvent">, input: CommitInput): Promise<CommitResult> {
+  const { ctx, from, to } = input;
+  const lastCommitted = addDays(ctx.today, COMMITTED_DAYS - 1);
+  const before = await store.sessionsBetween(from, to);
+
+  if (input.expectedBefore) {
+    const key = (xs: StoredSession[]) => JSON.stringify(xs.map((s) => [s.externalId, s.libraryId, s.params]).sort());
+    if (key(input.expectedBefore) !== key(before)) return { ok: false, reason: "stale", message: "The plan has changed since this was proposed. Ask the coach to re-propose." };
+  }
+
+  // 1. Validate the whole window, including days the change doesn't touch.
+  const validation = validate(input.plan, ctx);
+  if (!validation.ok) return { ok: false, reason: "invalid", validation };
+
+  // 2. Build the new stored sessions.
+  const after: StoredSession[] = input.plan.map((s) => {
+    const prev = before.find((b) => b.externalId === externalId(s));
+    return {
+      ...s,
+      externalId: externalId(s),
+      horizonState: s.date <= lastCommitted ? "committed" : "draft",
+      isKey: Boolean(LIBRARY_BY_ID[s.libraryId]?.isKey),
+      status: "planned",
+      ...(prev?.intervalsEventId !== undefined ? { intervalsEventId: prev.intervalsEventId } : {}),
+    };
+  });
+
+  // 3. Committed sessions that disappear are overwritten with an optional easy spin, never deleted.
+  for (const b of before) {
+    if (b.date < ctx.today || b.date > lastCommitted) continue;
+    if (after.some((a) => a.externalId === b.externalId)) continue;
+    if (b.intervalsEventId === undefined) continue; // never reached Intervals.icu
+    after.push({ ...b, libraryId: DROPPED, params: { minutes: 30 }, reason: "Plan changed: this day is now rest. Optional easy spin if you fancy it.", isKey: false, horizonState: "committed", status: "swapped" });
+  }
+
+  // 4. Write committed days that changed. Compile everything first so a failure writes nothing.
+  const toWrite = after.filter((a) => a.date >= ctx.today && a.date <= lastCommitted).filter((a) => {
+    const prev = before.find((b) => b.externalId === a.externalId);
+    return !prev || !sameSession(prev, a) || prev.intervalsEventId === undefined;
+  });
+  const events = toWrite.map((s) => toEvent(s));
+  if (events.length) {
+    const saved = await writer.upsertEvents(events);
+    for (const ev of saved) {
+      const s = after.find((a) => a.externalId === ev.external_id);
+      if (s && ev.id !== undefined) s.intervalsEventId = ev.id;
+    }
+  }
+
+  // 5. Draft days that were somehow pushed earlier and are now dropped: safe to delete.
+  for (const b of before) {
+    if (b.date <= lastCommitted || b.intervalsEventId === undefined) continue;
+    if (!after.some((a) => a.externalId === b.externalId)) await writer.deleteEvent(b.intervalsEventId);
+  }
+
+  await store.replaceSessions(from, to, after);
+  await store.logChange({ before, after, reason: input.reason, ...(input.rule ? { rule: input.rule } : {}), approvedBy: input.approvedBy, at: new Date().toISOString() });
+  return { ok: true, written: events.length, validation };
+}

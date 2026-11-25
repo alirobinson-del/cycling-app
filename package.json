@@ -4,10 +4,11 @@
   "type": "module",
   "workspaces": [
     "packages/*",
-    "apps/*"
+    "apps/*",
+    "server"
   ],
   "scripts": {
-    "typecheck": "tsc -p packages/core --noEmit && tsc -p apps/web --noEmit",
+    "typecheck": "tsc -p packages/core --noEmit && tsc -p server --noEmit && tsc -p apps/web --noEmit",
     "test": "vitest run",
     "lint": "eslint .",
     "check": "npm run typecheck && npm run lint && npm run test",

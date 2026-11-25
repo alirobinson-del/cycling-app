@@ -1,0 +1,191 @@
+import { addDays, buildSkeleton, range, type ValidationContext } from "@coach/core";
+import { describe, expect, it } from "vitest";
+import { commitPlanChange, externalId } from "../src/commit";
+import { IntervalsClient, IntervalsError, type IntervalsEvent } from "../src/intervals";
+import { type Deps, handlers, runOne } from "../src/jobs";
+import { MemoryStore } from "../src/store";
+import type { PlannedSessionInput } from "@coach/core";
+
+type P = PlannedSessionInput & { reason: string };
+
+const TODAY = "2026-11-30"; // Monday
+const sk = buildSkeleton({ goal: "ftp", start: TODAY, hours: 11 });
+const TEMPLATE = [75, 90, 90, 90, 60, 240, 180];
+const ctx = (today = TODAY): ValidationContext => ({
+  today,
+  skeleton: sk,
+  availability: Object.fromEntries(range(sk[0]!.start, 90).map((d, i) => [d, TEMPLATE[i % 7]!])),
+  gymDays: [],
+  events: [],
+  healthFlags: [],
+  history: [],
+  ctl: 60,
+  atl: 60,
+});
+
+class FakeWriter {
+  upserts: IntervalsEvent[][] = [];
+  deletes: number[] = [];
+  private id = 100;
+  async upsertEvents(evs: IntervalsEvent[]) {
+    this.upserts.push(evs);
+    return evs.map((e) => ({ ...e, id: this.id++ }));
+  }
+  async deleteEvent(id: number) {
+    this.deletes.push(id);
+  }
+}
+
+const plan = (): P[] => [
+  { date: addDays(TODAY, 1), slot: "morning" as const, libraryId: "threshold-3x12", params: { reps: 2 }, reason: "Key session" },
+  { date: addDays(TODAY, 2), slot: "morning" as const, libraryId: "z2-endurance", params: { minutes: 90 }, reason: "Endurance" },
+  { date: addDays(TODAY, 5), slot: "morning" as const, libraryId: "long-ride", params: { minutes: 210 }, reason: "Long ride" },
+  { date: addDays(TODAY, 9), slot: "morning" as const, libraryId: "z2-endurance", params: { minutes: 60 }, reason: "Draft day" },
+];
+
+describe("commitPlanChange", () => {
+  it("writes only committed days (today to today+6), with compiled workout text", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    const r = await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "test", approvedBy: "planner" });
+    expect(r.ok).toBe(true);
+    expect(w.upserts).toHaveLength(1);
+    expect(w.upserts[0]!.map((e) => e.external_id)).toEqual([externalId(plan()[0]!), externalId(plan()[1]!), externalId(plan()[2]!)]);
+    expect(w.upserts[0]![0]!.description).toContain("2x\n- Press lap 12m");
+    const stored = await store.sessionsBetween(TODAY, addDays(TODAY, 13));
+    expect(stored.find((s) => s.date === addDays(TODAY, 9))!.horizonState).toBe("draft");
+    expect((await store.changes())).toHaveLength(1);
+  });
+
+  it("writes nothing when the plan fails validation", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    const bad: P[] = [...plan(), { date: addDays(TODAY, 2), slot: "evening" as const, libraryId: "vo2-5x4", params: {}, reason: "x" }];
+    const r = await commitPlanChange(store, w, { plan: bad, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "test", approvedBy: "rider" });
+    expect(r.ok).toBe(false);
+    expect(w.upserts).toHaveLength(0);
+    expect(await store.changes()).toHaveLength(0);
+  });
+
+  it("never deletes a committed workout: a dropped day becomes an optional easy spin", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "first", approvedBy: "planner" });
+    const without = plan().filter((s) => s.date !== addDays(TODAY, 2));
+    const r = await commitPlanChange(store, w, { plan: without, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "drop Wed", approvedBy: "rider" });
+    expect(r.ok).toBe(true);
+    expect(w.deletes).toEqual([]);
+    const overwrite = w.upserts[1]!;
+    expect(overwrite).toHaveLength(1);
+    expect(overwrite[0]!.external_id).toBe(externalId(plan()[1]!));
+    expect(overwrite[0]!.name).toBe("Recovery spin");
+  });
+
+  it("only re-writes days that changed", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "first", approvedBy: "planner" });
+    const r = await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "same", approvedBy: "planner" });
+    expect(r.ok && r.written).toBe(0);
+  });
+
+  it("refuses an accepted proposal if the plan moved on since it was made", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "first", approvedBy: "planner" });
+    const r = await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "chat", approvedBy: "rider", expectedBefore: [] });
+    expect(r).toMatchObject({ ok: false, reason: "stale" });
+  });
+});
+
+describe("IntervalsClient", () => {
+  it("retries 429 and 5xx, then succeeds", async () => {
+    let calls = 0;
+    const f = (async () => {
+      calls++;
+      return calls < 3 ? new Response("busy", { status: calls === 1 ? 429 : 503 }) : new Response("[]", { status: 200 });
+    }) as typeof fetch;
+    const c = new IntervalsClient({ fetch: f, minGapMs: 0, sleep: async () => undefined });
+    expect(await c.events("2026-11-30", "2026-12-01")).toEqual([]);
+    expect(calls).toBe(3);
+  });
+
+  it("does not retry a 401", async () => {
+    const f = (async () => new Response("no", { status: 401 })) as typeof fetch;
+    const c = new IntervalsClient({ fetch: f, minGapMs: 0, sleep: async () => undefined });
+    await expect(c.athlete()).rejects.toBeInstanceOf(IntervalsError);
+  });
+
+  it("sends basic auth with username API_KEY when given a key", async () => {
+    let auth = "";
+    const f = (async (_u: string, init: RequestInit) => {
+      auth = (init.headers as Record<string, string>).Authorization ?? "";
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    await new IntervalsClient({ fetch: f, apiKey: "abc", minGapMs: 0 }).athlete();
+    expect(atob(auth.replace("Basic ", ""))).toBe("API_KEY:abc");
+  });
+});
+
+describe("jobs", () => {
+  function deps(store: MemoryStore, acts: { id: string; start_date_local: string; type: string }[], watts: number[]): Deps {
+    const intervals = {
+      activities: async () => acts,
+      streams: async () => ({ watts, heartrate: [] }),
+    } as unknown as IntervalsClient;
+    return {
+      store,
+      intervals,
+      writer: new FakeWriter(),
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }),
+      today: () => TODAY,
+      now: () => 0,
+    };
+  }
+
+  it("poll queues one analysis per new ride and ignores repeats", async () => {
+    const store = new MemoryStore();
+    const d = deps(store, [{ id: "i1", start_date_local: "2026-11-29T09:00:00", type: "Ride" }, { id: "w1", start_date_local: "2026-11-29T18:00:00", type: "WeightTraining" }], []);
+    await handlers["poll-activities"]!({ id: 0, kind: "poll-activities", payload: {}, status: "running", attempts: 1, runAfter: 0 }, d);
+    await handlers["poll-activities"]!({ id: 0, kind: "poll-activities", payload: {}, status: "running", attempts: 1, runAfter: 0 }, d);
+    expect((await store.jobs()).filter((j) => j.kind === "analyse")).toHaveLength(1);
+  });
+
+  it("analyse stores facts against the planned session and queues a debrief", async () => {
+    const store = new MemoryStore();
+    const d = deps(store, [], new Array(3600).fill(240));
+    await commitPlanChange(store, d.writer, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "x", approvedBy: "planner" });
+    const date = addDays(TODAY, 2);
+    await store.enqueue("analyse", { activityId: "i9", date });
+    await runOne(d);
+    const a = await store.analysis("i9");
+    expect(a?.plannedExternalId).toBe(externalId({ date, slot: "morning" }));
+    expect(a?.facts.avgW).toBe(240);
+    expect((await store.jobs()).some((j) => j.kind === "debrief")).toBe(true);
+  });
+
+  it("failed jobs retry with backoff, then fail", async () => {
+    const store = new MemoryStore();
+    const d = deps(store, [], []);
+    await store.enqueue("boom");
+    const hs = { boom: async () => { throw new Error("nope"); } };
+    let now = 0;
+    d.now = () => now;
+    for (let i = 0; i < 3; i++) {
+      await runOne(d, hs);
+      now += 60 * 60_000;
+    }
+    const j = (await store.jobs())[0]!;
+    expect(j.status).toBe("failed");
+    expect(j.lastError).toBe("nope");
+  });
+
+  it("nightly plan-horizon commits a valid 14-day plan", async () => {
+    const store = new MemoryStore();
+    const d = deps(store, [], []);
+    await store.enqueue("plan-horizon");
+    await runOne(d);
+    expect((await store.jobs())[0]!.status).toBe("done");
+    expect((await store.sessionsBetween(TODAY, addDays(TODAY, 13))).length).toBeGreaterThan(6);
+  });
+});

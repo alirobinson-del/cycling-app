@@ -1,0 +1,1 @@
+{ "name": "@coach/server", "private": true, "type": "module", "main": "src/index.ts", "dependencies": { "@coach/core": "*" } }
