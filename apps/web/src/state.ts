@@ -1,0 +1,155 @@
+// App state for M1: kept on the device until Supabase is connected (spec M1/M2).
+// Everything derived (skeleton, 14-day horizon, validation) comes from @coach/core.
+
+import {
+  addDays,
+  buildSkeleton,
+  type GoalType,
+  type GymDay,
+  LIBRARY_BY_ID,
+  planHorizon,
+  type PlannedSessionInput,
+  range,
+  type SkeletonWeek,
+  type TrainingEvent,
+  validate,
+  type ValidationContext,
+  weekStart,
+} from "@coach/core";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+export interface PlanSettings {
+  goal: GoalType;
+  hours: number;
+  start: string; // Monday the block started
+  eventDate?: string;
+}
+
+export interface Settings {
+  ftp: number;
+  weightKg: number;
+  maxHr: number;
+  sound: boolean;
+  /** Minutes available Monday..Sunday. */
+  week: number[];
+  /** Heavy-legs gym days by weekday (0 = Monday) with time. */
+  gym: { weekday: number; time: "morning" | "evening" }[];
+  plan: PlanSettings;
+  events: TrainingEvent[];
+  /** Rider's swaps (easier, shorter...) by date, applied only if they validate. */
+  swaps: Record<string, PlannedSessionInput>;
+}
+
+const KEY = "coach.settings.v1";
+
+export function todayLocal(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function defaults(): Settings {
+  return {
+    ftp: 390, // from Intervals.icu, 25 Nov 2026
+    weightKg: 90,
+    maxHr: 179,
+    sound: true,
+    week: [75, 90, 90, 90, 60, 240, 180],
+    gym: [],
+    plan: { goal: "ftp", hours: 11, start: weekStart(todayLocal()) },
+    events: [],
+    swaps: {},
+  };
+}
+
+function load(): Settings {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return { ...defaults(), ...(JSON.parse(raw) as Partial<Settings>) };
+  } catch {
+    // Private mode or blocked storage: run with defaults.
+  }
+  return defaults();
+}
+
+export interface Derived {
+  today: string;
+  skeleton: SkeletonWeek[];
+  ctx: ValidationContext;
+  horizon: { date: string; state: "committed" | "draft"; sessions: PlannedSessionInput[] }[];
+  fails: string[];
+  currentWeek?: SkeletonWeek;
+}
+
+function derive(s: Settings): Derived {
+  const today = todayLocal();
+  let skeleton: SkeletonWeek[];
+  try {
+    skeleton = buildSkeleton({ goal: s.plan.goal, start: s.plan.start, hours: s.plan.hours, ...(s.plan.eventDate ? { eventDate: s.plan.eventDate } : {}) });
+  } catch {
+    skeleton = buildSkeleton({ goal: s.plan.goal, start: today, hours: s.plan.hours });
+  }
+  const span = range(skeleton[0]!.start, skeleton.length * 7 + 14);
+  const availability = Object.fromEntries(span.map((d) => [d, s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
+  const gymDays: GymDay[] = span.flatMap((d) => s.gym.filter((g) => g.weekday === (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7).map((g) => ({ date: d, type: "heavy_legs" as const, time: g.time })));
+  const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags: [], history: [], ctl: 60, atl: 60 };
+
+  const base = planHorizon({ today, goal: s.plan.goal, skeleton, ctx });
+  let sessions = base.days.flatMap((d) => d.sessions);
+  // Apply the rider's swaps one at a time; keep each only if the whole plan still validates.
+  for (const [date, swap] of Object.entries(s.swaps)) {
+    if (date < today) continue;
+    const trial = [...sessions.filter((x) => x.date !== date), swap];
+    if (validate(trial, ctx).ok) sessions = trial;
+  }
+  const result = validate(sessions, ctx);
+  const horizon = base.days.map((d) => ({ ...d, sessions: sessions.filter((x) => x.date === d.date) }));
+  return {
+    today,
+    skeleton,
+    ctx,
+    horizon,
+    fails: result.findings.filter((f) => f.severity === "fail").map((f) => f.message),
+    currentWeek: skeleton.find((w) => w.start === weekStart(today)),
+  };
+}
+
+export function useApp() {
+  const [settings, setSettings] = useState<Settings>(load);
+  useEffect(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+  }, [settings]);
+  const derived = useMemo(() => derive(settings), [settings]);
+  const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
+
+  /** Try a one-tap swap through the validator. Returns the failure message if refused. */
+  const trySwap = useCallback(
+    (date: string, libraryId: string): string | null => {
+      const existing = derived.horizon.find((d) => d.date === date)?.sessions[0];
+      const swap: PlannedSessionInput = { date, slot: existing?.slot ?? "morning", libraryId, params: {} };
+      const trial = [...derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date), swap];
+      const r = validate(trial, derived.ctx);
+      if (!r.ok) return r.findings.find((f) => f.severity === "fail")?.message ?? "That change breaks a training rule.";
+      update((s) => ({ ...s, swaps: { ...s.swaps, [date]: swap } }));
+      return null;
+    },
+    [derived, update],
+  );
+
+  return { settings, update, derived, trySwap };
+}
+
+export type App = ReturnType<typeof useApp>;
+
+export function sessionName(s?: PlannedSessionInput): string {
+  return s ? (LIBRARY_BY_ID[s.libraryId]?.name ?? s.libraryId) : "Rest day";
+}
+
+export function dayLabel(d: string, today: string): string {
+  if (d === today) return "Today";
+  if (d === addDays(today, 1)) return "Tomorrow";
+  return new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+}

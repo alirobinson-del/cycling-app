@@ -1,0 +1,148 @@
+import { addDays, buildSession, LIBRARY_BY_ID, range, summarise, weekStart } from "@coach/core";
+import { useState } from "react";
+import { cue } from "../cue";
+import { type App, sessionName } from "../state";
+import { IconBolt, IconCoach, IconSound, IconTick } from "../ui/Icons";
+import { Wave } from "../ui/Wave";
+
+const WEEK_TYPE: Record<string, string> = { base: "base phase", build: "build phase", specialty: "race-specific phase", recovery: "easier week", taper: "taper", race: "race week" };
+const DOT: Record<string, string> = { endurance: "var(--z2)", recovery: "var(--z1)", tempo: "var(--z3)", threshold: "var(--z4)", race_pace: "var(--z4)", vo2: "var(--z5)", anaerobic: "var(--z5)", sprint: "var(--z5)", test: "var(--z4)" };
+
+const fmtMin = (m: number) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, "0")}`;
+
+export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
+  const { derived, settings, update, trySwap } = app;
+  const { today, skeleton, currentWeek, horizon } = derived;
+  const [msg, setMsg] = useState<string | null>(null);
+  const s = horizon.find((d) => d.date === today)?.sessions[0];
+  const entry = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
+  const workout = s ? buildSession(s.libraryId, s.params) : undefined;
+  const load = workout ? summarise(workout) : undefined;
+  const weekNo = currentWeek?.weekNo ?? 1;
+  const variants = entry ? (["easier", "shorter"] as const).filter((v) => entry.variants[v]) : [];
+
+  const swap = (v: "easier" | "shorter") => {
+    const target = entry?.variants[v];
+    if (!target) return;
+    const err = trySwap(today, target);
+    cue(err ? "tick" : "confirm");
+    setMsg(err ? `Not changed: ${err}` : `Swapped to ${LIBRARY_BY_ID[target]!.name}.`);
+  };
+
+  const weekDays = range(weekStart(today), 7);
+  const planned = weekDays.map((d) => horizon.find((h) => h.date === d)?.sessions[0]);
+  const weekMinutes = planned.reduce((t, x) => t + (x ? summarise(buildSession(x.libraryId, x.params)).minutes : 0), 0);
+
+  return (
+    <main className="screen">
+      <header className="section-head" style={{ alignItems: "center" }}>
+        <div>
+          <div className="eyebrow">{new Date(`${today}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</div>
+          <h1 className="title">Today</h1>
+        </div>
+        <button
+          className="btn press"
+          style={{ minHeight: 44, width: 44, padding: 0, borderRadius: 14 }}
+          aria-label={settings.sound ? "Mute sounds" : "Turn sounds on"}
+          aria-pressed={settings.sound}
+          onClick={() => update((x) => ({ ...x, sound: !x.sound }))}
+        >
+          <IconSound on={settings.sound} />
+        </button>
+      </header>
+
+      <section aria-label="Block progress" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="section-head small">
+          <span><span style={{ color: "var(--text)", fontWeight: 600 }}>{goalName(settings.plan.goal)}</span>, {WEEK_TYPE[currentWeek?.type ?? "base"]}</span>
+          <span>Week {weekNo} of {skeleton.length}</span>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: `repeat(${skeleton.length}, minmax(0,1fr))`, gap: 3, alignItems: "center" }}>
+          {skeleton.map((w) => (
+            <div key={w.weekNo} style={{ height: w.weekNo === weekNo ? 10 : 6, borderRadius: 3, background: w.weekNo <= weekNo ? "var(--accent)" : w.type === "recovery" ? "#1e3a4a" : w.type === "taper" || w.type === "race" ? "#3a2a1e" : "var(--line)", opacity: w.weekNo < weekNo ? 0.5 : 1 }} />
+          ))}
+        </div>
+      </section>
+
+      {s && entry && workout && load ? (
+        <article className="card hero">
+          <div className="section-head" style={{ alignItems: "center" }}>
+            {entry.isKey ? <span className="tag">Key session</span> : <span className="tag draft">Supporting ride</span>}
+            <span className="small">Evidence: {entry.evidenceGrade}</span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <h2 className="h2">{entry.name}</h2>
+            <span style={{ color: "var(--text-2)" }}>{entry.outdoorNotes}</span>
+          </div>
+          <Wave workout={workout} />
+          <div className="grid-3">
+            <div className="stat"><span className="k">Time</span><span className="v">{fmtMin(load.minutes)}</span></div>
+            <div className="stat"><span className="k">Load (TSS)</span><span className="v">{Math.round(load.tss)}</span></div>
+            <div className="stat"><span className="k">At threshold+</span><span className="v">{Math.round(load.zones.high)} min</span></div>
+          </div>
+          <div className="inset">
+            <span className="inset-label">Why today</span>
+            <p style={{ margin: 0, fontSize: 14, color: "var(--text-2)" }}>
+              {entry.isKey ? `One of this week's key sessions in the ${WEEK_TYPE[currentWeek?.type ?? "base"]}. ` : "Supports the key sessions without adding fatigue. "}
+              Evidence: {entry.source}.
+            </p>
+          </div>
+          <div className="row late small">
+            <IconTick />
+            <span><span style={{ color: "var(--text)" }}>Planned</span>, syncs to your Bolt overnight. Press lap to start each rep.</span>
+          </div>
+          <div className="row">
+            <button className="btn primary press" style={{ flex: 1 }} onClick={() => { cue("tick"); go("coach"); }}>
+              <IconCoach /> Ask the coach
+            </button>
+            {variants.map((v) => (
+              <button key={v} className="btn press" onClick={() => swap(v)}>{v === "easier" ? "Easier" : "Shorter"}</button>
+            ))}
+          </div>
+          {msg && <div className="small arrive" role="status">{msg}</div>}
+        </article>
+      ) : (
+        <article className="card hero">
+          <span className="tag draft">Rest day</span>
+          <h2 className="h2">Rest</h2>
+          <p style={{ margin: 0, color: "var(--text-2)" }}>Recovery is where the adaptation happens. A short easy spin is fine if you're commuting.</p>
+          {horizon[1]?.sessions[0] && <span className="small">Tomorrow: {sessionName(horizon[1].sessions[0])}</span>}
+        </article>
+      )}
+
+      <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="section-head">
+          <span className="section-title">This week</span>
+          <span className="small">{(weekMinutes / 60).toFixed(1)} h planned</span>
+        </div>
+        <div className="week">
+          {weekDays.map((d, i) => {
+            const x = planned[i];
+            const e = x ? LIBRARY_BY_ID[x.libraryId] : undefined;
+            const m = x ? summarise(buildSession(x.libraryId, x.params)).minutes : 0;
+            return (
+              <div key={d} className={`day${d === today ? " today" : ""}`} style={{ opacity: d < today ? 0.55 : 1 }}>
+                <span className="small" style={{ fontSize: 12 }}>{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i]}</span>
+                <div className="dot" style={{ background: e ? DOT[e.energySystem] : "var(--line)" }} />
+                <span className="mono" style={{ fontSize: 12 }}>{x ? fmtMin(m) : "Rest"}</span>
+              </div>
+            );
+          })}
+        </div>
+        {addDays(today, 1) && horizon.length > 7 && <span className="small">Plan runs 14 days ahead. See it in Plan.</span>}
+      </section>
+
+      <button className="list-row press" onClick={() => go("debrief")}>
+        <div className="ring" style={{ width: 48, height: 48, ["--p" as string]: 88 }}><div style={{ width: 38, height: 38 }}><span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>88</span></div></div>
+        <div style={{ flex: 1 }}>
+          <div className="small">Sample debrief</div>
+          <div style={{ fontWeight: 600 }}>See how ride analysis works</div>
+        </div>
+        <IconBolt color="var(--accent)" />
+      </button>
+    </main>
+  );
+}
+
+export function goalName(g: string): string {
+  return ({ ftp: "FTP Build", tt10: "10-mile TT", tt25: "25-mile TT", tt50: "50-mile TT", short_climb: "Short climbs", long_climb: "Long climbs", sprint_crit_road: "Sprint, crit, road" } as Record<string, string>)[g] ?? g;
+}
