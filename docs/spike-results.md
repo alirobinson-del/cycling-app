@@ -18,7 +18,6 @@ All calls were made from the build container with Ali's personal Intervals.icu A
 | Webhooks with a personal key | Not tested: they need a public endpoint, which needs Supabase. | The 10-minute poll stays the guaranteed path (spec 4.2). |
 | Edge Function timing | Not tested: needs Supabase and an Anthropic key. | Still open. |
 | Weight | Intervals.icu has 90 kg; the spec assumed about 93 kg. | **Ali to confirm.** The app will read weight from Intervals.icu. |
-
 | Analysis engine on real rides | Ran `scripts/check-analysis.ts` on Ali's 6 biggest rides (Aug to Sep). Average power is within 1–2% of Intervals.icu, with ours slightly higher (probably how missing samples are counted). Bests and flags look plausible, and no false flags. | Use Intervals.icu's own averages for display; ours are for rep analysis. |
 | Older history | Importing older data is an Intervals.icu premium feature, and Ali is staying on the free plan. Wahoo was reconnected on 25 Nov, but rides from 22 Sep to 25 Nov haven't arrived. | Start fresh: the first 2–3 weeks of the first block act as the baseline. Optionally, upload individual FIT files by hand (free). |
 
