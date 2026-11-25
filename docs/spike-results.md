@@ -11,7 +11,8 @@ All calls were made from the build container with Ali's personal Intervals.icu A
 | History depth | Only back to 25 Aug. | Strava bulk archive not yet uploaded to Intervals.icu. |
 | Compiled workout accepted | Yes. `events/bulk?upsert=true` created the event, and Intervals.icu parsed it as 30 min, load 13, the same as `estimateTss`. | The compiler output format is confirmed. |
 | Edit with the same `external_id` | Updates the same event (id 160576308). No duplicate in Intervals.icu. | Upsert by `external_id` works as designed. |
-| Edits on the Bolt | **Ali to check:** tomorrow (26 Nov) should show one "Coach test: easy 35" on the Bolt, not two. | If it duplicates, the commit path deletes and recreates changed events. |
+| Edits on the Bolt | Ali confirmed the edited workout appeared on the Bolt's plan for 26 Nov. | The full route works: core compiler, Intervals.icu, Wahoo, Bolt. |
+| Deletes on the Bolt | Test event deleted on 25 Nov (HTTP 200). **Ali to check** it has gone from the Bolt. | If deletions don't sync, the app replaces dropped sessions with a rest note instead of deleting them. |
 | Wahoo delivery status in the API | The event has no "delivered" field, only `push_errors`, which was `null` after the push. | Card states: "Planned" by default, and "Not on your Bolt" only when `push_errors` is non-null. The app never claims "On your Bolt". |
 | Commute write-back | `PUT /activity/{id}` with `{"commute": true}` works. It was tested on one short ride and reverted. | One-tap commute tag confirmed. |
 | Planned-to-actual link | Events carry `paired_activity_id`. | Use it first when matching a ride to its planned session. |
@@ -21,4 +22,4 @@ All calls were made from the build container with Ali's personal Intervals.icu A
 | Analysis engine on real rides | Ran `scripts/check-analysis.ts` on Ali's 6 biggest rides (Aug to Sep). Average power is within 1–2% of Intervals.icu, with ours slightly higher (probably how missing samples are counted). Bests and flags look plausible, and no false flags. | Use Intervals.icu's own averages for display; ours are for rep analysis. |
 | Older history | Importing older data is an Intervals.icu premium feature, and Ali is staying on the free plan. Wahoo was reconnected on 25 Nov, but rides from 22 Sep to 25 Nov haven't arrived. | Start fresh: the first 2–3 weeks of the first block act as the baseline. Optionally, upload individual FIT files by hand (free). |
 
-Clean-up: delete test event 160576308 once Ali has checked the Bolt.
+Clean-up: test event 160576308 was deleted on 25 Nov.
