@@ -17,6 +17,16 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
 - `packages/core/src/planner.ts`: deterministic default weeks and the 14-day horizon. Every goal and week type passes the validator (113 tests).
 - `apps/web`: React + Vite PWA with Today, Plan (14 days, catalogue, setup, my week, events), sample Debrief, Coach (placeholder until M3) and Progress. State is on the device until Supabase. Preview: https://claude.ai/artifact/3j8oqGjpqJswEz6X8tErWL
 
+- `server/`: runtime-agnostic server logic, all tested (132 tests in total):
+  - Intervals.icu client with rate limit and retries
+  - `commitPlanChange`: validate, compile and round-trip, upsert committed days only, never delete a committed workout (it is overwritten with an optional spin instead), stale-proposal check
+  - Store interface and MemoryStore
+  - Job runner with backoff
+  - Jobs: `poll-activities`, `analyse`, `debrief` (facts-only for now) and `plan-horizon`
+
+  `scripts/dry-run.ts` runs the jobs against real Intervals.icu data without writing anything: `NODE_USE_ENV_PROXY=1 npx tsx scripts/dry-run.ts`.
+  To deploy: add a `SupabaseStore` implementing `Store`, and thin Deno entrypoints in `supabase/functions/*` bundled with esbuild, because core uses extensionless imports.
+
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
    - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.

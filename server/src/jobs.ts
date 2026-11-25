@@ -52,6 +52,12 @@ export const handlers: Record<string, Handler> = {
     await d.store.enqueue("debrief", { activityId }, { dedupeKey: `debrief:${activityId}` }); // Claude verdict, M3
   },
 
+  /** Facts-only debrief for M1: the analysis is the debrief. M3 adds the Claude verdict here. */
+  async debrief(job, d) {
+    const { activityId } = job.payload as { activityId: string };
+    if (!(await d.store.analysis(activityId))) throw new Error(`No analysis for ${activityId} yet`);
+  },
+
   /** Nightly: rebuild the 14-day horizon from default weeks and commit it (Claude planner replaces this in M2). */
   async "plan-horizon"(_job, d) {
     const today = d.today();
