@@ -17,7 +17,7 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { currentSession, loadSettings, saveSettings, supabase } from "./remote";
+import { currentSession, loadPlanned, loadSettings, saveSettings, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -79,9 +79,13 @@ export interface Derived {
   horizon: { date: string; state: "committed" | "draft"; sessions: PlannedSessionInput[] }[];
   fails: string[];
   currentWeek?: SkeletonWeek;
+  /** True when the plan shown is the server's committed plan (the one on the Bolt). */
+  fromServer: boolean;
 }
 
-function derive(s: Settings): Derived {
+type ServerPlan = Awaited<ReturnType<typeof loadPlanned>>;
+
+function derive(s: Settings, server: ServerPlan): Derived {
   const today = todayLocal();
   let skeleton: SkeletonWeek[];
   try {
@@ -95,6 +99,11 @@ function derive(s: Settings): Derived {
   const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags: [], history: [], ctl: 60, atl: 60 };
 
   const base = planHorizon({ today, goal: s.plan.goal, skeleton, ctx });
+  if (server.length > 0) {
+    const horizon = base.days.map((d) => ({ ...d, sessions: server.filter((x) => x.date === d.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params })) }));
+    const r = validate(horizon.flatMap((d) => d.sessions), ctx);
+    return { today, skeleton, ctx, horizon, fails: r.findings.filter((f) => f.severity === "fail").map((f) => f.message), currentWeek: skeleton.find((w) => w.start === weekStart(today)), fromServer: true };
+  }
   let sessions = base.days.flatMap((d) => d.sessions);
   // Apply the rider's swaps one at a time; keep each only if the whole plan still validates.
   for (const [date, swap] of Object.entries(s.swaps)) {
@@ -111,6 +120,7 @@ function derive(s: Settings): Derived {
     horizon,
     fails: result.findings.filter((f) => f.severity === "fail").map((f) => f.message),
     currentWeek: skeleton.find((w) => w.start === weekStart(today)),
+    fromServer: false,
   };
 }
 
@@ -178,12 +188,21 @@ export function useApp() {
     }, 800);
     return () => clearTimeout(t);
   }, [settings, auth]);
-  const derived = useMemo(() => derive(settings), [settings]);
+  const [server, setServer] = useState<ServerPlan>([]);
+  useEffect(() => {
+    if (auth !== "signed_in") return;
+    const refresh = () => void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [auth]);
+  const derived = useMemo(() => derive(settings, server), [settings, server]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
   /** Try a one-tap swap through the validator. Returns the failure message if refused. */
   const trySwap = useCallback(
     (date: string, libraryId: string): string | null => {
+      if (derived.fromServer) return "Changes to a plan that's already on your Bolt go through the coach (coming in the next update).";
       const existing = derived.horizon.find((d) => d.date === date)?.sessions[0];
       const swap: PlannedSessionInput = { date, slot: existing?.slot ?? "morning", libraryId, params: {} };
       const trial = [...derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date), swap];

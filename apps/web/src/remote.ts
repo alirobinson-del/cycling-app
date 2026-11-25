@@ -92,3 +92,11 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
   }
   return null;
 }
+
+/** The plan the server committed (what goes to the Bolt). Empty until the server has run. */
+export async function loadPlanned(from: string, to: string): Promise<{ date: string; slot: "morning" | "evening" | "commute"; libraryId: string; params: Record<string, number>; reason: string; horizonState: "committed" | "draft" }[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.from("planned_sessions").select("date, slot, library_id, params, reason, horizon_state, status").gte("date", from).lte("date", to).order("date");
+  if (error || !data) return [];
+  return data.filter((r) => r.status !== "swapped").map((r) => ({ date: r.date, slot: r.slot, libraryId: r.library_id, params: r.params ?? {}, reason: r.reason, horizonState: r.horizon_state }));
+}
