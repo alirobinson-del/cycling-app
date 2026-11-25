@@ -46,6 +46,15 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
   - The web app signs in by magic link, saves settings to Supabase, and shows the server's committed plan when there is one.
 - **Manual go-live steps for Ali: `docs/DEPLOY.md`.** The connector in this session still can't see the free organisation.
 
+- Coach chat (M3):
+  - `server/src/coach.ts`: Sonnet 5.5 with tools (`get_plan`, `get_recent_rides`, `get_fitness`, `propose_change`, `flag_health`).
+  - Proposals are validated before the rider sees them, and Accept goes through `commitPlanChange` with the stale-plan check.
+  - A number checker flags figures not found in the data.
+  - `coach-handler.ts` provides the HTTP side: the JWT check, the £15/£18 spend cap, and verbatim history in `chat_messages`.
+  - The web Coach screen calls it.
+  - Migration `20261127000000_coach_proposals.sql`.
+  - Tested with a scripted model; **not run against the real API yet**.
+
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
    - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.

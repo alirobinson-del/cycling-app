@@ -1,0 +1,48 @@
+// Calls to the coach-chat Edge Function and reads of the stored conversation.
+import { supabase } from "./remote";
+
+export interface ProposalCard {
+  id: number;
+  summary: string;
+  changes: { date: string; before: string; after: string }[];
+  status?: "pending" | "accepted" | "kept" | "stale" | "failed";
+}
+
+export interface ChatItem {
+  role: "user" | "coach";
+  text: string;
+  unmatched?: string[];
+}
+
+export async function loadConversation(): Promise<ChatItem[]> {
+  if (!supabase) return [];
+  const t = await supabase.from("chat_threads").select("id").order("id", { ascending: false }).limit(1).maybeSingle();
+  if (!t.data) return [];
+  const { data } = await supabase.from("chat_messages").select("role, content, unmatched_numbers").eq("thread_id", t.data.id).order("id").limit(200);
+  const out: ChatItem[] = [];
+  for (const m of data ?? []) {
+    if (m.role === "user" && typeof m.content === "string") out.push({ role: "user", text: m.content });
+    if (m.role === "assistant" && Array.isArray(m.content)) {
+      const text = (m.content as { type: string; text?: string }[]).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+      if (text) out.push({ role: "coach", text, unmatched: m.unmatched_numbers ?? [] });
+    }
+  }
+  return out;
+}
+
+export async function pendingProposals(): Promise<ProposalCard[]> {
+  if (!supabase) return [];
+  const { data } = await supabase.from("proposals").select("id, summary, status, created_at").eq("status", "pending").order("id", { ascending: false }).limit(3);
+  return (data ?? []).map((p) => ({ id: p.id, summary: p.summary, changes: [], status: p.status }));
+}
+
+async function call<T>(body: Record<string, unknown>): Promise<T> {
+  if (!supabase) throw new Error("Sign in to use the coach.");
+  const { data, error } = await supabase.functions.invoke("coach-chat", { body });
+  if (error) throw new Error(error.message);
+  return data as T;
+}
+
+export const sendMessage = (text: string) => call<{ text: string; proposals: ProposalCard[]; unmatched: string[] }>({ action: "message", text });
+export const acceptCard = (proposalId: number) => call<{ ok: boolean; message?: string }>({ action: "accept", proposalId });
+export const keepCard = (proposalId: number) => call<{ ok: boolean }>({ action: "keep", proposalId });

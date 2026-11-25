@@ -4,3 +4,8 @@ project_id = "tqveswsbssbcwyvtqymn"
 # Called by pg_cron with a shared secret, not a user JWT.
 verify_jwt = false
 entrypoint = "./functions/job-worker/index.js"
+
+[functions.coach-chat]
+# The function checks the rider's JWT itself and also handles CORS preflight.
+verify_jwt = false
+entrypoint = "./functions/coach-chat/index.js"

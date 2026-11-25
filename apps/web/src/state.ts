@@ -189,13 +189,15 @@ export function useApp() {
     return () => clearTimeout(t);
   }, [settings, auth]);
   const [server, setServer] = useState<ServerPlan>([]);
+  const refreshPlan = useCallback(() => {
+    if (auth === "signed_in") void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
+  }, [auth]);
   useEffect(() => {
     if (auth !== "signed_in") return;
-    const refresh = () => void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [auth]);
+    refreshPlan();
+    window.addEventListener("focus", refreshPlan);
+    return () => window.removeEventListener("focus", refreshPlan);
+  }, [auth, refreshPlan]);
   const derived = useMemo(() => derive(settings, server), [settings, server]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
@@ -214,7 +216,7 @@ export function useApp() {
     [derived, update],
   );
 
-  return { settings, update, derived, trySwap, auth, setAuth, syncError };
+  return { settings, update, derived, trySwap, auth, setAuth, syncError, refreshPlan };
 }
 
 export type App = ReturnType<typeof useApp>;

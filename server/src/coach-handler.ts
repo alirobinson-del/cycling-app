@@ -1,0 +1,154 @@
+// coach-chat Edge Function logic: authenticates the rider, runs a chat turn or accepts/keeps a
+// proposal, and stores the conversation. Chat history is kept verbatim (tool turns included).
+
+import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID } from "@coach/core";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { AnthropicChatLlm, costGbp } from "./anthropic";
+import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
+import { IntervalsClient } from "./intervals";
+import { IntervalsWriter } from "./intervals-write";
+import { loadRider } from "./rider";
+import { SupabaseStore } from "./supabase-store";
+import { type Env, londonNow } from "./worker";
+
+/** Spec 6 spend cap for chat. */
+export const CHAT_LIMIT_GBP = 15;
+export const CHAT_STOP_GBP = 18;
+const HISTORY_MESSAGES = 30;
+
+export class SupabaseCoachStore implements CoachStore {
+  constructor(
+    private readonly db: SupabaseClient,
+    private readonly userId: string,
+    private readonly threadId: number | null,
+  ) {}
+  async saveProposal(p: Proposal) {
+    const r = await this.db.from("proposals").insert({ user_id: this.userId, thread_id: this.threadId, summary: p.summary, plan: p.plan, changed_dates: p.changedDates, expected_before: p.expectedBefore, status: p.status }).select("id").single();
+    if (r.error) throw new Error(r.error.message);
+    return r.data.id as number;
+  }
+  async getProposal(id: number): Promise<Proposal | null> {
+    const r = await this.db.from("proposals").select("*").eq("id", id).maybeSingle();
+    if (!r.data) return null;
+    return { id: r.data.id, summary: r.data.summary, plan: r.data.plan, changedDates: r.data.changed_dates, expectedBefore: r.data.expected_before, status: r.data.status };
+  }
+  async setProposalStatus(id: number, status: Proposal["status"]) {
+    await this.db.from("proposals").update({ status, decided_at: new Date().toISOString() }).eq("id", id);
+  }
+  async addHealthFlag(kind: string, note: string, date: string) {
+    const r = await this.db.from("health_flags").insert({ user_id: this.userId, kind, note, started_at: date });
+    if (r.error) throw new Error(r.error.message);
+  }
+  async recentRides(days: number) {
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const r = await this.db.from("activities").select("intervals_id, start_utc, duration_s, tss, is_commute, has_power, activity_analysis(execution_score, flags, facts)").gte("start_utc", since).order("start_utc", { ascending: false }).limit(40);
+    return (r.data ?? []).map((a) => {
+      const an = (Array.isArray(a.activity_analysis) ? a.activity_analysis[0] : a.activity_analysis) as { execution_score?: number; flags?: string[]; facts?: { reps?: { avgW: number; targetLowW: number; targetHighW: number; inRange: boolean }[]; bests?: Record<string, number> } } | null;
+      return {
+        date: String(a.start_utc).slice(0, 10),
+        minutes: Math.round(a.duration_s / 60),
+        load: a.tss,
+        commute: a.is_commute,
+        execution_score: an?.execution_score ?? null,
+        reps: an?.facts?.reps?.map((x) => ({ avg_w: x.avgW, target: `${x.targetLowW}-${x.targetHighW} W`, in_range: x.inRange })) ?? [],
+        bests_w: an?.facts?.bests ?? {},
+        flags: an?.flags ?? [],
+      };
+    });
+  }
+}
+
+/** Card data for a proposal: what changes, date by date. */
+export function proposalCard(p: Proposal, ftp: number) {
+  const name = (id?: string, params?: Record<string, number>) => (id ? `${LIBRARY_BY_ID[id]?.name ?? id}: ${describeWorkout(buildSession(id, params ?? {}), ftp).headline}` : "Rest");
+  return {
+    id: p.id,
+    summary: p.summary,
+    changes: p.changedDates.sort().map((date) => {
+      const b = p.expectedBefore.find((s) => s.date === date && s.status !== "swapped");
+      const a = p.plan.find((s) => s.date === date);
+      return { date, before: name(b?.libraryId, b?.params), after: name(a?.libraryId, a?.params) };
+    }),
+  };
+}
+
+export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm): Promise<Response> {
+  const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const json = (body: unknown, status = 200) => Response.json(body, { status, headers: cors });
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY || !env.INTERVALS_API_KEY) return json({ error: "missing configuration" }, 500);
+
+  const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+  const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer /, "");
+  const { data: who } = await db.auth.getUser(jwt);
+  const store = await SupabaseStore.forSingleRider(db);
+  const userId = who.user?.id;
+  const { data: prof } = await db.from("profile").select("user_id, weight_kg").limit(1).single();
+  if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
+
+  const body = (await req.json()) as { action: "message" | "accept" | "keep"; text?: string; proposalId?: number };
+  const now = () => Date.now();
+  const today = () => londonNow(now()).date;
+  const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
+
+  // Latest thread, or a new one.
+  let thread = (await db.from("chat_threads").select("id").order("id", { ascending: false }).limit(1).maybeSingle()).data?.id as number | undefined;
+  if (!thread) thread = (await db.from("chat_threads").insert({ user_id: userId }).select("id").single()).data!.id as number;
+
+  let rider: Awaited<ReturnType<typeof loadRider>> | null = null;
+  const deps: CoachDeps = {
+    store,
+    intervals,
+    writer: new IntervalsWriter({ apiKey: env.INTERVALS_API_KEY }),
+    today,
+    now,
+    rider: async () => (rider ??= await loadRider(db, intervals, today())),
+    coachStore: new SupabaseCoachStore(db, userId, thread),
+    weightKg: Number(prof?.weight_kg ?? 90),
+  };
+
+  if (body.action === "accept" && body.proposalId) return json(await acceptProposal(deps, body.proposalId));
+  if (body.action === "keep" && body.proposalId) {
+    await deps.coachStore.setProposalStatus(body.proposalId, "kept");
+    return json({ ok: true });
+  }
+  if (body.action !== "message" || !body.text?.trim()) return json({ error: "bad request" }, 400);
+
+  // Spend cap.
+  const spent = (await store.usageSince(`${today().slice(0, 7)}-01`)).reduce((t, u) => t + u.costGbp, 0);
+  if (spent >= CHAT_STOP_GBP) return json({ text: `Chat is paused until next month: this month's Claude spend has reached £${CHAT_STOP_GBP}. Planning and debriefs carry on.`, proposals: [], unmatched: [] });
+  if (spent >= CHAT_LIMIT_GBP) {
+    const { count } = await db.from("chat_messages").select("id", { count: "exact", head: true }).eq("role", "user").gte("created_at", `${today()}T00:00:00Z`);
+    if ((count ?? 0) >= 10) return json({ text: "Chat is limited to 10 messages a day for the rest of the month to stay under budget.", proposals: [], unmatched: [] });
+  }
+
+  const rows = (await db.from("chat_messages").select("role, content").eq("thread_id", thread).order("id", { ascending: false }).limit(HISTORY_MESSAGES)).data ?? [];
+  const history = rows.reverse().map((r) => ({ role: r.role, content: r.content })) as ChatMessage[];
+  // History must start with a plain user message.
+  while (history.length && (history[0]!.role !== "user" || typeof history[0]!.content !== "string")) history.shift();
+
+  const r0 = await deps.rider();
+  const ctx = r0.ctx(today());
+  const memory = (await db.from("coach_memory").select("text").eq("active", true)).data ?? [];
+  const context = `Today is ${today()} (Europe/London). Rider: FTP ${r0.ftp} W, weight ${deps.weightKg} kg, goal ${r0.goal}. Fitness ${Math.round(ctx.ctl)}, fatigue ${Math.round(ctx.atl)}, form ${Math.round(ctx.ctl - ctx.atl)}. Rider notes: ${memory.map((m) => m.text).join("; ") || "none"}.`;
+
+  const llm = llmOverride ?? new AnthropicChatLlm({ apiKey: env.ANTHROPIC_API_KEY });
+  const turn = await coachTurn(llm, deps, history, body.text.trim(), context);
+  for (const u of turn.usage) await store.logUsage({ route: "coach-chat", ...u, costGbp: costGbp(u.model, u), at: new Date().toISOString() });
+
+  // Store the turn verbatim: user text, then each assistant message and tool-result message.
+  const toStore: { role: "user" | "assistant"; content: unknown; unmatched_numbers?: string[] }[] = [{ role: "user", content: body.text.trim() }];
+  turn.assistantContent.forEach((c, i) => {
+    toStore.push({ role: "assistant", content: c, ...(i === turn.assistantContent.length - 1 ? { unmatched_numbers: turn.unmatched } : {}) });
+    const results = turn.toolMessages[i];
+    if (results) toStore.push({ role: "user", content: results });
+  });
+  await db.from("chat_messages").insert(toStore.map((m) => ({ ...m, thread_id: thread, user_id: userId })));
+
+  const cards = [];
+  for (const id of turn.proposals) {
+    const p = await deps.coachStore.getProposal(id);
+    if (p) cards.push(proposalCard(p, r0.ftp));
+  }
+  return json({ text: turn.text, proposals: cards, unmatched: turn.unmatched, horizonEnd: addDays(today(), 13) });
+}

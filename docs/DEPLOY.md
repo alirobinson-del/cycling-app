@@ -10,6 +10,7 @@ Steps already done: initial schema applied, sign-ups off, your user invited.
    select vault.create_secret('PASTE-A-LONG-RANDOM-STRING', 'cron_secret');
    ```
 2. Paste and run `supabase/migrations/20261126000000_server_state_and_schedule.sql`. It adds the server's state table and schedules the job worker every minute.
+3. Paste and run `supabase/migrations/20261127000000_coach_proposals.sql`. It adds the coach's proposals table.
 
 ## 2. Edge Function secrets (Dashboard → Edge Functions → Secrets)
 - `INTERVALS_API_KEY`: your Intervals.icu key.
@@ -26,7 +27,11 @@ npm ci
 supabase login
 npm run deploy:functions
 ```
-This builds the bundle (`npm run build:functions`) and deploys `job-worker` with JWT checks off, because pg_cron calls it with `CRON_SECRET` instead.
+This builds and deploys two functions:
+- `job-worker`, which pg_cron calls with `CRON_SECRET`;
+- `coach-chat`, which the app calls. It checks your sign-in itself.
+
+Both have Supabase's JWT gate off, because each does its own check.
 
 Check it: Dashboard → Edge Functions → job-worker → Logs. Within a minute or two you should see runs, and `planned_sessions` should fill with 14 days after the first planning run (from 03:00 UK time, or straight away if it's later in the day).
 

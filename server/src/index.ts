@@ -8,3 +8,5 @@ export * from "./planner-ai";
 export * from "./rider";
 export * from "./supabase-store";
 export * from "./worker";
+export * from "./coach";
+export * from "./coach-handler";

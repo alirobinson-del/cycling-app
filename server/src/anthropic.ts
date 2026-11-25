@@ -1,5 +1,6 @@
 // Claude implementation of PlannerLlm using the official SDK (spec 6).
 import Anthropic from "@anthropic-ai/sdk";
+import type { ChatLlm, ChatMessage, ChatReply, ToolDef } from "./coach";
 import type { LlmReply, LlmTurn, PlannerLlm } from "./planner-ai";
 
 export const PLANNER_MODEL = "claude-opus-5-5";
@@ -42,6 +43,43 @@ export class AnthropicPlannerLlm implements PlannerLlm {
     return {
       content: res.content as unknown[],
       text,
+      stopReason: res.stop_reason ?? "end_turn",
+      model: res.model,
+      usage: { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 },
+    };
+  }
+}
+
+export const COACH_MODEL = "claude-sonnet-5-5";
+
+/** Coach chat on Sonnet 5.5 (spec 6): tools, cached stable prompt, refusal fallback. */
+export class AnthropicChatLlm implements ChatLlm {
+  private readonly client: Anthropic;
+  constructor(
+    opts: { apiKey?: string; client?: Anthropic } = {},
+    private readonly model = COACH_MODEL,
+  ) {
+    this.client = opts.client ?? new Anthropic(opts.apiKey ? { apiKey: opts.apiKey } : {});
+  }
+
+  async send(system: { stable: string; context: string }, messages: ChatMessage[], tools: ToolDef[]): Promise<ChatReply> {
+    const res = await this.client.beta.messages.create({
+      model: this.model,
+      max_tokens: 8000,
+      system: [
+        { type: "text", text: system.stable, cache_control: { type: "ephemeral" } },
+        { type: "text", text: system.context },
+      ],
+      tools: tools.map((t, i) => ({ ...t, strict: true, ...(i === tools.length - 1 ? { cache_control: { type: "ephemeral" } } : {}) })),
+      tool_choice: { type: "auto" },
+      messages: messages as Anthropic.Beta.Messages.BetaMessageParam[],
+      output_config: { effort: "medium" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+    } as unknown as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
+    const u = res.usage;
+    return {
+      content: res.content as unknown as ChatReply["content"],
       stopReason: res.stop_reason ?? "end_turn",
       model: res.model,
       usage: { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 },
