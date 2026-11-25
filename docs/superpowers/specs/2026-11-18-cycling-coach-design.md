@@ -164,6 +164,7 @@ Two stages: code builds the structure, then Claude fills it within limits.
   - manual edits from the Plan screen
 - Accepting a chat change **re-validates against the current plan**. If the plan has moved on since the proposal, the card says the change is out of date and asks the coach to re-propose.
 - The Intervals.icu write helper is not exported from any other module, and a lint rule enforces this.
+- **No deletes on committed days (M0b finding).** Deleting a pushed workout in Intervals.icu doesn't reliably remove it from the Bolt. `commitPlanChange` therefore never deletes a committed (days 1–7) event. It overwrites the event in place with the replacement session, or with "Optional recovery spin, 30 min" when a day is dropped. Deletes are allowed only for draft days that were never pushed.
 
 **Adaptation (`adapt` job).** Triggers and what each one does:
 
