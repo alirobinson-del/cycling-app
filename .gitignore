@@ -6,3 +6,4 @@ dist/
 !apps/web/.env.development
 supabase/.temp/
 apps/web/dist/
+supabase/functions/*/index.js

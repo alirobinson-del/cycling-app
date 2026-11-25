@@ -1,0 +1,72 @@
+// Load the rider's plan context from the database and Intervals.icu (used by every job).
+import { addDays, buildSkeleton, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { IntervalsClient } from "./intervals";
+
+export interface Rider {
+  ftp: number;
+  maxHr: number;
+  goal: GoalType;
+  skeleton: ReturnType<typeof buildSkeleton>;
+  ctx: (today: string) => ValidationContext;
+}
+
+export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string): Promise<Rider> {
+  const [profile, avail, gym, events, blocks, acts, flags] = await Promise.all([
+    db.from("profile").select("*").limit(1).single(),
+    db.from("availability_template").select("*"),
+    db.from("gym_days").select("*"),
+    db.from("events").select("*").gte("date", addDays(today, -1)),
+    db.from("blocks").select("*, goals(*)").eq("status", "active").order("start_date", { ascending: false }).limit(1),
+    db.from("activities").select("*").gte("start_utc", `${addDays(today, -42)}T00:00:00Z`),
+    db.from("health_flags").select("*"),
+  ]);
+  if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
+  const block = blocks.data?.[0];
+  const goal = (block?.goals?.kind ?? "ftp") as GoalType;
+  const skeleton = buildSkeleton({
+    goal,
+    start: block?.start_date ?? weekStart(today),
+    hours: Number(block?.hours ?? 11),
+    ...(block?.goals?.target_date ? { eventDate: block.goals.target_date } : {}),
+  });
+
+  const week: number[] = [75, 90, 90, 90, 60, 240, 180];
+  for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
+  const span = range(addDays(skeleton[0]!.start, -7), skeleton.length * 7 + 28);
+  const dow = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7;
+  const availability = Object.fromEntries(span.map((d) => [d, week[dow(d)] ?? 0]));
+  const gymDays: GymDay[] = span.flatMap((d) =>
+    (gym.data ?? []).filter((g) => (g.date ? g.date === d : g.weekday === dow(d))).map((g) => ({ date: d, type: g.type, time: g.time })),
+  );
+  const evs: TrainingEvent[] = (events.data ?? []).map((e) => ({ date: e.date, kind: e.kind, name: e.name, priority: e.priority, expectedMinutes: e.expected_minutes, expectedTss: e.expected_tss }));
+
+  const byDay = new Map<string, { minutes: number; tss: number }>();
+  for (const a of acts.data ?? []) {
+    const d = String(a.start_utc).slice(0, 10);
+    const cur = byDay.get(d) ?? { minutes: 0, tss: 0 };
+    byDay.set(d, { minutes: cur.minutes + a.duration_s / 60, tss: cur.tss + Number(a.tss ?? 0) });
+  }
+  const history = range(addDays(today, -42), 42).map((d) => ({ date: d, minutes: byDay.get(d)?.minutes ?? 0, tss: byDay.get(d)?.tss ?? 0, hadKey: false }));
+
+  const wellness = await intervals.wellness(addDays(today, -1), today);
+  const w = wellness.at(-1);
+
+  return {
+    ftp: profile.data.ftp_w,
+    maxHr: profile.data.max_hr ?? 185,
+    goal,
+    skeleton,
+    ctx: (t: string) => ({
+      today: t,
+      skeleton,
+      availability,
+      gymDays,
+      events: evs,
+      healthFlags: (flags.data ?? []).map((f) => ({ kind: f.kind, startedAt: f.started_at, ...(f.cleared_at ? { clearedAt: f.cleared_at } : {}) })),
+      history,
+      ctl: w?.ctl ?? 0,
+      atl: w?.atl ?? 0,
+    }),
+  };
+}

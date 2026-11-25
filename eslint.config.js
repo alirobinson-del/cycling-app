@@ -12,7 +12,7 @@ export default tseslint.config(
   {
     // Spec 4.6: only the commit path may import the Intervals.icu write helper.
     files: ["**/*.ts"],
-    ignores: ["server/src/commit.ts", "server/src/intervals-write.ts", "server/src/index.ts", "server/test/**"],
+    ignores: ["server/src/commit.ts", "server/src/intervals-write.ts", "server/src/index.ts", "server/src/worker.ts", "server/test/**"],
     rules: {
       "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["**/intervals-write*"], allowTypeImports: true, message: "Only commit.ts may write to Intervals.icu (spec 4.6)." }] }]
     }

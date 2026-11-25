@@ -1,0 +1,68 @@
+// job-worker entry logic, called every minute by pg_cron (spec 3). Enqueues scheduled jobs in
+// Europe/London time, then runs queued jobs for up to ~100 s (free-tier limit is ~150 s).
+import { createClient } from "@supabase/supabase-js";
+import { AnthropicPlannerLlm } from "./anthropic";
+import { IntervalsClient } from "./intervals";
+import { IntervalsWriter } from "./intervals-write";
+import { type Deps, runOne } from "./jobs";
+import { loadRider } from "./rider";
+import { SupabaseStore } from "./supabase-store";
+
+export interface Env {
+  SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  INTERVALS_API_KEY?: string;
+  ANTHROPIC_API_KEY?: string;
+  CRON_SECRET?: string;
+}
+
+/** Local date and time in Europe/London. */
+export function londonNow(ms: number): { date: string; hour: number; minute: number } {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(new Date(ms))
+      .map((p) => [p.type, p.value]),
+  );
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour), minute: Number(parts.minute) };
+}
+
+/** Scheduled jobs, deduplicated by key so a minute-by-minute cron only enqueues each once. */
+export async function enqueueScheduled(store: Pick<SupabaseStore, "enqueue">, ms: number) {
+  const t = londonNow(ms);
+  if (t.hour >= 5 && t.hour <= 23) {
+    const slot = Math.floor(t.minute / 10) * 10;
+    await store.enqueue("poll-activities", {}, { dedupeKey: `poll:${t.date}T${t.hour}:${slot}` });
+  }
+  if (t.hour >= 3) await store.enqueue("plan-horizon", {}, { dedupeKey: `plan:${t.date}` });
+}
+
+export async function handleWorker(req: Request, env: Env, now = () => Date.now()): Promise<Response> {
+  if (!env.CRON_SECRET || req.headers.get("x-cron-secret") !== env.CRON_SECRET) return new Response("forbidden", { status: 403 });
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY || !env.INTERVALS_API_KEY) return new Response("missing configuration", { status: 500 });
+
+  const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+  const store = await SupabaseStore.forSingleRider(db);
+  const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
+  const writer = new IntervalsWriter({ apiKey: env.INTERVALS_API_KEY });
+  const today = () => londonNow(now()).date;
+  let rider: Awaited<ReturnType<typeof loadRider>> | null = null;
+  const deps: Deps = {
+    store,
+    intervals,
+    writer,
+    today,
+    now,
+    llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null,
+    rider: async () => (rider ??= await loadRider(db, intervals, today())),
+  };
+
+  await enqueueScheduled(store, now());
+  const started = now();
+  const ran: string[] = [];
+  while (now() - started < 100_000) {
+    const job = await runOne(deps);
+    if (!job) break;
+    ran.push(`${job.kind}#${job.id}`);
+  }
+  return Response.json({ ran });
+}

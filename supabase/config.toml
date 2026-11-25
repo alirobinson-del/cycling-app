@@ -1,0 +1,6 @@
+project_id = "tqveswsbssbcwyvtqymn"
+
+[functions.job-worker]
+# Called by pg_cron with a shared secret, not a user JWT.
+verify_jwt = false
+entrypoint = "./functions/job-worker/index.js"

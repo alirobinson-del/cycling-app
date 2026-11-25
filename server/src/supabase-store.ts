@@ -1,0 +1,171 @@
+// Store backed by Supabase Postgres (service role, server only). Single rider: rows belong
+// to the one user in `profile`.
+
+import type { RideFacts } from "@coach/core";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Job, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
+
+type Row = Record<string, unknown>;
+
+export class SupabaseStore implements Store {
+  constructor(
+    private readonly db: SupabaseClient,
+    private readonly userId: string,
+  ) {}
+
+  static async forSingleRider(db: SupabaseClient): Promise<SupabaseStore> {
+    const { data, error } = await db.from("profile").select("user_id").limit(1).single();
+    if (error || !data) throw new Error(`No rider profile yet: ${error?.message ?? "empty"}`);
+    return new SupabaseStore(db, data.user_id as string);
+  }
+
+  private check<T>(r: { data: T; error: { message: string } | null }): T {
+    if (r.error) throw new Error(r.error.message);
+    return r.data;
+  }
+
+  async sessionsBetween(from: string, to: string): Promise<StoredSession[]> {
+    const rows = this.check(await this.db.from("planned_sessions").select("*").gte("date", from).lte("date", to).order("date")) as Row[];
+    return rows.map((r) => ({
+      date: r.date as string,
+      slot: r.slot as StoredSession["slot"],
+      libraryId: r.library_id as string,
+      params: r.params as Record<string, number>,
+      reason: r.reason as string,
+      isKey: r.is_key as boolean,
+      externalId: r.external_id as string,
+      horizonState: r.horizon_state as StoredSession["horizonState"],
+      status: r.status as StoredSession["status"],
+      ...(r.intervals_event_id != null ? { intervalsEventId: Number(r.intervals_event_id) } : {}),
+    }));
+  }
+
+  async replaceSessions(from: string, to: string, sessions: StoredSession[]) {
+    this.check(await this.db.from("planned_sessions").delete().gte("date", from).lte("date", to));
+    if (!sessions.length) return;
+    this.check(
+      await this.db.from("planned_sessions").insert(
+        sessions.map((s) => ({
+          user_id: this.userId,
+          date: s.date,
+          slot: s.slot,
+          library_id: s.libraryId,
+          params: s.params,
+          reason: s.reason,
+          is_key: s.isKey,
+          horizon_state: s.horizonState,
+          external_id: s.externalId,
+          intervals_event_id: s.intervalsEventId ?? null,
+          status: s.status,
+        })),
+      ),
+    );
+  }
+
+  async logChange(c: PlanChange) {
+    this.check(await this.db.from("plan_changes").insert({ user_id: this.userId, before: c.before, after: c.after, reason: c.reason, rule: c.rule ?? null, approved_by: c.approvedBy, created_at: c.at }));
+  }
+
+  async changes(): Promise<PlanChange[]> {
+    const rows = this.check(await this.db.from("plan_changes").select("*").order("created_at")) as Row[];
+    return rows.map((r) => ({ before: r.before as StoredSession[], after: r.after as StoredSession[], reason: r.reason as string, ...(r.rule ? { rule: r.rule as string } : {}), approvedBy: r.approved_by as PlanChange["approvedBy"], at: r.created_at as string }));
+  }
+
+  async enqueue(kind: string, payload: Record<string, unknown> = {}, opts: { dedupeKey?: string; runAfter?: number } = {}): Promise<Job | null> {
+    const r = await this.db
+      .from("jobs")
+      .insert({ kind, payload, run_after: new Date(opts.runAfter ?? Date.now()).toISOString(), dedupe_key: opts.dedupeKey ?? null })
+      .select("*")
+      .maybeSingle();
+    if (r.error) {
+      if (/duplicate key/i.test(r.error.message)) return null; // dedupe_key is unique
+      throw new Error(r.error.message);
+    }
+    return r.data ? toJob(r.data as Row) : null;
+  }
+
+  async nextJob(now: number): Promise<Job | null> {
+    const rows = this.check(await this.db.from("jobs").select("*").eq("status", "queued").lte("run_after", new Date(now).toISOString()).order("run_after").limit(1)) as Row[];
+    const row = rows[0];
+    if (!row) return null;
+    // Claim it only if still queued, so two workers never run the same job.
+    const claimed = this.check(await this.db.from("jobs").update({ status: "running", attempts: (row.attempts as number) + 1 }).eq("id", row.id).eq("status", "queued").select("*")) as Row[];
+    return claimed[0] ? toJob(claimed[0]) : null;
+  }
+
+  async finishJob(id: number, ok: boolean, error?: string, retryAt?: number) {
+    const patch = ok ? { status: "done" } : retryAt !== undefined ? { status: "queued", run_after: new Date(retryAt).toISOString(), last_error: error ?? null } : { status: "failed", last_error: error ?? null };
+    this.check(await this.db.from("jobs").update(patch).eq("id", id));
+  }
+
+  async jobs(): Promise<Job[]> {
+    return (this.check(await this.db.from("jobs").select("*").order("id")) as Row[]).map(toJob);
+  }
+
+  async getCursor(name: string) {
+    const r = this.check(await this.db.from("app_state").select("value").eq("key", `cursor:${name}`).maybeSingle()) as Row | null;
+    return (r?.value as string) ?? null;
+  }
+
+  async setCursor(name: string, value: string) {
+    this.check(await this.db.from("app_state").upsert({ key: `cursor:${name}`, value, updated_at: new Date().toISOString() }));
+  }
+
+  async saveActivity(a: StoredActivity) {
+    const r = await this.db.from("activities").insert({
+      intervals_id: a.intervalsId,
+      user_id: this.userId,
+      start_utc: `${a.date}T00:00:00Z`,
+      duration_s: a.minutes * 60,
+      tss: a.tss,
+      is_commute: a.isCommute,
+      has_power: a.hasPower,
+      summary: {},
+    });
+    if (r.error) {
+      if (/duplicate key/i.test(r.error.message)) return false;
+      throw new Error(r.error.message);
+    }
+    return true;
+  }
+
+  async saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts) {
+    let plannedId: number | null = null;
+    if (plannedExternalId) {
+      const p = this.check(await this.db.from("planned_sessions").select("id").eq("external_id", plannedExternalId).maybeSingle()) as Row | null;
+      plannedId = (p?.id as number) ?? null;
+    }
+    this.check(
+      await this.db.from("activity_analysis").upsert({ activity_id: activityId, user_id: this.userId, planned_session_id: plannedId, facts: { ...facts, plannedExternalId }, execution_score: facts.executionScore ?? null, flags: facts.flags }),
+    );
+  }
+
+  async analysis(activityId: string) {
+    const r = this.check(await this.db.from("activity_analysis").select("facts").eq("activity_id", activityId).maybeSingle()) as Row | null;
+    if (!r) return null;
+    const facts = r.facts as RideFacts & { plannedExternalId?: string | null };
+    return { plannedExternalId: facts.plannedExternalId ?? null, facts };
+  }
+
+  async logUsage(u: UsageRow) {
+    this.check(await this.db.from("llm_usage").insert({ user_id: this.userId, route: u.route, model: u.model, input_tokens: u.input, output_tokens: u.output, cache_read_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite, cost_gbp: u.costGbp, created_at: u.at }));
+  }
+
+  async usageSince(isoDate: string): Promise<UsageRow[]> {
+    const rows = this.check(await this.db.from("llm_usage").select("*").gte("created_at", isoDate)) as Row[];
+    return rows.map((r) => ({ route: r.route as string, model: r.model as string, input: r.input_tokens as number, output: r.output_tokens as number, cacheRead: r.cache_read_tokens as number, cacheWrite: r.cache_write_tokens as number, costGbp: Number(r.cost_gbp), at: r.created_at as string }));
+  }
+}
+
+function toJob(r: Row): Job {
+  return {
+    id: Number(r.id),
+    kind: r.kind as string,
+    payload: (r.payload as Record<string, unknown>) ?? {},
+    status: r.status as Job["status"],
+    attempts: r.attempts as number,
+    runAfter: Date.parse(r.run_after as string),
+    ...(r.last_error ? { lastError: r.last_error as string } : {}),
+    ...(r.dedupe_key ? { dedupeKey: r.dedupe_key as string } : {}),
+  };
+}
