@@ -252,7 +252,10 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
 
     // Rules 6, 9, 10: volume against the reference week.
     const ref = referenceWeek(ctx, ws);
-    const refMinutes = ref ? weekMinutes(ref.start) || ref.targetHours * 60 : sk.targetHours * 60;
+    // Use the reference week's real volume only when every day of it is known (history or plan);
+    // otherwise fall back to its skeleton target so a half-recorded week can't shrink the cap.
+    const refKnown = ref ? range(ref.start, 7).every((d) => (d < ctx.today ? hist.has(d) : d <= last)) : false;
+    const refMinutes = ref ? (refKnown ? weekMinutes(ref.start) : ref.targetHours * 60) : sk.targetHours * 60;
     const mins = weekMinutes(ws);
     if (LOADING.includes(sk.type) && ref && mins > refMinutes * 1.1 + 1) fail(6, `Week is ${(mins / 60).toFixed(1)} h, over 10% above the reference week (${(refMinutes / 60).toFixed(1)} h)`, ws);
     if (sk.type === "recovery" && mins > refMinutes * 0.7 + 1) fail(9, `Recovery week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 70%)`, ws);

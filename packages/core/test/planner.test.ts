@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { addDays, range } from "../src/dates";
+import { planHorizon, planWeek } from "../src/planner";
+import { buildSkeleton, type GoalType } from "../src/skeleton";
+import type { ValidationContext } from "../src/validator";
+
+const START = "2026-11-30"; // Monday
+const TEMPLATE = [75, 90, 90, 90, 60, 240, 180]; // Mon..Sun minutes available
+
+function availability(start: string, days: number) {
+  return Object.fromEntries(range(start, days).map((d, i) => [d, TEMPLATE[i % 7]!]));
+}
+
+function ctx(today: string, skeleton: ReturnType<typeof buildSkeleton>, over: Partial<ValidationContext> = {}): ValidationContext {
+  return {
+    today,
+    skeleton,
+    availability: availability(skeleton[0]!.start, skeleton.length * 7),
+    gymDays: [],
+    events: [],
+    healthFlags: [],
+    history: [],
+    ctl: 60,
+    atl: 60,
+    ...over,
+  };
+}
+
+const GOALS: GoalType[] = ["ftp", "tt10", "tt25", "tt50", "short_climb", "long_climb", "sprint_crit_road"];
+
+describe("default planner", () => {
+  for (const goal of GOALS) {
+    it(`${goal}: every week of a 12-week block passes the validator`, () => {
+      const eventDate = goal === "ftp" ? undefined : addDays(START, 7 * 11 + 5);
+      const skeleton = buildSkeleton({ goal, start: START, hours: 11, ...(eventDate ? { eventDate } : {}) });
+      const events = eventDate ? [{ date: eventDate, kind: "race" as const, name: "A race", priority: "A" as const, expectedMinutes: 60, expectedTss: 90 }] : [];
+      for (const w of skeleton) {
+        const c = ctx(w.start, skeleton, { events });
+        const { result, days } = planHorizon({ today: w.start, days: 7, goal, skeleton, ctx: c });
+        const fails = result.findings.filter((f) => f.severity === "fail");
+        expect(fails, `${goal} week ${w.weekNo} (${w.type}): ${JSON.stringify(fails)}`).toEqual([]);
+        expect(days.flatMap((d) => d.sessions).length).toBeGreaterThan(0);
+      }
+    });
+  }
+
+  it("places two key sessions in a build week, apart, with a long ride", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build")!;
+    const s = planWeek({ week: build, goal: "ftp", availability: availability(build.start, 7), gymDays: [], events: [] });
+    const keys = s.filter((x) => ["threshold-4x8", "vo2-30-15"].includes(x.libraryId));
+    expect(keys).toHaveLength(2);
+    expect(Math.abs(new Date(keys[0]!.date).getTime() - new Date(keys[1]!.date).getTime())).toBeGreaterThan(86_400_000);
+    expect(s.some((x) => x.libraryId === "long-ride")).toBe(true);
+  });
+
+  it("keeps the day after heavy legs free of key sessions", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build")!;
+    const gym = [{ date: addDays(build.start, 0), type: "heavy_legs" as const, time: "evening" as const }];
+    const s = planWeek({ week: build, goal: "ftp", availability: availability(build.start, 7), gymDays: gym, events: [] });
+    const tue = s.find((x) => x.date === addDays(build.start, 1));
+    expect(tue?.libraryId ?? "rest").not.toMatch(/threshold|vo2/);
+  });
+
+  it("works around a key group ride", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const w = sk[0]!;
+    const sat = addDays(w.start, 5);
+    const events = [{ date: sat, kind: "group_ride" as const, name: "Chaingang", priority: "key" as const, expectedMinutes: 150, expectedTss: 150 }];
+    const c = ctx(w.start, sk, { events });
+    const { result, days } = planHorizon({ today: w.start, days: 7, goal: "ftp", skeleton: sk, ctx: c });
+    expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+    expect(days.find((d) => d.date === sat)!.sessions).toEqual([]);
+    const fri = days.find((d) => d.date === addDays(sat, -1))!.sessions[0];
+    expect(fri?.libraryId ?? "rest").not.toMatch(/threshold|vo2|sprint/);
+  });
+
+  it("builds a 14-day horizon with 7 committed and 7 draft days", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const today = addDays(START, 2);
+    const { days, result } = planHorizon({ today, goal: "ftp", skeleton: sk, ctx: ctx(today, sk) });
+    expect(days).toHaveLength(14);
+    expect(days.filter((d) => d.state === "committed")).toHaveLength(7);
+    expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+  });
+});

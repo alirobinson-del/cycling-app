@@ -1,0 +1,177 @@
+// Deterministic planner (spec 4.5 step 3, "default week"). Used when Claude is unavailable
+// or its plan fails validation 3 times, and to show a plan before the AI planner is wired up.
+// It places key sessions, the long ride and endurance riding into the rider's availability.
+
+import { addDays, daysBetween, range, weekStart } from "./dates";
+import { buildSession, LIBRARY_BY_ID } from "./library";
+import { summarise } from "./metrics";
+import type { GoalType, SkeletonWeek } from "./skeleton";
+import type { GymDay, Params, TrainingEvent, WeekType } from "./types";
+import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
+
+interface KeyChoice {
+  id: string;
+  params?: Params;
+}
+
+const K = (id: string, params?: Params): KeyChoice => (params ? { id, params } : { id });
+
+/** Key sessions by goal and week type, in priority order. */
+const KEYS: Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>> = {
+  ftp: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-4x8"), K("vo2-30-15")], specialty: [K("threshold-2x20"), K("threshold-4x8")] },
+  tt10: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("vo2-5x4"), K("threshold-4x8")], specialty: [K("race-pace-1x40", { rep_min: 25, work_pct: 100 }), K("vo2-30-15")] },
+  tt25: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-4x8"), K("threshold-2x20")], specialty: [K("race-pace-1x40"), K("threshold-4x8")] },
+  tt50: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-2x20"), K("threshold-4x8")], specialty: [K("race-pace-1x40", { rep_min: 50, work_pct: 92 }), K("threshold-2x20")] },
+  short_climb: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("vo2-30-15"), K("vo2-5x4")], specialty: [K("vo2-5x4", { reps: 6 }), K("anaerobic-reps")] },
+  long_climb: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-3x12"), K("threshold-4x8")], specialty: [K("threshold-4x8", { reps: 5 }), K("threshold-2x20")] },
+  sprint_crit_road: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-short")], build: [K("vo2-30-15"), K("sprints-short")], specialty: [K("anaerobic-reps"), K("sprints-30s")] },
+};
+const RECOVERY_KEY = K("threshold-3x12", { reps: 2, rep_min: 10 });
+const TAPER_KEYS = [K("threshold-4x8", { reps: 3, rep_min: 6 }), K("vo2-5x4", { reps: 4, rep_min: 3 })];
+
+export interface WeekPlanInput {
+  week: SkeletonWeek;
+  goal: GoalType;
+  availability: Record<string, number>;
+  gymDays: GymDay[];
+  events: TrainingEvent[];
+  /** Planned minutes of the reference week, for volume caps. Defaults to the skeleton target. */
+  referenceMinutes?: number;
+  /** Key-session dates just outside this week (e.g. last Sunday), so keys never land back to back. */
+  neighbourKeyDays?: string[];
+  /** Don't place anything before this date (mid-week starts). */
+  fromDate?: string;
+}
+
+const minutesOf = (id: string, params?: Params) => summarise(buildSession(id, params)).minutes;
+
+function blockedForKey(date: string, gym: GymDay[]): boolean {
+  return gym.some((g) => g.type === "heavy_legs" && (daysBetween(g.date, date) === 1 || (g.date === date && g.time === "morning")));
+}
+
+function blockedForSprint(date: string, gym: GymDay[]): boolean {
+  return gym.some((g) => g.type === "heavy_legs" && [1, 2].includes(daysBetween(g.date, date)));
+}
+
+/** Plan one calendar week. Returns sessions for every date in the week (events not included). */
+export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
+  const { week, goal, availability, gymDays, events } = input;
+  const days = range(week.start, 7).filter((d) => !input.fromDate || d >= input.fromDate);
+  const avail = (d: string) => availability[d] ?? 0;
+  const out = new Map<string, PlannedSessionInput>();
+  const keyDays = new Set<string>([...events.filter((e) => e.kind === "race" || e.priority === "key").map((e) => e.date), ...(input.neighbourKeyDays ?? [])]);
+  const eventDays = new Set(events.map((e) => e.date));
+  const fraction = days.length / 7;
+  const target = Math.min(week.targetHours * 60 * fraction, input.referenceMinutes ? input.referenceMinutes * (week.type === "recovery" ? 0.68 : week.type === "taper" ? 0.58 : 1.08) : Infinity);
+
+  // Rest day: the lowest-availability day without an event (Monday on ties).
+  const restDay = [...days].filter((d) => !eventDays.has(d)).sort((a, b) => avail(a) - avail(b))[0];
+
+  // Key sessions.
+  let keys: KeyChoice[];
+  if (week.type === "recovery") keys = [RECOVERY_KEY];
+  else if (week.type === "taper") keys = TAPER_KEYS;
+  else if (week.type === "race") keys = [];
+  else keys = (KEYS[goal][week.type] ?? []).slice(0, Math.max(0, week.keyDefault - keyDays.size));
+
+  const isFree = (d: string) => d !== restDay && !eventDays.has(d) && !out.has(d);
+  const nearKey = (d: string) => keyDays.has(addDays(d, -1)) || keyDays.has(addDays(d, 1));
+  const preference = (d: string) => [1, 3, 5, 6, 2, 4, 0][(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7]!; // Tue, Thu, Sat first
+  for (const k of keys) {
+    const entry = LIBRARY_BY_ID[k.id]!;
+    const need = minutesOf(k.id, k.params);
+    const candidates = days
+      .filter((d) => isFree(d) && avail(d) >= need && !nearKey(d) && !blockedForKey(d, gymDays) && !(entry.energySystem === "sprint" && blockedForSprint(d, gymDays)))
+      .sort((a, b) => preference(a) - preference(b));
+    const d = candidates[0];
+    if (!d) continue; // can't fit: drop the lowest-priority key rather than break a rule
+    out.set(d, { date: d, slot: "morning", libraryId: k.id, params: k.params ?? {} });
+    keyDays.add(d);
+  }
+
+  // Race week: openers the day before each race.
+  for (const e of events.filter((x) => x.kind === "race")) {
+    const d = addDays(e.date, -1);
+    if (days.includes(d) && !out.has(d) && avail(d) >= 40) out.set(d, { date: d, slot: "morning", libraryId: "openers", params: { minutes: Math.min(60, avail(d)) } });
+  }
+
+  let used = [...out.values()].reduce((t, s) => t + minutesOf(s.libraryId, s.params), 0) + events.reduce((t, e) => t + (days.includes(e.date) ? e.expectedMinutes : 0), 0);
+
+  // Long ride on the freest day, in loading weeks of 9 h or more.
+  if (["base", "build", "specialty"].includes(week.type) && week.targetHours >= 9) {
+    const d = days.filter(isFree).sort((a, b) => avail(b) - avail(a))[0];
+    if (d && avail(d) >= 150) {
+      const minutes = Math.round(Math.min(avail(d), 300, Math.max(150, target * 0.3)) / 15) * 15;
+      if (used + minutes <= target) {
+        out.set(d, { date: d, slot: "morning", libraryId: "long-ride", params: { minutes } });
+        used += minutes;
+      }
+    }
+  }
+
+  // Fill the remaining days with endurance up to the target, never past availability.
+  const fill = days.filter(isFree).sort((a, b) => avail(b) - avail(a));
+  for (let i = 0; i < fill.length; i++) {
+    const d = fill[i]!;
+    const left = target - used;
+    if (left < 30) break;
+    const share = left / (fill.length - i);
+    const isEasyDay = keyDays.has(addDays(d, 1)) || blockedForKey(d, gymDays);
+    let minutes = Math.floor(Math.min(avail(d), share, 180) / 15) * 15;
+    if (minutes < 45) {
+      if (minutes >= 30) {
+        out.set(d, { date: d, slot: "morning", libraryId: "recovery-spin", params: { minutes } });
+        used += minutes;
+      }
+      continue;
+    }
+    if (isEasyDay) minutes = Math.min(minutes, 75);
+    out.set(d, { date: d, slot: "morning", libraryId: minutes <= 60 && isEasyDay ? "recovery-spin" : "z2-endurance", params: { minutes: Math.max(45, minutes) } });
+    used += Math.max(45, minutes);
+  }
+  return [...out.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export interface HorizonInput {
+  today: string;
+  days?: number; // default 14
+  goal: GoalType;
+  skeleton: SkeletonWeek[];
+  ctx: ValidationContext;
+}
+
+export interface HorizonDay {
+  date: string;
+  state: "committed" | "draft";
+  sessions: PlannedSessionInput[];
+}
+
+/** Build the rolling horizon from default weeks and validate it. Days 1-7 committed, 8-14 draft. */
+export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: ReturnType<typeof validate> } {
+  const n = h.days ?? 14;
+  const last = addDays(h.today, n - 1);
+  const weeks = [...new Set(range(h.today, n).map(weekStart))];
+  const sessions: PlannedSessionInput[] = [];
+  const histMinutes = (ws: string) => range(ws, 7).reduce((t, d) => t + (h.ctx.history.find((x) => x.date === d)?.minutes ?? 0), 0);
+  for (const ws of weeks) {
+    const week = h.skeleton.find((w) => w.start === ws);
+    if (!week) continue;
+    const ref = [...h.skeleton].filter((w) => w.start < ws && ["base", "build", "specialty"].includes(w.type)).pop();
+    const refMinutes = ref ? histMinutes(ref.start) || ref.targetHours * 60 : undefined;
+    const prevKeys = sessions.filter((x) => LIBRARY_BY_ID[x.libraryId]?.isKey).map((x) => x.date);
+    const weekSessions = planWeek({
+      fromDate: h.today,
+      neighbourKeyDays: [...prevKeys, ...h.ctx.history.filter((x) => x.hadKey).map((x) => x.date)],
+      week,
+      goal: h.goal,
+      availability: h.ctx.availability,
+      gymDays: h.ctx.gymDays,
+      events: h.ctx.events.filter((e) => weekStart(e.date) === ws),
+      ...(refMinutes ? { referenceMinutes: refMinutes } : {}),
+    });
+    sessions.push(...weekSessions.filter((s) => s.date >= h.today && s.date <= last));
+  }
+  const result = validate(sessions, h.ctx);
+  const days = range(h.today, n).map((date, i) => ({ date, state: (i < 7 ? "committed" : "draft") as HorizonDay["state"], sessions: sessions.filter((s) => s.date === date) }));
+  return { days, result };
+}
