@@ -11,7 +11,7 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
   - `skeleton.ts`: block builder
   - `validator.ts`: rules 1–14
   - `analysis.ts`: rep matching, execution score, bests, decoupling, plausibility
-- `supabase/migrations/20261118000000_initial_schema.sql`: written, **not applied, and not yet checked against a database**.
+- `supabase/migrations/20261118000000_initial_schema.sql`: written and checked on 25 November against Postgres 16, with stubs for `auth` and pg_cron removed: 25 tables and 22 policies, and RLS tested. The rider sees only their own rows and can't write `planned_sessions` or `jobs`. **Not yet applied to Supabase.**
 
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
