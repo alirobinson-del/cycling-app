@@ -1,0 +1,264 @@
+// AI planner (spec 4.5 step 2). Claude designs the rolling 14 days from the session library;
+// the validator decides. Failures go back to Claude (2 retries), then the default week is used.
+// Numbers in reasons must come from placeholders the app fills, or from the chosen session.
+
+import {
+  addDays,
+  daysBetween,
+  LIBRARY,
+  LIBRARY_BY_ID,
+  planHorizon,
+  type GoalType,
+  type PlannedSessionInput,
+  range,
+  type SkeletonWeek,
+  validate,
+  type ValidationContext,
+  type ValidationResult,
+  weekStart,
+} from "@coach/core";
+
+// ---------- LLM boundary (implemented by AnthropicPlannerLlm; faked in tests) ----------
+
+export interface LlmTurn {
+  role: "user" | "assistant";
+  /** Assistant content is passed back exactly as received (keeps thinking blocks valid). */
+  content: string | unknown[];
+}
+
+export interface LlmReply {
+  content: unknown[];
+  text: string;
+  stopReason: string;
+  model: string;
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+
+export interface PlannerLlm {
+  send(system: string, turns: LlmTurn[], opts: { effort: "low" | "medium" | "high"; schema: object }): Promise<LlmReply>;
+}
+
+// ---------- Prompt ----------
+
+const placeholderNames = ["ftp", "ctl", "atl", "form", "week_no", "weeks_total", "target_hours", "days_to_event"] as const;
+type Placeholder = (typeof placeholderNames)[number];
+
+function catalogue(): string {
+  return LIBRARY.map((e) => {
+    const params = Object.entries(e.params)
+      .map(([k, p]) => `${k} ${p.min}-${p.max} (default ${p.default}${p.unit ? ` ${p.unit}` : ""})`)
+      .join("; ");
+    return `- ${e.id}: ${e.name}. ${e.energySystem}${e.isKey ? ", KEY" : ""}. Evidence ${e.evidenceGrade} (${e.source}). Terrain ${e.terrain}. Params: ${params || "none"}.`;
+  }).join("\n");
+}
+
+/** Stable system prompt: cached across calls (no dates or rider numbers in here). */
+export const SYSTEM_PROMPT = `You are the planning engine of a personal cycling coach for one amateur road and time-trial rider who trains outdoors on a Wahoo Bolt.
+You design the rider's next 14 days by choosing sessions from the library below and setting their parameters inside the listed ranges. You never invent sessions.
+
+How to plan (from the evidence review the app is built on):
+- Mostly easy riding: pyramidal in base, moving towards polarised before racing. Time between 76% and 95% of FTP stays at or under 25% of the week.
+- Key sessions: 2 a week by default, 3 at most in base, build and specialty weeks, 1 in recovery weeks. Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
+- At least one rest day, or a day of 45 minutes or less of recovery riding, every calendar week.
+- Weekly hours follow the block's target for that week. Every session must fit the minutes available that day.
+- Long ride of 3 to 5 hours when the week is 12 hours or more.
+- Gym (heavy legs): no key session the day after, no sprints within 48 hours after, and if the gym is in the morning that day's ride is easy.
+- Recovery weeks are 60-70% of the previous loading week; taper weeks are 50-60%.
+- Prefer sessions with stronger evidence. Use weak-evidence sessions only when they fit a clear purpose.
+- Progress key sessions across weeks (more reps or slightly higher targets) rather than jumping.
+
+Session library (id: name, energy system, KEY if it counts as a key session, evidence, terrain, parameters):
+${catalogue()}
+
+Output rules:
+- Return every date you were asked to plan, in order. Use session "rest" for a rest day (empty params).
+- One session per date. Use slot "commute" only on dates marked commute_available.
+- Do not change dates listed in fixed_days; repeat them exactly as given.
+- Each reason is one or two plain sentences on why this session is on this day, in British English, blunt and specific.
+- Numbers in reasons: write {ftp}, {ctl}, {atl}, {form}, {week_no}, {weeks_total}, {target_hours} or {days_to_event} and the app fills them in. You may also use numbers that appear in the chosen session's name or its params. Never write any other number.
+- summary: one sentence on the shape of the fortnight.`;
+
+const schemaFor = () => ({
+  type: "object",
+  properties: {
+    days: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          date: { type: "string", format: "date" },
+          slot: { type: "string", enum: ["morning", "evening", "commute"] },
+          session: { type: "string", enum: [...LIBRARY.map((e) => e.id), "rest"] },
+          params: {
+            type: "array",
+            items: { type: "object", properties: { name: { type: "string" }, value: { type: "number" } }, required: ["name", "value"], additionalProperties: false },
+          },
+          reason: { type: "string" },
+        },
+        required: ["date", "slot", "session", "params", "reason"],
+        additionalProperties: false,
+      },
+    },
+    summary: { type: "string" },
+  },
+  required: ["days", "summary"],
+  additionalProperties: false,
+});
+
+interface ModelDay {
+  date: string;
+  slot: "morning" | "evening" | "commute";
+  session: string;
+  params: { name: string; value: number }[];
+  reason: string;
+}
+
+// ---------- Context sent each call ----------
+
+export interface PlanRequest {
+  today: string;
+  goal: GoalType;
+  skeleton: SkeletonWeek[];
+  ctx: ValidationContext;
+  ftp: number;
+  /** Already-planned sessions to keep unchanged (e.g. days 1-13 on the nightly run). */
+  fixed: (PlannedSessionInput & { reason: string })[];
+  /** Dates to design. Defaults to every day of the horizon not in `fixed`. */
+  open?: string[];
+  commuteDays?: string[];
+  recentDebriefs?: { date: string; session: string; executionScore?: number; rpe?: number }[];
+  memory?: string[];
+  required?: { libraryId: string; reason: string }[];
+  horizonDays?: number;
+}
+
+function facts(r: PlanRequest): Record<Placeholder, string> {
+  const wk = r.skeleton.find((w) => w.start === weekStart(r.today));
+  const nextRace = r.ctx.events.filter((e) => e.kind === "race" && e.date >= r.today).sort((a, b) => a.date.localeCompare(b.date))[0];
+  return {
+    ftp: `${r.ftp} W`,
+    ctl: r.ctx.ctl.toFixed(0),
+    atl: r.ctx.atl.toFixed(0),
+    form: (r.ctx.ctl - r.ctx.atl).toFixed(0),
+    week_no: String(wk?.weekNo ?? 1),
+    weeks_total: String(r.skeleton.length),
+    target_hours: `${wk?.targetHours ?? 0} h`,
+    days_to_event: nextRace ? String(daysBetween(r.today, nextRace.date)) : "no race booked",
+  };
+}
+
+function userMessage(r: PlanRequest, open: string[]): string {
+  const n = r.horizonDays ?? 14;
+  const dates = range(r.today, n);
+  const weeks = [...new Set(dates.map(weekStart))].map((ws) => r.skeleton.find((w) => w.start === ws)).filter(Boolean);
+  const hist = r.ctx.history.slice(-28);
+  return JSON.stringify(
+    {
+      today: r.today,
+      goal: r.goal,
+      ftp_watts: r.ftp,
+      fitness: { ctl: Math.round(r.ctx.ctl), atl: Math.round(r.ctx.atl), form: Math.round(r.ctx.ctl - r.ctx.atl) },
+      dates_to_plan: open,
+      fixed_days: r.fixed.filter((s) => !open.includes(s.date)).map((s) => ({ date: s.date, slot: s.slot, session: s.libraryId, params: s.params })),
+      availability_minutes: Object.fromEntries(dates.map((d) => [d, r.ctx.availability[d] ?? 0])),
+      commute_available: r.commuteDays ?? [],
+      gym_days: r.ctx.gymDays.filter((g) => g.date >= addDays(r.today, -2) && g.date <= dates.at(-1)!),
+      events: r.ctx.events.filter((e) => e.date >= r.today && e.date <= dates.at(-1)!),
+      block_weeks: weeks,
+      health: r.ctx.healthFlags.filter((f) => !f.clearedAt).map((f) => f.kind),
+      last_28_days: hist.map((h) => ({ date: h.date, minutes: Math.round(h.minutes), tss: Math.round(h.tss), key: h.hadKey })),
+      recent_debriefs: r.recentDebriefs ?? [],
+      required_sessions: r.required ?? [],
+      rider_notes: r.memory ?? [],
+    },
+    null,
+    1,
+  );
+}
+
+// ---------- Checking the model's answer ----------
+
+const NUM = /\d+(?:\.\d+)?/g;
+
+export function fillReason(reason: string, f: Record<Placeholder, string>, s: { libraryId: string; params: Record<string, number> }): { text: string } | { error: string } {
+  const unknown = [...reason.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]!).filter((p) => !(placeholderNames as readonly string[]).includes(p));
+  if (unknown.length) return { error: `unknown placeholder {${unknown[0]}}` };
+  const withoutPlaceholders = reason.replace(/\{[a-z_]+\}/g, "");
+  const allowed = new Set<string>([...(LIBRARY_BY_ID[s.libraryId]?.name.match(NUM) ?? []), ...Object.values(s.params).map(String)]);
+  const stray = (withoutPlaceholders.match(NUM) ?? []).filter((n) => !allowed.has(n));
+  if (stray.length) return { error: `number "${stray[0]}" in a reason is not from the data; use a placeholder` };
+  return { text: reason.replace(/\{([a-z_]+)\}/g, (_m, p: Placeholder) => f[p]) };
+}
+
+export type PlannerOutcome =
+  | { source: "claude"; plan: (PlannedSessionInput & { reason: string })[]; summary: string; validation: ValidationResult; attempts: number }
+  | { source: "default"; plan: (PlannedSessionInput & { reason: string })[]; summary: string; validation: ValidationResult; attempts: number; why: string };
+
+export interface UsageSink {
+  (u: { route: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number }): Promise<void> | void;
+}
+
+export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opts: { effort?: "medium" | "high"; logUsage?: UsageSink; maxRetries?: number } = {}): Promise<PlannerOutcome> {
+  const n = r.horizonDays ?? 14;
+  const dates = range(r.today, n);
+  const open = r.open ?? dates.filter((d) => !r.fixed.some((s) => s.date === d));
+  const f = facts(r);
+  const fallback = (why: string, attempts: number): PlannerOutcome => {
+    const d = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx });
+    const plan = d.days.flatMap((x) => x.sessions).map((s) => ({ ...s, reason: "Standard week from your plan." }));
+    return { source: "default", plan, summary: "Standard week while the coach is unavailable.", validation: d.result, attempts, why };
+  };
+  if (!llm) return fallback("no AI planner configured", 0);
+
+  const turns: LlmTurn[] = [{ role: "user", content: userMessage(r, open) }];
+  const maxRetries = opts.maxRetries ?? 2;
+  let lastProblem = "";
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    let reply: LlmReply;
+    try {
+      reply = await llm.send(SYSTEM_PROMPT, turns, { effort: opts.effort ?? "high", schema: schemaFor() });
+    } catch (e) {
+      return fallback(`Claude call failed: ${e instanceof Error ? e.message : String(e)}`, attempt);
+    }
+    await opts.logUsage?.({ route: "plan-horizon", model: reply.model, ...reply.usage });
+    if (reply.stopReason === "refusal") return fallback("Claude declined the request", attempt);
+    if (reply.stopReason === "max_tokens") return fallback("Claude's answer was cut off", attempt);
+
+    const problems: string[] = [];
+    let parsed: { days: ModelDay[]; summary: string } | null = null;
+    try {
+      parsed = JSON.parse(reply.text) as { days: ModelDay[]; summary: string };
+    } catch {
+      problems.push("The answer was not valid JSON.");
+    }
+
+    const plan: (PlannedSessionInput & { reason: string })[] = r.fixed.filter((s) => !open.includes(s.date)).map((s) => ({ ...s }));
+    if (parsed) {
+      const got = new Set(parsed.days.map((d) => d.date));
+      for (const d of open) if (!got.has(d)) problems.push(`Missing date ${d}.`);
+      for (const d of parsed.days) {
+        if (!open.includes(d.date)) continue; // fixed or out-of-range dates are ignored
+        if (d.session === "rest") continue;
+        const params = Object.fromEntries(d.params.map((p) => [p.name, p.value]));
+        const filled = fillReason(d.reason, f, { libraryId: d.session, params });
+        if ("error" in filled) {
+          problems.push(`${d.date}: ${filled.error}.`);
+          continue;
+        }
+        if (d.slot === "commute" && !(r.commuteDays ?? []).includes(d.date)) problems.push(`${d.date}: commute slot used on a day without a commute.`);
+        plan.push({ date: d.date, slot: d.slot, libraryId: d.session, params, reason: filled.text });
+      }
+      const dupes = plan.map((p) => p.date).filter((d, i, xs) => xs.indexOf(d) !== i);
+      if (dupes.length) problems.push(`More than one session on ${dupes[0]}.`);
+    }
+
+    const validation = validate(plan, r.ctx);
+    for (const fnd of validation.findings) if (fnd.severity === "fail") problems.push(`Rule ${fnd.rule}${fnd.date ? ` (${fnd.date})` : ""}: ${fnd.message}`);
+
+    if (problems.length === 0 && parsed) return { source: "claude", plan, summary: parsed.summary, validation, attempts: attempt };
+    lastProblem = problems.join(" ");
+    turns.push({ role: "assistant", content: reply.content });
+    turns.push({ role: "user", content: `The plan failed these checks. Fix every one and return the full plan for the same dates again.\n- ${problems.join("\n- ")}` });
+  }
+  return fallback(`plan failed validation after ${maxRetries + 1} attempts: ${lastProblem}`, maxRetries + 1);
+}

@@ -1,8 +1,10 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, analyseRide, buildSession, type GoalType, planHorizon, type SkeletonWeek, type ValidationContext } from "@coach/core";
+import { addDays, analyseRide, buildSession, daysBetween, type GoalType, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
+import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
+import { planWithClaude, type PlannerLlm } from "./planner-ai";
 import type { IntervalsClient } from "./intervals";
 import type { IntervalsWriter } from "./intervals-write";
 import type { Job, Store } from "./store";
@@ -15,7 +17,12 @@ export interface Deps {
   rider: () => Promise<{ ftp: number; maxHr: number; goal: GoalType; skeleton: SkeletonWeek[]; ctx: (today: string) => ValidationContext }>;
   today: () => string; // Europe/London date
   now?: () => number;
+  /** Claude planner; when absent the default weeks are used (spec 4.5 fallback). */
+  llm?: PlannerLlm | null;
 }
+
+/** Spec 6 spend cap: planning always runs, but at £18 month-to-date it falls back to default weeks. */
+export const PLAN_SPEND_STOP_GBP = 18;
 
 export type Handler = (job: Job, d: Deps) => Promise<void>;
 
@@ -58,14 +65,33 @@ export const handlers: Record<string, Handler> = {
     if (!(await d.store.analysis(activityId))) throw new Error(`No analysis for ${activityId} yet`);
   },
 
-  /** Nightly: rebuild the 14-day horizon from default weeks and commit it (Claude planner replaces this in M2). */
-  async "plan-horizon"(_job, d) {
+  /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */
+  async "plan-horizon"(job, d) {
     const today = d.today();
     const rider = await d.rider();
     const ctx = rider.ctx(today);
-    const { days } = planHorizon({ today, goal: rider.goal, skeleton: rider.skeleton, ctx });
-    const plan = days.flatMap((x) => x.sessions).map((s) => ({ ...s, reason: "Standard week from your plan." }));
-    const r = await commitPlanChange(d.store, d.writer, { plan, from: today, to: addDays(today, 13), ctx, reason: "Nightly 14-day plan", approvedBy: "planner" });
+    const to = addDays(today, 13);
+    const stored = (await d.store.sessionsBetween(today, to)).filter((s) => s.status === "planned");
+    const full = Boolean((job.payload as { full?: boolean }).full) || stored.length === 0;
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
+    const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
+    const fixed = full ? [] : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    const lastStored = stored.map((s) => s.date).sort().at(-1);
+    const open = full ? undefined : range(lastStored ? addDays(lastStored, 1) : today, Math.max(0, daysBetween(lastStored ? addDays(lastStored, 1) : today, to) + 1));
+    if (open && open.length === 0) return; // horizon already full; nothing new to design
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, ...(open ? { open } : {}) }, {
+      effort: full ? "high" : "medium",
+      logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
+    });
+    const r = await commitPlanChange(d.store, d.writer, {
+      plan: outcome.plan,
+      from: today,
+      to,
+      ctx,
+      reason: outcome.source === "claude" ? outcome.summary : `Standard week: ${outcome.why}`,
+      approvedBy: "planner",
+    });
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
   },
 };

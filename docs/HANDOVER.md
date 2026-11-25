@@ -27,6 +27,16 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
   `scripts/dry-run.ts` runs the jobs against real Intervals.icu data without writing anything: `NODE_USE_ENV_PROXY=1 npx tsx scripts/dry-run.ts`.
   To deploy: add a `SupabaseStore` implementing `Store`, and thin Deno entrypoints in `supabase/functions/*` bundled with esbuild, because core uses extensionless imports.
 
+- AI planner (`server/src/planner-ai.ts`, `server/src/anthropic.ts`):
+  - Opus 5.5 with structured JSON output (session id enum, params as name/value pairs).
+  - Cached system prompt containing the rules and the session library.
+  - Server-side refusal fallback.
+  - Validator failures go back to Claude for 2 retries, then the default week is used.
+  - Reasons may only contain numbers from placeholders or the chosen session.
+  - Usage and cost are logged, and planning falls back to default weeks at £18 month-to-date.
+  - The `plan-horizon` job uses it when `deps.llm` is set: full re-plan when the horizon is empty or `payload.full` is set, otherwise it only fills the new day(s).
+  - Tested with a fake LLM. **Not yet run against the real API**, because there's no Anthropic key yet.
+
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
    - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.

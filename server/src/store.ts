@@ -59,6 +59,19 @@ export interface Store {
   saveActivity(a: StoredActivity): Promise<boolean>; // false if already known
   saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts): Promise<void>;
   analysis(activityId: string): Promise<{ plannedExternalId: string | null; facts: RideFacts } | null>;
+  logUsage(u: UsageRow): Promise<void>;
+  usageSince(isoDate: string): Promise<UsageRow[]>;
+}
+
+export interface UsageRow {
+  route: string;
+  model: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costGbp: number;
+  at: string;
 }
 
 export class MemoryStore implements Store {
@@ -68,6 +81,7 @@ export class MemoryStore implements Store {
   cursors = new Map<string, string>();
   activities = new Map<string, StoredActivity>();
   analyses = new Map<string, { plannedExternalId: string | null; facts: RideFacts }>();
+  usage: UsageRow[] = [];
   private seq = 1;
 
   async sessionsBetween(from: string, to: string) {
@@ -120,5 +134,11 @@ export class MemoryStore implements Store {
   }
   async analysis(activityId: string) {
     return this.analyses.get(activityId) ?? null;
+  }
+  async logUsage(u: UsageRow) {
+    this.usage.push(u);
+  }
+  async usageSince(isoDate: string) {
+    return this.usage.filter((u) => u.at >= isoDate);
   }
 }
