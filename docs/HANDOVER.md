@@ -37,6 +37,15 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
   - The `plan-horizon` job uses it when `deps.llm` is set: full re-plan when the horizon is empty or `payload.full` is set, otherwise it only fills the new day(s).
   - Tested with a fake LLM. **Not yet run against the real API**, because there's no Anthropic key yet.
 
+- Supabase project `tqveswsbssbcwyvtqymn`: initial schema applied by Ali (verified on 26 Nov through REST: tables present, sign-ups off, anonymous writes refused by RLS).
+- Deploy package:
+  - `SupabaseStore`, `loadRider`, and `handleWorker`, which enqueues work in London time behind a cron secret.
+  - The Deno bundle (`npm run build:functions`) has been checked to boot.
+  - Second migration: the `app_state` table and the pg_cron schedule.
+  - `vercel.json` for hosting.
+  - The web app signs in by magic link, saves settings to Supabase, and shows the server's committed plan when there is one.
+- **Manual go-live steps for Ali: `docs/DEPLOY.md`.** The connector in this session still can't see the free organisation.
+
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
    - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.

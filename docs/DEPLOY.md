@@ -1,0 +1,43 @@
+# Going live: manual steps
+
+Project: `cycling-coach`, ref `tqveswsbssbcwyvtqymn` (free organisation, London).
+Steps already done: initial schema applied, sign-ups off, your user invited.
+
+## 1. Second migration (Supabase SQL Editor, about 2 min)
+1. Create two Vault secrets. Run this once, choosing your own long random string for the second (a password manager can generate one):
+   ```sql
+   select vault.create_secret('https://tqveswsbssbcwyvtqymn.supabase.co', 'project_url');
+   select vault.create_secret('PASTE-A-LONG-RANDOM-STRING', 'cron_secret');
+   ```
+2. Paste and run `supabase/migrations/20261126000000_server_state_and_schedule.sql`. It adds the server's state table and schedules the job worker every minute.
+
+## 2. Edge Function secrets (Dashboard → Edge Functions → Secrets)
+- `INTERVALS_API_KEY`: your Intervals.icu key.
+- `CRON_SECRET`: the same random string as the Vault secret above.
+- `ANTHROPIC_API_KEY`: optional. Without it the plan uses standard weeks; with it, Claude designs them.
+
+`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are provided to functions automatically.
+
+## 3. Deploy the job worker (on your Mac, once)
+```bash
+brew install supabase/tap/supabase
+git clone <your repo> && cd cycling-app && git checkout claude/cycling-training-app-design-9ekyj2
+npm ci
+supabase login
+npm run deploy:functions
+```
+This builds the bundle (`npm run build:functions`) and deploys `job-worker` with JWT checks off, because pg_cron calls it with `CRON_SECRET` instead.
+
+Check it: Dashboard → Edge Functions → job-worker → Logs. Within a minute or two you should see runs, and `planned_sessions` should fill with 14 days after the first planning run (from 03:00 UK time, or straight away if it's later in the day).
+
+## 4. Host the app on Vercel (free)
+1. vercel.com → Add New → Project → import the GitHub repo, on branch `claude/cycling-training-app-design-9ekyj2`.
+2. Leave the settings as they are; `vercel.json` sets the install, build and output folder. No environment variables are needed, because the public Supabase values are in `apps/web/.env.production`.
+3. Deploy, and note the URL (e.g. `https://cycling-app-xyz.vercel.app`).
+
+## 5. Let sign-in links return to the app (Supabase → Authentication → URL Configuration)
+- **Site URL:** your Vercel URL.
+- **Redirect URLs:** add the same URL.
+
+## 6. On your iPhone
+Open the Vercel URL in Safari → sign in with the emailed link → Share → **Add to Home Screen**.
