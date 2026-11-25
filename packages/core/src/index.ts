@@ -7,3 +7,4 @@ export * from "./skeleton";
 export * from "./validator";
 export * from "./analysis";
 export * from "./planner";
+export * from "./describe";

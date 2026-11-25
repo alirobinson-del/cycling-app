@@ -1,4 +1,5 @@
-import { buildSession, buildSkeleton, type GoalType, LIBRARY_BY_ID, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { buildSession, buildSkeleton, describeWorkout, type GoalType, LIBRARY_BY_ID, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { Wave } from "../ui/Wave";
 import { useMemo, useState } from "react";
 import { cue } from "../cue";
 import { type App, dayLabel, sessionName } from "../state";
@@ -27,8 +28,11 @@ export function Plan({ app }: { app: App }) {
   return <Horizon app={app} open={setView} />;
 }
 
+const ZONE_COLOURS = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "var(--z5)", "var(--z5)", "var(--z5)"];
+
 function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "event") => void }) {
   const { derived, settings } = app;
+  const [expanded, setExpanded] = useState<string | null>(null);
   return (
     <main className="screen">
       <header>
@@ -46,18 +50,44 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           const s = d.sessions[0];
           const e = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
           const ev = settings.events.find((x) => x.date === d.date);
-          const m = s ? summarise(buildSession(s.libraryId, s.params)).minutes : 0;
+          const w = s ? buildSession(s.libraryId, s.params) : undefined;
+          const m = w ? summarise(w).minutes : 0;
+          const desc = w ? describeWorkout(w, settings.ftp) : undefined;
+          const open = expanded === d.date;
+          const sub = ev
+            ? `${ev.kind === "race" ? `${ev.priority}-race` : ev.priority === "key" ? "Key group ride" : "Group ride"}, ${ev.expectedMinutes} min`
+            : desc
+              ? desc.headline
+              : "Rest and recover";
           return (
             <div key={d.date}>
               {i === 7 && <div className="small" style={{ margin: "8px 0" }}>Draft: may change as your rides come in</div>}
-              <div className={`list-row${d.state === "draft" ? " draft" : ""}`} style={{ cursor: "default" }}>
-                <div style={{ width: 84, flexShrink: 0 }} className="small">{dayLabel(d.date, derived.today)}</div>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600 }}>{ev ? ev.name : sessionName(s)}</div>
-                  <div className="small">{ev ? `${ev.kind === "race" ? `${ev.priority}-race` : ev.priority === "key" ? "Key group ride" : "Group ride"}, ${ev.expectedMinutes} min` : e ? `${Math.round(m)} min${e.isKey ? ", key" : ""}` : "Recovery"}</div>
+              <button
+                className={`list-row press${d.state === "draft" ? " draft" : ""}`}
+                style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}
+                aria-expanded={w ? open : undefined}
+                onClick={() => { if (w) { cue("tick"); setExpanded(open ? null : d.date); } }}
+              >
+                <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
+                  <div style={{ width: 76, flexShrink: 0, paddingTop: 2 }} className="small">{dayLabel(d.date, derived.today)}</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      {desc && <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: ZONE_COLOURS[desc.zone], flexShrink: 0 }} />}
+                      <span style={{ fontWeight: 600 }}>{ev ? ev.name : sessionName(s)}</span>
+                      {w && <span className="small mono" style={{ marginLeft: "auto" }}>{Math.round(m)}m</span>}
+                    </div>
+                    <div className="small" style={{ marginTop: 2 }}>{sub}</div>
+                  </div>
                 </div>
-                {e?.isKey && <span className="tag" style={{ alignSelf: "center" }}>Key</span>}
-              </div>
+                {w && <div style={{ paddingLeft: 88 }}><Wave workout={w} height={28} animate={false} /></div>}
+                {w && open && desc && e && (
+                  <div className="arrive" style={{ paddingLeft: 88, display: "flex", flexDirection: "column", gap: 4 }}>
+                    {desc.lines.map((l) => <span key={l} style={{ fontSize: 14, color: "var(--text-2)" }}>{l}</span>)}
+                    <span className="small" style={{ marginTop: 4 }}>{e.outdoorNotes}</span>
+                    <span className="small">Evidence ({e.evidenceGrade}): {e.source}</span>
+                  </div>
+                )}
+              </button>
             </div>
           );
         })}

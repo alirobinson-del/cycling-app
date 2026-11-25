@@ -1,9 +1,32 @@
+import { PROFILE_DURATIONS, PROFILE_REF, profileScores } from "@coach/core";
+import { useEffect, useState } from "react";
 import type { App } from "../state";
+import { type CurveSeries, Radar } from "../ui/Radar";
 import { goalName } from "./Today";
+
+interface Snapshot {
+  weightKg: number;
+  curves: Record<string, { label: string; start: string; end: string; bests: Record<string, number | null> }>;
+}
+
+/** Power curve snapshot. Until the server exists it is a file published beside the app. */
+function useSnapshot(): Snapshot | null {
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  useEffect(() => {
+    fetch("./snapshot.json")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: Snapshot | null) => setSnap(j))
+      .catch(() => setSnap(null));
+  }, []);
+  return snap;
+}
+
+const toNum = (b: Record<string, number | null>) => Object.fromEntries(Object.entries(b).map(([k, v]) => [Number(k), v])) as Record<number, number | null>;
 
 export function Progress({ app }: { app: App }) {
   const { ftp, weightKg, plan } = app.settings;
   const { skeleton, currentWeek } = app.derived;
+  const snap = useSnapshot();
   const end = skeleton.at(-1)!;
   // Spec 4.9: start FTP × 1.02–1.05 at block end; never more than +8%.
   const low = Math.round(ftp * 1.02);
@@ -12,6 +35,16 @@ export function Progress({ app }: { app: App }) {
   const n = skeleton.length;
   const x = (w: number) => 10 + ((w - 1) / Math.max(1, n - 1)) * 306;
   const y = (v: number) => 120 - ((v - ftp * 0.98) / (ftp * 0.09)) * 110;
+
+  const kg = snap?.weightKg ?? weightKg;
+  const recent = snap?.curves["42d"];
+  const year = snap?.curves["1y"] ?? snap?.curves["all"];
+  const series: CurveSeries[] = [];
+  if (recent && Object.values(recent.bests).some(Boolean)) series.push({ label: "Last 6 weeks", bests: toNum(recent.bests), colour: "var(--accent)" });
+  if (year) series.push({ label: "Best in 12 months", bests: toNum(year.bests), colour: series.length ? "var(--info)" : "var(--accent)", dashed: series.length > 0 });
+  const mainBests = series[0]?.bests ?? {};
+  const scores = profileScores(mainBests, kg);
+
   return (
     <main className="screen">
       <header>
@@ -34,7 +67,53 @@ export function Progress({ app }: { app: App }) {
         </svg>
         <span className="small">A 12-week block typically adds 2–5% threshold at your level. The app logs every projection against what actually happens.</span>
       </div>
-      <div className="banner">Power bests, streaks and badges fill in from your real rides once the server is connected.</div>
+
+      <div className="card">
+        <div className="section-head">
+          <span className="section-title">Power profile</span>
+          <span className="small">Centre untrained, edge world class</span>
+        </div>
+        {series.length ? (
+          <>
+            <Radar series={series} weightKg={kg} />
+            <div className="row small" style={{ gap: 16, flexWrap: "wrap" }}>
+              {series.map((s) => (
+                <span key={s.label} className="row" style={{ gap: 6 }}>
+                  <span style={{ width: 14, height: 0, borderTop: `2px ${s.dashed ? "dashed" : "solid"} ${s.colour}` }} />
+                  {s.label}
+                </span>
+              ))}
+            </div>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
+              <thead>
+                <tr className="small" style={{ textAlign: "right" }}>
+                  <th style={{ textAlign: "left", fontWeight: 500, padding: "6px 0" }}>Duration</th>
+                  <th style={{ fontWeight: 500 }}>Watts</th>
+                  <th style={{ fontWeight: 500 }}>W/kg</th>
+                  <th style={{ fontWeight: 500 }}>Profile</th>
+                </tr>
+              </thead>
+              <tbody className="mono">
+                {PROFILE_DURATIONS.map((d) => {
+                  const w = mainBests[d];
+                  return (
+                    <tr key={d} style={{ borderTop: "1px solid var(--line)", textAlign: "right" }}>
+                      <td style={{ textAlign: "left", padding: "8px 0", fontFamily: "var(--font)" }}>{PROFILE_REF[d]!.label}</td>
+                      <td>{w ?? "–"}</td>
+                      <td>{w ? (w / kg).toFixed(2) : "–"}</td>
+                      <td>{scores[d] != null ? Math.round(scores[d]!) : "–"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <span className="small">From your Intervals.icu power curve over the last 12 months. Profile is your W/kg placed on Coggan's power-profile scale, interpolated for 30 s, 3 min, 20 min and 60 min, so treat it as indicative. A 60-min figure only counts if you've ridden a full hour hard.</span>
+          </>
+        ) : (
+          <span className="small">Your power profile appears once your rides sync from Intervals.icu.</span>
+        )}
+      </div>
+      <div className="banner">Streaks and badges fill in from your real rides once the server is connected.</div>
     </main>
   );
 }

@@ -3,7 +3,7 @@ import type { Workout } from "@coach/core";
 const zone = (p: number) => (p >= 120 ? "var(--z5)" : p >= 95 ? "var(--z4)" : p >= 76 ? "var(--z3)" : p >= 56 ? "var(--z2)" : "var(--z1)");
 
 /** Workout power profile: bars grow left to right like a power trace (Today's one moment). */
-export function Wave({ workout, height = 96 }: { workout: Workout; height?: number }) {
+export function Wave({ workout, height = 96, animate = true }: { workout: Workout; height?: number; animate?: boolean }) {
   const bars: { flex: number; pct: number }[] = [];
   for (const b of workout.blocks) for (let r = 0; r < b.repeat; r++) for (const s of b.steps) bars.push({ flex: s.durationS, pct: (s.lowPct + s.highPct) / 2 });
   const max = Math.max(115, ...bars.map((b) => b.pct));
@@ -18,7 +18,7 @@ export function Wave({ workout, height = 96 }: { workout: Workout; height?: numb
             height: `${Math.max(6, Math.round((b.pct / max) * 100))}%`,
             background: zone(b.pct),
             opacity: b.pct >= 95 ? 1 : 0.7,
-            animationDelay: `${(0.15 + (i * Math.min(0.07, 1 / Math.max(n, 1)))).toFixed(2)}s`,
+            ...(animate ? { animationDelay: `${(0.15 + i * Math.min(0.07, 1 / Math.max(n, 1))).toFixed(2)}s` } : { animation: "none" }),
             minWidth: 2,
           }}
         />
