@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { cue, setSound } from "./cue";
 import { Coach } from "./screens/Coach";
 import { Debrief } from "./screens/Debrief";
+import { Login } from "./screens/Login";
 import { Plan } from "./screens/Plan";
 import { Progress } from "./screens/Progress";
 import { Today } from "./screens/Today";
@@ -35,8 +36,16 @@ export function App() {
   }, []);
   const go = (t: string) => setTab(t as Tab);
   const active = tab === "debrief" ? "today" : tab;
+  if (app.auth === "checking") return <div className="app" aria-busy="true" />;
+  if (app.auth === "signed_out")
+    return (
+      <div className="app">
+        <Login onOffline={() => app.setAuth("local")} />
+      </div>
+    );
   return (
     <div className="app">
+      {app.syncError && <div className="banner" role="status" style={{ margin: "8px 16px 0" }}>Not saved to your account: {app.syncError}</div>}
       {tab === "today" && <Today app={app} go={go} />}
       {tab === "plan" && <Plan app={app} />}
       {tab === "coach" && <Coach app={app} />}

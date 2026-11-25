@@ -16,7 +16,8 @@ import {
   type ValidationContext,
   weekStart,
 } from "@coach/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { currentSession, loadSettings, saveSettings, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -113,8 +114,15 @@ function derive(s: Settings): Derived {
   };
 }
 
+export type AuthState = "checking" | "signed_out" | "signed_in" | "local";
+
 export function useApp() {
   const [settings, setSettings] = useState<Settings>(load);
+  const [auth, setAuth] = useState<AuthState>(supabase ? "checking" : "local");
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const saved = useRef<Settings | null>(null);
+  const loaded = useRef(false);
+
   useEffect(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(settings));
@@ -122,6 +130,54 @@ export function useApp() {
       // ignore
     }
   }, [settings]);
+
+  // Sign-in and first load from Supabase.
+  useEffect(() => {
+    if (!supabase) return;
+    let cancelled = false;
+    const start = async () => {
+      const session = await currentSession();
+      if (cancelled) return;
+      if (!session) return setAuth("signed_out");
+      try {
+        const remote = await loadSettings(load());
+        if (cancelled) return;
+        if (remote) {
+          setSettings(remote);
+          saved.current = remote;
+        } else {
+          const err = await saveSettings(load(), null); // first sign-in: seed from this device
+          if (err) setSyncError(err);
+          saved.current = load();
+        }
+        loaded.current = true;
+        setAuth("signed_in");
+      } catch (e) {
+        setSyncError(e instanceof Error ? e.message : "Couldn't reach the server");
+        setAuth("signed_in");
+      }
+    };
+    void start();
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_IN" && !loaded.current) void start();
+      if (event === "SIGNED_OUT") setAuth("signed_out");
+    });
+    return () => {
+      cancelled = true;
+      data.subscription.unsubscribe();
+    };
+  }, []);
+
+  // Save changes to Supabase shortly after they happen.
+  useEffect(() => {
+    if (auth !== "signed_in" || !loaded.current) return;
+    const t = setTimeout(async () => {
+      const err = await saveSettings(settings, saved.current);
+      setSyncError(err);
+      if (!err) saved.current = settings;
+    }, 800);
+    return () => clearTimeout(t);
+  }, [settings, auth]);
   const derived = useMemo(() => derive(settings), [settings]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
@@ -139,7 +195,7 @@ export function useApp() {
     [derived, update],
   );
 
-  return { settings, update, derived, trySwap };
+  return { settings, update, derived, trySwap, auth, setAuth, syncError };
 }
 
 export type App = ReturnType<typeof useApp>;

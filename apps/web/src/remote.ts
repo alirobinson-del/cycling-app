@@ -1,0 +1,94 @@
+// Supabase connection: sign-in and saving the rider's settings (spec 5). RLS limits every
+// query to the signed-in rider. Planned sessions are read-only here: the server writes them.
+
+import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
+import type { Settings } from "./state";
+
+const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+
+export const supabase: SupabaseClient | null = url && key ? createClient(url, key, { auth: { persistSession: true, detectSessionInUrl: true } }) : null;
+
+export async function currentSession(): Promise<Session | null> {
+  if (!supabase) return null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data.session;
+  } catch {
+    return null;
+  }
+}
+
+export async function sendMagicLink(email: string): Promise<string | null> {
+  if (!supabase) return "Sign-in isn't configured in this build.";
+  const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
+  if (!error) return null;
+  return /not allowed|signups/i.test(error.message) ? "That email isn't registered for this app." : error.message;
+}
+
+export async function signOut() {
+  await supabase?.auth.signOut();
+}
+
+/** Load saved settings. Returns null when nothing is saved yet (first sign-in). */
+export async function loadSettings(base: Settings): Promise<Settings | null> {
+  if (!supabase) return null;
+  const [profile, avail, gym, events, blocks] = await Promise.all([
+    supabase.from("profile").select("*").maybeSingle(),
+    supabase.from("availability_template").select("*").order("weekday"),
+    supabase.from("gym_days").select("*").not("weekday", "is", null),
+    supabase.from("events").select("*").order("date"),
+    supabase.from("blocks").select("*, goals(*)").eq("status", "active").order("start_date", { ascending: false }).limit(1),
+  ]);
+  if (!profile.data) return null;
+  const week = [...base.week];
+  for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
+  const block = blocks.data?.[0];
+  return {
+    ...base,
+    ftp: profile.data.ftp_w,
+    weightKg: Number(profile.data.weight_kg),
+    maxHr: profile.data.max_hr ?? base.maxHr,
+    sound: profile.data.sound_on,
+    week,
+    gym: (gym.data ?? []).map((g) => ({ weekday: g.weekday, time: g.time })),
+    events: (events.data ?? []).map((e) => ({ date: e.date, kind: e.kind, name: e.name, priority: e.priority, expectedMinutes: e.expected_minutes, expectedTss: e.expected_tss })),
+    plan: block
+      ? { goal: block.goals.kind, hours: Number(block.hours), start: block.start_date, ...(block.goals.target_date ? { eventDate: block.goals.target_date } : {}) }
+      : base.plan,
+  };
+}
+
+/** Save settings. Each table is replaced for this rider; RLS scopes every statement. */
+export async function saveSettings(s: Settings, prev: Settings | null): Promise<string | null> {
+  if (!supabase) return null;
+  const { data: u } = await supabase.auth.getUser();
+  const uid = u.user?.id;
+  if (!uid) return "Not signed in";
+  const fail = (e: { message: string } | null) => (e ? e.message : null);
+  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, sound_on: s.sound, updated_at: new Date().toISOString() })).error);
+  if (err) return err;
+  if (!prev || JSON.stringify(prev.week) !== JSON.stringify(s.week)) {
+    err = fail((await supabase.from("availability_template").upsert(s.week.map((m, weekday) => ({ user_id: uid, weekday, max_minutes: m })))).error);
+    if (err) return err;
+  }
+  if (!prev || JSON.stringify(prev.gym) !== JSON.stringify(s.gym)) {
+    await supabase.from("gym_days").delete().not("weekday", "is", null);
+    if (s.gym.length) err = fail((await supabase.from("gym_days").insert(s.gym.map((g) => ({ user_id: uid, weekday: g.weekday, type: "heavy_legs", time: g.time })))).error);
+    if (err) return err;
+  }
+  if (!prev || JSON.stringify(prev.events) !== JSON.stringify(s.events)) {
+    await supabase.from("events").delete().gte("date", "1900-01-01");
+    if (s.events.length)
+      err = fail((await supabase.from("events").insert(s.events.map((e) => ({ user_id: uid, date: e.date, kind: e.kind, name: e.name, priority: e.priority, expected_minutes: e.expectedMinutes, expected_tss: e.expectedTss })))).error);
+    if (err) return err;
+  }
+  if (!prev || JSON.stringify(prev.plan) !== JSON.stringify(s.plan)) {
+    await supabase.from("blocks").update({ status: "abandoned" }).eq("status", "active");
+    const g = await supabase.from("goals").insert({ user_id: uid, kind: s.plan.goal, target_date: s.plan.eventDate ?? null }).select("id").single();
+    if (g.error) return g.error.message;
+    err = fail((await supabase.from("blocks").insert({ user_id: uid, goal_id: g.data.id, start_date: s.plan.start, weeks: 12, hours: s.plan.hours })).error);
+    if (err) return err;
+  }
+  return null;
+}

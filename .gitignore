@@ -2,5 +2,7 @@ node_modules/
 dist/
 .env
 .env.*
+!apps/web/.env.production
+!apps/web/.env.development
 supabase/.temp/
 apps/web/dist/
