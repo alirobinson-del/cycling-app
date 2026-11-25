@@ -1,10 +1,14 @@
 import js from "@eslint/js";
+import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["node_modules", "dist", "research_notes", "reports"] },
+  { ignores: ["**/node_modules", "**/dist", "research_notes", "reports"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  { files: ["apps/web/**"], languageOptions: { globals: { ...globals.browser } } },
+  { files: ["apps/web/public/sw.js"], languageOptions: { globals: { ...globals.serviceworker } } },
+  { files: ["scripts/**", "*.config.*"], languageOptions: { globals: { ...globals.node } } },
   {
     // Spec 4.6: only the commit path may import the Intervals.icu write helper.
     files: ["**/*.ts"],
