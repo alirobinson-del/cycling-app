@@ -149,7 +149,7 @@ Two stages: code builds the structure, then Claude fills it within limits.
    - It parses the text back and recalculates load; a gap of more than 5% blocks the write.
    - Stable `external_id` of the form `block-week-day-slot`.
 5. **Commit.** Every write goes through `commitPlanChange` (4.6), which upserts with `events/bulk?upsert=true`.
-6. **Bolt delivery.** Intervals.icu's Wahoo upload sends the next 7 days. The app shows "Planned" until delivery can be confirmed. If the M0 spike finds a sync status in the API, a 05:15 local check turns the card to "On your Bolt", or to "Not on your Bolt yet" with instructions to open the Wahoo app and sync. If the API has no sync status, the card says "Planned, syncs to your Bolt overnight" and never claims delivery.
+6. **Bolt delivery (confirmed in the M0b spike, see `docs/spike-results.md`).** Intervals.icu's Wahoo upload sends the next 7 days. The API has no "delivered" signal, only `push_errors`. Cards say "Planned, syncs to your Bolt overnight". They change to "Not on your Bolt" with the error text when `push_errors` is non-null, and never claim delivery.
 
 ### 4.6 The single write path and the adaptation engine
 
