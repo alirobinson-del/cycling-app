@@ -13,6 +13,10 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
   - `analysis.ts`: rep matching, execution score, bests, decoupling, plausibility
 - `supabase/migrations/20261118000000_initial_schema.sql`: written and checked on 25 November against Postgres 16, with stubs for `auth` and pg_cron removed: 25 tables and 22 policies, and RLS tested. The rider sees only their own rows and can't write `planned_sessions` or `jobs`. **Not yet applied to Supabase.**
 
+- M0b spike done: see `docs/spike-results.md`. The Bolt received a compiled workout. Ali is on the Intervals.icu free plan, so older history won't import.
+- `packages/core/src/planner.ts`: deterministic default weeks and the 14-day horizon. Every goal and week type passes the validator (113 tests).
+- `apps/web`: React + Vite PWA with Today, Plan (14 days, catalogue, setup, my week, events), sample Debrief, Coach (placeholder until M3) and Progress. State is on the device until Supabase. Preview: https://claude.ai/artifact/3j8oqGjpqJswEz6X8tErWL
+
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
    - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.
