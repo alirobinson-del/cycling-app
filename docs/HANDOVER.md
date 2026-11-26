@@ -55,6 +55,8 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
   - Migration `20261127000000_coach_proposals.sql`.
   - Tested with a scripted model; **not run against the real API yet**.
 
+- **Live since 26 Nov.** Supabase is managed from this environment through a personal access token saved for `api.supabase.com`: SQL through `/v1/projects/{ref}/database/query`, deploys through `/v1/projects/{ref}/functions/deploy?slug=...`. The cron secret is in Vault and in the function secrets. Remaining for Ali: Vercel and Supabase URL config (`docs/DEPLOY.md` steps 4–6).
+
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
    - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.

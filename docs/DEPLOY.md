@@ -1,7 +1,15 @@
 # Going live: manual steps
 
 Project: `cycling-coach`, ref `tqveswsbssbcwyvtqymn` (free organisation, London).
-Steps already done: initial schema applied, sign-ups off, your user invited.
+Steps already done:
+- Initial schema applied, sign-ups off, your user invited.
+- **Done by Claude on 26 Nov through the Management API:**
+  - Vault secrets created, both newer migrations applied, `CRON_SECRET` set.
+  - Profile, default week and FTP block seeded.
+  - `job-worker` and `coach-chat` deployed.
+- First live run: Opus planned 14 days on its second attempt (the first failed validation) for £0.145, and days 1–7 were written to Intervals.icu with no push errors.
+
+**Only steps 4–6 remain.** Steps 1–3 below are kept for reference, in case you ever need to redo them.
 
 ## 1. Second migration (Supabase SQL Editor, about 2 min)
 1. Create two Vault secrets. Run this once, choosing your own long random string for the second (a password manager can generate one):
