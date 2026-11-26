@@ -171,6 +171,8 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
     });
     sessions.push(...weekSessions.filter((s) => s.date >= h.today && s.date <= last));
   }
+  // Health flag active (spec 4.6): no planned load until the rider clears it.
+  if (h.ctx.healthFlags.some((f) => !f.clearedAt)) sessions.length = 0;
   const result = validate(sessions, h.ctx);
   const days = range(h.today, n).map((date, i) => ({ date, state: (i < 7 ? "committed" : "draft") as HorizonDay["state"], sessions: sessions.filter((s) => s.date === date) }));
   return { days, result };

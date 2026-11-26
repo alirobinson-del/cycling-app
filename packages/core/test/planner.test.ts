@@ -85,3 +85,13 @@ describe("default planner", () => {
     expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
   });
 });
+
+describe("health flag", () => {
+  it("plans rest while ill, and the empty plan is valid", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const c = ctx(START, sk, { healthFlags: [{ kind: "ill", startedAt: START }] });
+    const { days, result } = planHorizon({ today: START, goal: "ftp", skeleton: sk, ctx: c });
+    expect(days.flatMap((d) => d.sessions)).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+});

@@ -166,3 +166,29 @@ export async function saveRpe(activityId: string, value: number): Promise<string
   const { error } = await supabase.from("rpe").upsert({ activity_id: activityId, user_id: u.user.id, value });
   return error ? error.message : null;
 }
+
+export interface HealthFlagRow {
+  id: number;
+  kind: "ill" | "injured" | "pain";
+  started_at: string;
+}
+
+export async function activeHealthFlags(): Promise<HealthFlagRow[]> {
+  if (!supabase) return [];
+  const { data } = await supabase.from("health_flags").select("id, kind, started_at").is("cleared_at", null);
+  return (data as HealthFlagRow[] | null) ?? [];
+}
+
+export async function flagHealth(kind: HealthFlagRow["kind"], date: string): Promise<string | null> {
+  if (!supabase) return "Sign in first.";
+  const { data: u } = await supabase.auth.getUser();
+  if (!u.user) return "Not signed in";
+  const { error } = await supabase.from("health_flags").insert({ user_id: u.user.id, kind, started_at: date });
+  return error ? error.message : null;
+}
+
+export async function clearHealth(date: string): Promise<string | null> {
+  if (!supabase) return null;
+  const { error } = await supabase.from("health_flags").update({ cleared_at: date }).is("cleared_at", null);
+  return error ? error.message : null;
+}
