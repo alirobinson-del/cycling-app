@@ -133,6 +133,8 @@ export interface RideRow {
   tss: number | null;
   isCommute: boolean;
   facts: import("@coach/core").RideFacts & { plannedExternalId?: string | null } | null;
+  /** Library id of the planned session this ride matched, if any. */
+  libraryId: string | null;
   verdict: { summary: string; insight: string; nextTime: string; source: string } | null;
   rpe: number | null;
 }
@@ -142,7 +144,7 @@ export async function loadRides(limit = 20): Promise<RideRow[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from("activities")
-    .select("intervals_id, start_utc, duration_s, tss, is_commute, activity_analysis(facts), debriefs(verdict), rpe(value)")
+    .select("intervals_id, start_utc, duration_s, tss, is_commute, activity_analysis(facts, planned_sessions(library_id)), debriefs(verdict), rpe(value)")
     .order("start_utc", { ascending: false })
     .limit(limit);
   if (error || !data) return [];
@@ -153,7 +155,11 @@ export async function loadRides(limit = 20): Promise<RideRow[]> {
     minutes: Math.round(a.duration_s / 60),
     tss: a.tss,
     isCommute: a.is_commute,
-    facts: (one(a.activity_analysis as { facts: RideRow["facts"] } | { facts: RideRow["facts"] }[] | null)?.facts ?? null),
+    ...(() => {
+      type An = { facts: RideRow["facts"]; planned_sessions: { library_id: string } | { library_id: string }[] | null };
+      const an = one(a.activity_analysis as An | An[] | null);
+      return { facts: an?.facts ?? null, libraryId: one(an?.planned_sessions)?.library_id ?? null };
+    })(),
     verdict: (one(a.debriefs as { verdict: RideRow["verdict"] } | { verdict: RideRow["verdict"] }[] | null)?.verdict ?? null),
     rpe: one(a.rpe as { value: number } | { value: number }[] | null)?.value ?? null,
   }));

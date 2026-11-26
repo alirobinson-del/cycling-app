@@ -32,11 +32,12 @@ export function londonNow(ms: number): { date: string; hour: number; minute: num
 /** Scheduled jobs, deduplicated by key so a minute-by-minute cron only enqueues each once. */
 export async function enqueueScheduled(store: Pick<SupabaseStore, "enqueue">, ms: number) {
   const t = londonNow(ms);
-  if (t.hour >= 5 && t.hour <= 23) {
-    const slot = Math.floor(t.minute / 10) * 10;
-    await store.enqueue("poll-activities", {}, { dedupeKey: `poll:${t.date}T${t.hour}:${slot}` });
-  }
-  if (t.hour >= 3) await store.enqueue("plan-horizon", {}, { dedupeKey: `plan:${t.date}` });
+  // Poll every 10 minutes, all day, so late-evening rides are in before the morning plan.
+  const slot = Math.floor(t.minute / 10) * 10;
+  await store.enqueue("poll-activities", {}, { dedupeKey: `poll:${t.date}T${t.hour}:${slot}` });
+  // Plan once a day from 04:00, a few minutes after that slot's poll, so the adapt check sees
+  // every ride from yesterday.
+  if (t.hour >= 4) await store.enqueue("plan-horizon", {}, { dedupeKey: `plan:${t.date}`, runAfter: ms + 5 * 60_000 });
 }
 
 export async function handleWorker(req: Request, env: Env, now = () => Date.now()): Promise<Response> {

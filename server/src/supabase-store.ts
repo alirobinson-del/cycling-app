@@ -40,26 +40,33 @@ export class SupabaseStore implements Store {
     }));
   }
 
+  // Upsert first, then remove what is no longer in the plan: a failure part-way leaves the old
+  // plan (plus some new rows), never an empty fortnight, and ride analyses keep their link.
   async replaceSessions(from: string, to: string, sessions: StoredSession[]) {
-    this.check(await this.db.from("planned_sessions").delete().gte("date", from).lte("date", to));
-    if (!sessions.length) return;
-    this.check(
-      await this.db.from("planned_sessions").insert(
-        sessions.map((s) => ({
-          user_id: this.userId,
-          date: s.date,
-          slot: s.slot,
-          library_id: s.libraryId,
-          params: s.params,
-          reason: s.reason,
-          is_key: s.isKey,
-          horizon_state: s.horizonState,
-          external_id: s.externalId,
-          intervals_event_id: s.intervalsEventId ?? null,
-          status: s.status,
-        })),
-      ),
-    );
+    if (sessions.length) {
+      this.check(
+        await this.db.from("planned_sessions").upsert(
+          sessions.map((s) => ({
+            user_id: this.userId,
+            date: s.date,
+            slot: s.slot,
+            library_id: s.libraryId,
+            params: s.params,
+            reason: s.reason,
+            is_key: s.isKey,
+            horizon_state: s.horizonState,
+            external_id: s.externalId,
+            intervals_event_id: s.intervalsEventId ?? null,
+            status: s.status,
+          })),
+          { onConflict: "user_id,external_id" },
+        ),
+      );
+    }
+    const keep = sessions.map((s) => s.externalId);
+    let del = this.db.from("planned_sessions").delete().gte("date", from).lte("date", to);
+    if (keep.length) del = del.not("external_id", "in", `(${keep.map((k) => `"${k}"`).join(",")})`);
+    this.check(await del);
   }
 
   async logChange(c: PlanChange) {
@@ -85,11 +92,16 @@ export class SupabaseStore implements Store {
   }
 
   async nextJob(now: number): Promise<Job | null> {
+    // A worker killed mid-job (wall-clock limit) leaves it "running": requeue it after 5 minutes,
+    // or fail it after three attempts, so it can't block its dedupe key for ever.
+    const stale = new Date(now - 5 * 60_000).toISOString();
+    this.check(await this.db.from("jobs").update({ status: "failed", last_error: "Timed out three times" }).eq("status", "running").lt("run_after", stale).gte("attempts", 3));
+    this.check(await this.db.from("jobs").update({ status: "queued", last_error: "Worker stopped mid-job; retrying" }).eq("status", "running").lt("run_after", stale).lt("attempts", 3));
     const rows = this.check(await this.db.from("jobs").select("*").eq("status", "queued").lte("run_after", new Date(now).toISOString()).order("run_after").limit(1)) as Row[];
     const row = rows[0];
     if (!row) return null;
     // Claim it only if still queued, so two workers never run the same job.
-    const claimed = this.check(await this.db.from("jobs").update({ status: "running", attempts: (row.attempts as number) + 1 }).eq("id", row.id).eq("status", "queued").select("*")) as Row[];
+    const claimed = this.check(await this.db.from("jobs").update({ status: "running", attempts: (row.attempts as number) + 1, run_after: new Date(now).toISOString() }).eq("id", row.id).eq("status", "queued").select("*")) as Row[];
     return claimed[0] ? toJob(claimed[0]) : null;
   }
 

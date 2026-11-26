@@ -7,7 +7,9 @@ import "./styles.css";
 // left a strip under the tab bar. Installed, the app always fills the whole screen, so size it
 // to the screen itself. In a browser tab the CSS fallback (100%) applies.
 function sizeToScreen() {
-  const standalone = window.matchMedia?.("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  // iOS only (navigator.standalone exists only in Safari on iOS): desktop and Android installs
+  // have a window smaller than the screen, so screen.height would push the tab bar off it.
+  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
   const root = document.documentElement;
   if (!standalone) {
     root.style.removeProperty("--app-h");

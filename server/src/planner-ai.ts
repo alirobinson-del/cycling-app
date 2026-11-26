@@ -203,10 +203,16 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
   const dates = range(r.today, n);
   const open = r.open ?? dates.filter((d) => !r.fixed.some((s) => s.date === d));
   const f = facts(r);
+  // Fallback keeps the days that are already fixed (e.g. on the Bolt) and only fills the open
+  // dates from the standard week; if that combination breaks a rule, use the standard week whole.
   const fallback = (why: string, attempts: number): PlannerOutcome => {
     const d = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx });
-    const plan = d.days.flatMap((x) => x.sessions).map((s) => ({ ...s, reason: "Standard week from your plan." }));
-    return { source: "default", plan, summary: "Standard week while the coach is unavailable.", validation: d.result, attempts, why };
+    const standard = d.days.flatMap((x) => x.sessions).map((s) => ({ ...s, reason: "Standard week from your plan." }));
+    const kept = r.fixed.filter((s) => !open.includes(s.date));
+    const merged = [...kept, ...standard.filter((s) => open.includes(s.date))];
+    const mergedCheck = validate(merged, r.ctx);
+    if (kept.length && mergedCheck.ok) return { source: "default", plan: merged, summary: "Standard sessions for the new days while the coach is unavailable.", validation: mergedCheck, attempts, why };
+    return { source: "default", plan: standard, summary: "Standard week while the coach is unavailable.", validation: d.result, attempts, why };
   };
   if (!llm) return fallback("no AI planner configured", 0);
 

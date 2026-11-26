@@ -21,6 +21,8 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     db.from("activities").select("*").gte("start_utc", `${addDays(today, -42)}T00:00:00Z`),
     db.from("health_flags").select("*"),
   ]);
+  const keys = await db.from("planned_sessions").select("date").eq("is_key", true).neq("status", "swapped").gte("date", addDays(today, -42)).lt("date", today);
+  const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
   const block = blocks.data?.[0];
   const goal = (block?.goals?.kind ?? "ftp") as GoalType;
@@ -47,7 +49,13 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     const cur = byDay.get(d) ?? { minutes: 0, tss: 0 };
     byDay.set(d, { minutes: cur.minutes + a.duration_s / 60, tss: cur.tss + Number(a.tss ?? 0) });
   }
-  const history = range(addDays(today, -42), 42).map((d) => ({ date: d, minutes: byDay.get(d)?.minutes ?? 0, tss: byDay.get(d)?.tss ?? 0, hadKey: false }));
+  // A day counts as a key day if a planned key session was ridden, or the riding was hard enough
+  // to be one anyway (over ~75 TSS an hour, about 0.87 IF), so keys never land back to back.
+  const hadKey = (d: string) => {
+    const x = byDay.get(d);
+    return Boolean(x && x.minutes >= 20 && (keyDates.has(d) || x.tss / (x.minutes / 60) >= 75));
+  };
+  const history = range(addDays(today, -42), 42).map((d) => ({ date: d, minutes: byDay.get(d)?.minutes ?? 0, tss: byDay.get(d)?.tss ?? 0, hadKey: hadKey(d) }));
 
   const wellness = await intervals.wellness(addDays(today, -1), today);
   const w = wellness.at(-1);

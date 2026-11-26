@@ -36,8 +36,9 @@ export const handlers: Record<string, Handler> = {
   /** Spec 4.2: the guaranteed path. List rides since the cursor and queue an analysis for each new one. */
   async "poll-activities"(_job, d) {
     const today = d.today();
-    const since = (await d.store.getCursor("activities")) ?? addDays(today, -14);
-    const acts = await d.intervals.activities(since, today);
+    // Always a rolling 14-day window: rides can reach Intervals.icu days late (Wahoo backlog), and
+    // saveActivity skips ones already seen.
+    const acts = await d.intervals.activities(addDays(today, -14), today);
     for (const a of acts) {
       if (!/Ride/.test(a.type)) continue;
       const isNew = await d.store.saveActivity({
@@ -50,7 +51,6 @@ export const handlers: Record<string, Handler> = {
       });
       if (isNew) await d.store.enqueue("analyse", { activityId: a.id, date: a.start_date_local.slice(0, 10) }, { dedupeKey: `analyse:${a.id}` });
     }
-    await d.store.setCursor("activities", addDays(today, -1)); // overlap a day; saveActivity dedupes
   },
 
   /** Analyse one ride against the session planned for that day. */
@@ -65,7 +65,8 @@ export const handlers: Record<string, Handler> = {
     // FTP (spec 4.9): a planned 20-min test proposes 95% of its best 20 min, up or down; any other
     // ride proposes an increase only if its 20-min best implies an FTP at least 2% higher.
     const best20 = facts.bests[1200];
-    if (best20 && facts.hasPower && !facts.flags.includes("power_spike")) {
+    const recent = date >= addDays(d.today(), -2); // backfilled old rides don't raise FTP cards or pushes
+    if (recent && best20 && facts.hasPower && !facts.flags.includes("power_spike")) {
       const implied = Math.round(best20 * 0.95);
       const isTest = planned?.libraryId === "ftp-test-20";
       if ((isTest && Math.abs(implied - rider.ftp) >= 3) || (!isTest && implied >= rider.ftp * 1.02)) {
@@ -73,12 +74,12 @@ export const handlers: Record<string, Handler> = {
         await safeNotify(d, { title: isTest ? "FTP test result" : "Your FTP looks higher", body: `${implied} W (was ${rider.ftp} W). Open Coach to accept or keep it.`, url: "/#today", tag: "ftp" });
       }
     }
-    await d.store.enqueue("debrief", { activityId }, { dedupeKey: `debrief:${activityId}` }); // Claude verdict, M3
+    await d.store.enqueue("debrief", { activityId, date }, { dedupeKey: `debrief:${activityId}` });
   },
 
   /** Debrief verdict (spec 4.8): Haiku writes it from the facts, numbers filled by the app. */
   async debrief(job, d) {
-    const { activityId } = job.payload as { activityId: string };
+    const { activityId, date } = job.payload as { activityId: string; date?: string };
     const a = await d.store.analysis(activityId);
     if (!a) throw new Error(`No analysis for ${activityId} yet`);
     const plannedId = a.plannedExternalId ? ((await d.store.sessionsBetween(a.plannedExternalId.slice(6, 16), a.plannedExternalId.slice(6, 16))).find((s) => s.externalId === a.plannedExternalId)?.libraryId ?? null) : null;
@@ -88,7 +89,7 @@ export const handlers: Record<string, Handler> = {
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.debriefLlm ?? null);
     const v = await writeVerdict(llm, a.facts, plannedId, rpe, (u) => d.store.logUsage({ route: "debrief", ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }));
     await d.store.saveDebrief(activityId, v, v.source === "claude" ? "claude-haiku-5-5" : "rules");
-    await safeNotify(d, { title: "Debrief ready", body: v.summary, url: "/#debrief", tag: `debrief-${activityId}` });
+    if (!date || date >= addDays(d.today(), -1)) await safeNotify(d, { title: "Debrief ready", body: v.summary, url: "/#debrief", tag: `debrief-${activityId}` });
   },
 
   /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */
@@ -120,8 +121,11 @@ export const handlers: Record<string, Handler> = {
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
     const fixed = full ? [] : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
-    const lastStored = stored.map((s) => s.date).sort().at(-1);
-    const open = full ? undefined : range(lastStored ? addDays(lastStored, 1) : today, Math.max(0, daysBetween(lastStored ? addDays(lastStored, 1) : today, to) + 1));
+    // The last date already designed (rest days included), so the nightly fill only plans new days.
+    // (Before the cursor existed, fall back to the last stored session.)
+    const planned = (await d.store.getCursor("horizon_end")) ?? stored.map((s) => s.date).sort().at(-1);
+    const from = planned && planned >= today ? addDays(planned, 1) : today;
+    const open = full ? undefined : range(from, Math.max(0, daysBetween(from, to) + 1));
     if (open && open.length === 0) return; // horizon already full; nothing new to design
     const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, ...(open ? { open } : {}) }, {
       effort: full ? "high" : "medium",
@@ -137,6 +141,7 @@ export const handlers: Record<string, Handler> = {
       approvedBy: trigger ? "auto_rule" : "planner",
     });
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
+    await d.store.setCursor("horizon_end", to);
     // Only automatic rule changes notify: the rider already knows about changes they asked for,
     // and the nightly roll-forward adds a new day every night.
     if (trigger && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });

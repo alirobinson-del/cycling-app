@@ -106,6 +106,19 @@ describe("planWithClaude", () => {
   });
 });
 
+describe("fallback with fixed days", () => {
+  it("keeps the days already on the Bolt and fills only the open ones", async () => {
+    // Days 1-12 already planned (as the nightly fill finds them), with one day changed by chat.
+    const base = (await planWithClaude(null, req())).plan.filter((p) => p.date < addDays(TODAY, 12));
+    const fixed = base.map((p) => ({ ...p, reason: "kept" }));
+    const out = await planWithClaude(null, req({ fixed, open: [addDays(TODAY, 12), addDays(TODAY, 13)] }));
+    expect(out.source).toBe("default");
+    expect(out.plan.filter((p) => p.reason === "kept")).toHaveLength(fixed.length);
+    expect(out.plan.filter((p) => p.reason !== "kept").every((p) => p.date >= addDays(TODAY, 12))).toBe(true);
+    expect(out.validation.ok).toBe(true);
+  });
+});
+
 describe("plan-horizon job with Claude", () => {
   it("commits Claude's plan, logs usage and cost", async () => {
     const store = new MemoryStore();

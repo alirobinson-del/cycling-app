@@ -119,10 +119,14 @@ export class MemoryStore implements Store {
     return job;
   }
   async nextJob(now: number) {
+    for (const x of this.jobList) {
+      if (x.status === "running" && x.runAfter < now - 5 * 60_000) Object.assign(x, x.attempts >= 3 ? { status: "failed", lastError: "Timed out three times" } : { status: "queued" });
+    }
     const j = this.jobList.filter((x) => x.status === "queued" && x.runAfter <= now).sort((a, b) => a.runAfter - b.runAfter || a.id - b.id)[0];
     if (!j) return null;
     j.status = "running";
     j.attempts++;
+    j.runAfter = now; // marks when it started, for stale-job recovery
     return { ...j };
   }
   async finishJob(id: number, ok: boolean, error?: string, retryAt?: number) {

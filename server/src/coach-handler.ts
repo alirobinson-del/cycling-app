@@ -86,7 +86,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: who } = await db.auth.getUser(jwt);
   const store = await SupabaseStore.forSingleRider(db);
   const userId = who.user?.id;
-  const { data: prof } = await db.from("profile").select("user_id, weight_kg").limit(1).single();
+  const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
   const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
@@ -96,7 +96,11 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
 
   // Latest thread, or a new one.
   let thread = (await db.from("chat_threads").select("id").order("id", { ascending: false }).limit(1).maybeSingle()).data?.id as number | undefined;
-  if (!thread) thread = (await db.from("chat_threads").insert({ user_id: userId }).select("id").single()).data!.id as number;
+  if (!thread) {
+    const t = await db.from("chat_threads").insert({ user_id: userId }).select("id").single();
+    if (t.error || !t.data) return json({ error: `Couldn't start a chat: ${t.error?.message ?? "no row"}` }, 500);
+    thread = t.data.id as number;
+  }
 
   let rider: Awaited<ReturnType<typeof loadRider>> | null = null;
   const deps: CoachDeps = {
@@ -137,8 +141,19 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
 
   // The rider changed their plan, week, gym days or events: re-plan the fortnight now.
   if (body.action === "replan") {
+    // A manual FTP edit in Settings: keep Intervals.icu (and so the Bolt's targets) in step.
+    const ftp = Number(prof?.ftp_w);
+    let message: string | undefined;
+    if (ftp > 0) {
+      try {
+        const current = await intervals.rideFtp();
+        if (current !== ftp) await (deps.writer as IntervalsWriter).setRideFtp(ftp);
+      } catch (e) {
+        message = `Intervals.icu FTP wasn't updated (${e instanceof Error ? e.message : "error"}); set it there by hand.`;
+      }
+    }
     await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Math.floor(Date.now() / 60_000)}` });
-    return json({ ok: true });
+    return json({ ok: true, ...(message ? { message } : {}) });
   }
 
   // FTP suggestion from a test or a strong effort (spec 4.9).
@@ -211,12 +226,14 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const results = turn.toolMessages[i];
     if (results) toStore.push({ role: "user", content: results });
   });
-  await db.from("chat_messages").insert(toStore.map((m) => ({ ...m, thread_id: thread, user_id: userId })));
+  // If the history can't be saved, still show the reply, but say so: the next turn won't remember it.
+  const saved = await db.from("chat_messages").insert(toStore.map((m) => ({ ...m, thread_id: thread, user_id: userId })));
+  if (saved.error) console.error("chat_messages insert failed", saved.error.message);
 
   const cards = [];
   for (const id of turn.proposals) {
     const p = await deps.coachStore.getProposal(id);
     if (p) cards.push(proposalCard(p, r0.ftp));
   }
-  return json({ text: turn.text, proposals: cards, unmatched: turn.unmatched, horizonEnd: addDays(today(), 13) });
+  return json({ text: turn.text, proposals: cards, unmatched: turn.unmatched, horizonEnd: addDays(today(), 13), ...(saved.error ? { warning: "This reply couldn't be saved, so the coach won't remember it next time." } : {}) });
 }

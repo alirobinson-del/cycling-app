@@ -56,6 +56,10 @@ export class IntervalsError extends Error {
   }
 }
 
+// Last request time per account, shared by every client in this process (the reader and the
+// writer are separate instances but hit the same rate limit).
+const lastByAccount = new Map<string, { t: number }>();
+
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class IntervalsClient {
@@ -65,7 +69,7 @@ export class IntervalsClient {
   private readonly minGap: number;
   private readonly retries: number;
   private readonly sleep: (ms: number) => Promise<void>;
-  private last = 0;
+  private readonly clock: { t: number };
 
   constructor(o: ClientOptions = {}) {
     this.f = o.fetch ?? fetch;
@@ -75,13 +79,20 @@ export class IntervalsClient {
     this.minGap = o.minGapMs ?? 200;
     this.retries = o.retries ?? 3;
     this.sleep = o.sleep ?? defaultSleep;
+    // Injected fetch (tests) gets its own clock; real clients share one per account.
+    const key = `${this.base}|${o.apiKey ?? ""}`;
+    if (o.fetch) this.clock = { t: 0 };
+    else {
+      if (!lastByAccount.has(key)) lastByAccount.set(key, { t: 0 });
+      this.clock = lastByAccount.get(key)!;
+    }
   }
 
   protected async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     for (let attempt = 0; ; attempt++) {
-      const wait = this.last + this.minGap - Date.now();
+      const wait = this.clock.t + this.minGap - Date.now();
       if (wait > 0) await this.sleep(wait);
-      this.last = Date.now();
+      this.clock.t = Date.now();
       const res = await this.f(`${this.base}${path}`, { method, headers: this.headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
       const retryable = res.status === 429 || res.status >= 500;
@@ -92,6 +103,12 @@ export class IntervalsClient {
 
   athlete() {
     return this.request<Record<string, unknown>>("GET", "/athlete/0");
+  }
+  /** FTP on the Ride sport settings, or null if none is set. */
+  async rideFtp(): Promise<number | null> {
+    const a = await this.athlete();
+    const ride = (a.sportSettings as { ftp?: number; types?: string[] }[] | undefined)?.find((s) => s.types?.includes("Ride"));
+    return ride?.ftp ?? null;
   }
   activities(oldest: string, newest: string) {
     return this.request<IntervalsActivity[]>("GET", `/athlete/0/activities?oldest=${oldest}&newest=${newest}`);

@@ -16,10 +16,28 @@ describe("worker scheduling (Europe/London)", () => {
     expect(jobs.filter((j) => j.kind === "plan-horizon")).toHaveLength(1);
   });
 
-  it("does not poll overnight, and plans only after 03:00", async () => {
+  it("polls overnight too, but plans only from 04:00, after that slot's poll", async () => {
     const s = new MemoryStore();
     await enqueueScheduled(s, Date.UTC(2026, 11, 1, 2, 0)); // 02:00 GMT
-    expect(await s.jobs()).toHaveLength(0);
+    expect((await s.jobs()).map((j) => j.kind)).toEqual(["poll-activities"]);
+    const at4 = Date.UTC(2026, 11, 1, 4, 0);
+    await enqueueScheduled(s, at4);
+    const plan = (await s.jobs()).find((j) => j.kind === "plan-horizon")!;
+    expect(plan.runAfter).toBeGreaterThan(at4); // waits for the 04:00 poll to land
+  });
+
+  it("requeues a job left running by a killed worker, and fails it after three tries", async () => {
+    const s = new MemoryStore();
+    await s.enqueue("poll-activities", {});
+    const t0 = Date.UTC(2026, 11, 1, 7, 0);
+    let now = t0;
+    for (let i = 0; i < 3; i++) {
+      const j = await s.nextJob(now);
+      expect(j?.attempts).toBe(i + 1);
+      now += 6 * 60_000; // worker died; never called finishJob
+    }
+    expect(await s.nextJob(now)).toBeNull();
+    expect((await s.jobs())[0]!.status).toBe("failed");
   });
 
   it("refuses calls without the cron secret", async () => {

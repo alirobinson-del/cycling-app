@@ -33,6 +33,7 @@ export function Coach({ app }: { app: App }) {
     try {
       const r = await sendMessage(t);
       setItems((x) => [...x, { role: "coach", text: r.text, unmatched: r.unmatched }]);
+      if (r.warning) setError(r.warning);
       if (r.proposals.length) setCards((c) => [...r.proposals.map((p) => ({ ...p, status: "pending" as const })), ...c]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "The coach didn't answer. Try again.");

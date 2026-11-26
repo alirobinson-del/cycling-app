@@ -223,3 +223,68 @@ describe("FTP suggestions", () => {
     expect(store.ftpSuggestions).toEqual([expect.objectContaining({ ftp: 409, source: "effort" })]);
   });
 });
+
+describe("edge cases from the code review", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+
+  it("a session moved to another slot on the same day overwrites its Bolt event instead of adding one", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "x", approvedBy: "planner" });
+    const moved = plan().map((p, i) => (i === 1 ? { ...p, slot: "evening" as const } : p));
+    await commitPlanChange(store, w, { plan: moved, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "y", approvedBy: "planner" });
+    const day = await store.sessionsBetween(addDays(TODAY, 2), addDays(TODAY, 2));
+    expect(day).toHaveLength(1); // no leftover "optional spin" next to the moved ride
+    expect(day[0]!.slot).toBe("evening");
+    expect(day[0]!.externalId).toBe(externalId({ date: addDays(TODAY, 2), slot: "morning" }));
+  });
+
+  it("the poll always looks back 14 days, so a ride that syncs late is still picked up", async () => {
+    const store = new MemoryStore();
+    const asked: [string, string][] = [];
+    const late = [{ id: "late", start_date_local: `${addDays(TODAY, -5)}T09:00:00`, type: "Ride" }];
+    const d: Deps = {
+      store,
+      intervals: { activities: async (a: string, b: string) => (asked.push([a, b]), late) } as unknown as IntervalsClient,
+      writer: new FakeWriter(),
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }),
+      today: () => TODAY,
+      now: () => 0,
+    };
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    expect(asked[0]).toEqual([addDays(TODAY, -14), TODAY]);
+    expect((await store.jobs()).filter((j) => j.kind === "analyse")).toHaveLength(1);
+  });
+
+  it("old backfilled rides don't raise FTP cards or notifications", async () => {
+    const store = new MemoryStore();
+    const sent: string[] = [];
+    const d: Deps = {
+      store,
+      intervals: { streams: async () => ({ watts: [...new Array(1200).fill(180), ...new Array(1200).fill(460)], heartrate: [] }) } as unknown as IntervalsClient,
+      writer: new FakeWriter(),
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }),
+      today: () => TODAY,
+      now: () => 0,
+      notify: { send: async (n) => void sent.push(n.title) },
+    };
+    await handlers.analyse!(job("analyse", { activityId: "old", date: addDays(TODAY, -10) }), d);
+    expect(store.ftpSuggestions).toEqual([]);
+    await handlers.debrief!(job("debrief", { activityId: "old", date: addDays(TODAY, -10) }), d);
+    expect(sent).toEqual([]);
+    await handlers.analyse!(job("analyse", { activityId: "new", date: TODAY }), d);
+    expect(store.ftpSuggestions).toHaveLength(1);
+    expect(sent).toEqual(["Your FTP looks higher"]);
+  });
+
+  it("the nightly fill doesn't re-plan rest days at the end of the horizon", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    const d: Deps = { store, intervals: {} as IntervalsClient, writer: w, rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => 0 };
+    await handlers["plan-horizon"]!(job("plan-horizon"), d);
+    const changes = (await store.changes()).length;
+    await handlers["plan-horizon"]!(job("plan-horizon"), d); // same day again: nothing new to design
+    expect((await store.changes()).length).toBe(changes);
+    expect(await store.getCursor("horizon_end")).toBe(addDays(TODAY, 13));
+  });
+});

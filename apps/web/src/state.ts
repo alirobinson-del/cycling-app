@@ -191,7 +191,7 @@ export function useApp() {
       saved.current = settings;
       // Plan-shaping changes re-plan the fortnight on the server straight away.
       const changed = (k: keyof Settings) => JSON.stringify(prev?.[k]) !== JSON.stringify(settings[k]);
-      if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events"))) {
+      if (prev && (changed("ftp") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
         try {
           await requestReplan();
           setTimeout(refreshPlanRef.current, 90_000);

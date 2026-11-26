@@ -134,7 +134,7 @@ export function Debrief({ app, onBack }: { app: App; onBack: () => void }) {
     );
   }
 
-  const plannedId = ride.facts.plannedExternalId ? app.derived.horizon.flatMap((d) => d.sessions).find((s) => `coach-${s.date}-${s.slot}` === ride.facts!.plannedExternalId)?.libraryId : undefined;
+  const plannedId = ride.libraryId ?? (ride.facts.plannedExternalId ? app.derived.horizon.flatMap((d) => d.sessions).find((s) => `coach-${s.date}-${s.slot}` === ride.facts!.plannedExternalId)?.libraryId : undefined);
   const title = plannedId ? (LIBRARY_BY_ID[plannedId]?.name ?? "Ride") : ride.isCommute ? "Commute" : ride.facts.plannedReps ? "Planned session" : "Ride";
   const rpe = rpeLocal[ride.id] ?? ride.rpe ?? 0;
   return (
@@ -155,7 +155,7 @@ export function Debrief({ app, onBack }: { app: App; onBack: () => void }) {
           {rides.filter((r) => r.id !== ride.id).slice(0, 12).map((r) => (
             <button key={r.id} className="list-row press" onClick={() => { cue("tick"); setSelected(r.id); }}>
               <span className="small" style={{ width: 84 }}>{dayLabel(r.date, app.derived.today)}</span>
-              <span style={{ flex: 1, fontWeight: 600 }}>{r.isCommute ? "Commute" : r.facts?.plannedReps ? "Planned session" : "Ride"}</span>
+              <span style={{ flex: 1, fontWeight: 600 }}>{r.libraryId ? (LIBRARY_BY_ID[r.libraryId]?.name ?? "Planned session") : r.isCommute ? "Commute" : r.facts?.plannedReps ? "Planned session" : "Ride"}</span>
               <span className="mono small">{r.facts?.executionScore !== undefined ? `${r.facts.executionScore}` : `${r.minutes}m`}</span>
             </button>
           ))}

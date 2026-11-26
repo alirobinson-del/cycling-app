@@ -76,11 +76,18 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
   if (!validation.ok) return { ok: false, reason: "invalid", validation };
 
   // 2. Build the new stored sessions.
+  // A session that only moved slot on the same day keeps its event (and external id), so the
+  // Bolt gets an overwrite rather than a second workout next to a leftover spin.
+  const claimed = new Set(input.plan.map(externalId).filter((id) => before.some((b) => b.externalId === id)));
   const after: StoredSession[] = input.plan.map((s) => {
-    const prev = before.find((b) => b.externalId === externalId(s));
+    let prev = before.find((b) => b.externalId === externalId(s));
+    if (!prev) {
+      prev = before.find((b) => b.date === s.date && !claimed.has(b.externalId) && b.status !== "done");
+      if (prev) claimed.add(prev.externalId);
+    }
     return {
       ...s,
-      externalId: externalId(s),
+      externalId: prev?.externalId ?? externalId(s),
       horizonState: s.date <= lastCommitted ? "committed" : "draft",
       isKey: Boolean(LIBRARY_BY_ID[s.libraryId]?.isKey),
       status: "planned",

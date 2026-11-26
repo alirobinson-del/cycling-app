@@ -43,7 +43,7 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
   return data as T;
 }
 
-export const sendMessage = (text: string) => call<{ text: string; proposals: ProposalCard[]; unmatched: string[] }>({ action: "message", text });
+export const sendMessage = (text: string) => call<{ text: string; proposals: ProposalCard[]; unmatched: string[]; warning?: string }>({ action: "message", text });
 export const acceptCard = (proposalId: number) => call<{ ok: boolean; message?: string }>({ action: "accept", proposalId });
 export const keepCard = (proposalId: number) => call<{ ok: boolean }>({ action: "keep", proposalId });
 
@@ -66,7 +66,7 @@ export async function pendingFtp(): Promise<FtpSuggestion | null> {
 export const decideFtp = (suggestionId: number, accept: boolean) => call<{ ok: boolean; ftp?: number; message?: string }>({ action: "ftp", suggestionId, accept });
 
 /** Ask the server to re-plan the fortnight now (after plan, week, gym or event changes). */
-export const requestReplan = () => call<{ ok: boolean }>({ action: "replan" });
+export const requestReplan = () => call<{ ok: boolean; message?: string }>({ action: "replan" });
 
 export interface ProgressData {
   curves: Record<string, Record<string, number | null>>;
