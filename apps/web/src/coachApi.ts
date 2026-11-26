@@ -46,3 +46,5 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 export const sendMessage = (text: string) => call<{ text: string; proposals: ProposalCard[]; unmatched: string[] }>({ action: "message", text });
 export const acceptCard = (proposalId: number) => call<{ ok: boolean; message?: string }>({ action: "accept", proposalId });
 export const keepCard = (proposalId: number) => call<{ ok: boolean }>({ action: "keep", proposalId });
+
+export const swapRide = (date: string, libraryId: string | null, params: Record<string, number>) => call<{ ok: boolean; message?: string }>({ action: "swap", date, libraryId, params });

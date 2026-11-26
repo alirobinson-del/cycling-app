@@ -1,8 +1,9 @@
-import { addDays, buildSession, LIBRARY_BY_ID, range, summarise, weekStart } from "@coach/core";
+import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useState } from "react";
 import { cue } from "../cue";
 import { type App, sessionName } from "../state";
 import { IconBolt, IconCoach, IconSound, IconTick } from "../ui/Icons";
+import { Alternatives } from "../ui/Alternatives";
 import { Wave } from "../ui/Wave";
 
 const WEEK_TYPE: Record<string, string> = { base: "base phase", build: "build phase", specialty: "race-specific phase", recovery: "easier week", taper: "taper", race: "race week" };
@@ -11,23 +12,15 @@ const DOT: Record<string, string> = { endurance: "var(--z2)", recovery: "var(--z
 const fmtMin = (m: number) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, "0")}`;
 
 export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
-  const { derived, settings, update, trySwap } = app;
+  const { derived, settings, update } = app;
   const { today, skeleton, currentWeek, horizon } = derived;
   const [msg, setMsg] = useState<string | null>(null);
+  const [showAlts, setShowAlts] = useState(false);
   const s = horizon.find((d) => d.date === today)?.sessions[0];
   const entry = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
   const workout = s ? buildSession(s.libraryId, s.params) : undefined;
   const load = workout ? summarise(workout) : undefined;
   const weekNo = currentWeek?.weekNo ?? 1;
-  const variants = entry ? (["easier", "shorter"] as const).filter((v) => entry.variants[v]) : [];
-
-  const swap = (v: "easier" | "shorter") => {
-    const target = entry?.variants[v];
-    if (!target) return;
-    const err = trySwap(today, target);
-    cue(err ? "tick" : "confirm");
-    setMsg(err ? `Not changed: ${err}` : `Swapped to ${LIBRARY_BY_ID[target]!.name}.`);
-  };
 
   const weekDays = range(weekStart(today), 7);
   const planned = weekDays.map((d) => horizon.find((h) => h.date === d)?.sessions[0]);
@@ -67,7 +60,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
         <article className="card hero">
           <div className="section-head" style={{ alignItems: "center" }}>
             {entry.isKey ? <span className="tag">Key session</span> : <span className="tag draft">Supporting ride</span>}
-            <span className="small">Evidence: {entry.evidenceGrade}</span>
+            <span className="small">{zoneText(describeWorkout(workout, settings.ftp).zone)}</span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <h2 className="h2">{entry.name}</h2>
@@ -82,8 +75,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
           <div className="inset">
             <span className="inset-label">Why today</span>
             <p style={{ margin: 0, fontSize: 14, color: "var(--text-2)" }}>
-              {entry.isKey ? `One of this week's key sessions in the ${WEEK_TYPE[currentWeek?.type ?? "base"]}. ` : "Supports the key sessions without adding fatigue. "}
-              Evidence: {entry.source}.
+              {(s as { reason?: string }).reason ?? (entry.isKey ? `One of this week's key sessions in the ${WEEK_TYPE[currentWeek?.type ?? "base"]}.` : "Supports the key sessions without adding fatigue.")}
             </p>
           </div>
           <div className="row late small">
@@ -94,10 +86,9 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
             <button className="btn primary press" style={{ flex: 1 }} onClick={() => { cue("tick"); go("coach"); }}>
               <IconCoach /> Ask the coach
             </button>
-            {variants.map((v) => (
-              <button key={v} className="btn press" onClick={() => swap(v)}>{v === "easier" ? "Easier" : "Shorter"}</button>
-            ))}
+            <button className="btn press" aria-expanded={showAlts} onClick={() => { cue("tick"); setShowAlts(!showAlts); setMsg(null); }}>{showAlts ? "Close" : "Change ride"}</button>
           </div>
+          {showAlts && <Alternatives app={app} date={today} onDone={(m) => { setShowAlts(false); setMsg(m); }} />}
           {msg && <div className="small arrive" role="status">{msg}</div>}
         </article>
       ) : (
@@ -106,6 +97,9 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
           <h2 className="h2">Rest</h2>
           <p style={{ margin: 0, color: "var(--text-2)" }}>Recovery is where the adaptation happens. A short easy spin is fine if you're commuting.</p>
           {horizon[1]?.sessions[0] && <span className="small">Tomorrow: {sessionName(horizon[1].sessions[0])}</span>}
+          <button className="btn press" aria-expanded={showAlts} onClick={() => { cue("tick"); setShowAlts(!showAlts); setMsg(null); }}>{showAlts ? "Close" : "Ride anyway"}</button>
+          {showAlts && <Alternatives app={app} date={today} onDone={(m) => { setShowAlts(false); setMsg(m); }} />}
+          {msg && <div className="small arrive" role="status">{msg}</div>}
         </article>
       )}
 
@@ -141,6 +135,11 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       </button>
     </main>
   );
+}
+
+function zoneText(z: number): string {
+  const zone = ZONES[z - 1];
+  return zone ? `Zone ${zone.z}, ${zone.name}` : "";
 }
 
 export function goalName(g: string): string {

@@ -1,4 +1,5 @@
 import { buildSession, buildSkeleton, describeWorkout, type GoalType, LIBRARY_BY_ID, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { Alternatives } from "../ui/Alternatives";
 import { Wave } from "../ui/Wave";
 import { useMemo, useState } from "react";
 import { cue } from "../cue";
@@ -62,12 +63,13 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           return (
             <div key={d.date}>
               {i === 7 && <div className="small" style={{ margin: "8px 0" }}>Draft: may change as your rides come in</div>}
-              <button
-                className={`list-row press${d.state === "draft" ? " draft" : ""}`}
-                style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}
-                aria-expanded={w ? open : undefined}
-                onClick={() => { if (w) { cue("tick"); setExpanded(open ? null : d.date); } }}
-              >
+              <div className={`list-row${d.state === "draft" ? " draft" : ""}`} style={{ flexDirection: "column", alignItems: "stretch", gap: 8, cursor: "default" }}>
+                <button
+                  className="press"
+                  style={{ all: "unset", display: "flex", flexDirection: "column", gap: 8, cursor: "pointer" }}
+                  aria-expanded={open}
+                  onClick={() => { cue("tick"); setExpanded(open ? null : d.date); }}
+                >
                 <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
                   <div style={{ width: 76, flexShrink: 0, paddingTop: 2 }} className="small">{dayLabel(d.date, derived.today)}</div>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -80,14 +82,23 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
                   </div>
                 </div>
                 {w && <div style={{ paddingLeft: 88 }}><Wave workout={w} height={28} animate={false} /></div>}
+                </button>
+                {!w && open && !ev && (
+                  <div className="arrive" style={{ paddingLeft: 88 }}>
+                    <Alternatives app={app} date={d.date} onDone={() => setExpanded(null)} />
+                  </div>
+                )}
                 {w && open && desc && e && (
                   <div className="arrive" style={{ paddingLeft: 88, display: "flex", flexDirection: "column", gap: 4 }}>
                     {desc.lines.map((l) => <span key={l} style={{ fontSize: 14, color: "var(--text-2)" }}>{l}</span>)}
                     <span className="small" style={{ marginTop: 4 }}>{e.outdoorNotes}</span>
-                    <span className="small">Evidence ({e.evidenceGrade}): {e.source}</span>
+                    {(s as { reason?: string }).reason && <span className="small">{(s as { reason?: string }).reason}</span>}
+                    <div style={{ marginTop: 8 }}>
+                      <Alternatives app={app} date={d.date} onDone={() => setExpanded(null)} />
+                    </div>
                   </div>
                 )}
-              </button>
+              </div>
             </div>
           );
         })}

@@ -17,6 +17,7 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { swapRide } from "./coachApi";
 import { currentSession, loadPlanned, loadSettings, saveSettings, supabase } from "./remote";
 
 export interface PlanSettings {
@@ -100,7 +101,7 @@ function derive(s: Settings, server: ServerPlan): Derived {
 
   const base = planHorizon({ today, goal: s.plan.goal, skeleton, ctx });
   if (server.length > 0) {
-    const horizon = base.days.map((d) => ({ ...d, sessions: server.filter((x) => x.date === d.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params })) }));
+    const horizon = base.days.map((d) => ({ ...d, sessions: server.filter((x) => x.date === d.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason })) }));
     const r = validate(horizon.flatMap((d) => d.sessions), ctx);
     return { today, skeleton, ctx, horizon, fails: r.findings.filter((f) => f.severity === "fail").map((f) => f.message), currentWeek: skeleton.find((w) => w.start === weekStart(today)), fromServer: true };
   }
@@ -108,7 +109,7 @@ function derive(s: Settings, server: ServerPlan): Derived {
   // Apply the rider's swaps one at a time; keep each only if the whole plan still validates.
   for (const [date, swap] of Object.entries(s.swaps)) {
     if (date < today) continue;
-    const trial = [...sessions.filter((x) => x.date !== date), swap];
+    const trial = [...sessions.filter((x) => x.date !== date), ...(swap.libraryId === "rest" ? [] : [swap])];
     if (validate(trial, ctx).ok) sessions = trial;
   }
   const result = validate(sessions, ctx);
@@ -201,19 +202,28 @@ export function useApp() {
   const derived = useMemo(() => derive(settings, server), [settings, server]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
-  /** Try a one-tap swap through the validator. Returns the failure message if refused. */
+  /** Swap a day's ride (or make it rest). Validated locally first; on the live plan it goes through the server's commit path. */
   const trySwap = useCallback(
-    (date: string, libraryId: string): string | null => {
-      if (derived.fromServer) return "Changes to a plan that's already on your Bolt go through the coach (coming in the next update).";
+    async (date: string, libraryId: string | null, params: Record<string, number> = {}): Promise<string | null> => {
       const existing = derived.horizon.find((d) => d.date === date)?.sessions[0];
-      const swap: PlannedSessionInput = { date, slot: existing?.slot ?? "morning", libraryId, params: {} };
-      const trial = [...derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date), swap];
+      const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
+      const trial = libraryId ? [...others, { date, slot: existing?.slot ?? ("morning" as const), libraryId, params }] : others;
       const r = validate(trial, derived.ctx);
       if (!r.ok) return r.findings.find((f) => f.severity === "fail")?.message ?? "That change breaks a training rule.";
-      update((s) => ({ ...s, swaps: { ...s.swaps, [date]: swap } }));
+      if (derived.fromServer) {
+        try {
+          const res = await swapRide(date, libraryId, params);
+          if (!res.ok) return res.message ?? "The server refused that change.";
+          refreshPlan();
+          return null;
+        } catch (e) {
+          return e instanceof Error ? e.message : "Couldn't reach the server.";
+        }
+      }
+      update((s) => ({ ...s, swaps: { ...s.swaps, [date]: { date, slot: existing?.slot ?? "morning", libraryId: libraryId ?? "rest", params } } }));
       return null;
     },
-    [derived, update],
+    [derived, update, refreshPlan],
   );
 
   return { settings, update, derived, trySwap, auth, setAuth, syncError, refreshPlan };

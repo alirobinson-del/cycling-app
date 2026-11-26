@@ -4,6 +4,7 @@
 import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, costGbp } from "./anthropic";
+import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
@@ -86,7 +87,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep"; text?: string; proposalId?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap"; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -108,6 +109,19 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   };
 
   if (body.action === "accept" && body.proposalId) return json(await acceptProposal(deps, body.proposalId));
+  // One-tap swap from the ride carousel: validated and committed like any other change.
+  if (body.action === "swap" && body.date) {
+    const t = today();
+    const to = addDays(t, 13);
+    if (body.date < t || body.date > to) return json({ ok: false, message: "That day isn't in the current plan." });
+    const rider = await deps.rider();
+    const current = (await store.sessionsBetween(t, to)).filter((x) => x.status !== "swapped");
+    const kept = current.filter((x) => x.date !== body.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
+    const slot = current.find((x) => x.date === body.date)?.slot ?? "morning";
+    const plan = body.libraryId ? [...kept, { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: "You swapped this in from the alternatives." }] : kept;
+    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider" });
+    return json(r.ok ? { ok: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
+  }
   if (body.action === "keep" && body.proposalId) {
     await deps.coachStore.setProposalStatus(body.proposalId, "kept");
     return json({ ok: true });
