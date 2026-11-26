@@ -66,6 +66,7 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
 5. Then M1: jobs and scheduler, poll, nightly sync, PWA shell.
 
 ## Standing rules
+- Ali approved (26 Nov) committing finished, tested work straight to `main` for this project as well as the feature branch. Vercel deploys from `main`.
 - Never read the Strava API. A Strava MCP connector is attached to the session, but the app must not use it. This is Strava API policy s.5.3/5.16, spec section 3.
 - Every write to the Intervals.icu calendar goes through `commitPlanChange`, and every chat change needs Accept.
 - Write in British English with no em dashes. Ali likes being challenged and wants decisions offered as labelled options.
