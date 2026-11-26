@@ -5,6 +5,7 @@ import { AnthropicPlannerLlm, DEBRIEF_MODEL } from "./anthropic";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
 import { type Deps, runOne } from "./jobs";
+import { webPushNotifier } from "./notify";
 import { loadRider } from "./rider";
 import { SupabaseStore } from "./supabase-store";
 
@@ -12,6 +13,8 @@ export interface Env {
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   INTERVALS_API_KEY?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
   ANTHROPIC_API_KEY?: string;
   CRON_SECRET?: string;
 }
@@ -55,6 +58,7 @@ export async function handleWorker(req: Request, env: Env, now = () => Date.now(
     llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null,
     debriefLlm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }, DEBRIEF_MODEL) : null,
     rider: async () => (rider ??= await loadRider(db, intervals, today())),
+    notify: webPushNotifier(db, { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY }),
   };
 
   await enqueueScheduled(store, now());

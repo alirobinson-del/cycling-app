@@ -8,6 +8,7 @@ import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
+import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider } from "./rider";
 import { SupabaseStore } from "./supabase-store";
@@ -88,7 +89,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan" | "progress"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -110,6 +111,13 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   };
 
   if (body.action === "accept" && body.proposalId) return json(await acceptProposal(deps, body.proposalId));
+  if (body.action === "test-push") {
+    const { count } = await db.from("push_subscriptions").select("id", { count: "exact", head: true });
+    if (!count) return json({ ok: false, message: "No phone is subscribed yet. Turn notifications on first." });
+    await webPushNotifier(db, { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY }).send({ title: "Coach", body: "Notifications are working.", url: "/#today", tag: "test" });
+    return json({ ok: true, message: "Sent. It should arrive in a few seconds." });
+  }
+
   // Progress screen data: power curve, streak and badges.
   if (body.action === "progress") {
     const t = today();

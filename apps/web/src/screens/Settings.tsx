@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { requestReplan } from "../coachApi";
+import { requestReplan, testPush } from "../coachApi";
 import { cue } from "../cue";
 import { activeHealthFlags, clearHealth, flagHealth, type HealthFlagRow, signOut } from "../remote";
 import type { App } from "../state";
+import { disablePush, enablePush, pushEnabled, pushSupported } from "../push";
 import { IconBack } from "../ui/Icons";
 
 function Stepper({ label, value, unit, step, min, max, onChange }: { label: string; value: number; unit: string; step: number; min: number; max: number; onChange: (v: number) => void }) {
@@ -22,9 +23,23 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
   const [flags, setFlags] = useState<HealthFlagRow[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const signedIn = app.auth === "signed_in";
+  const [push, setPush] = useState(false);
   useEffect(() => {
     if (signedIn) void activeHealthFlags().then(setFlags);
+    void pushEnabled().then(setPush);
   }, [signedIn]);
+  const togglePush = async () => {
+    if (push) {
+      await disablePush();
+      setPush(false);
+      cue("tick");
+      return;
+    }
+    const err = await enablePush();
+    setMsg(err ?? "Notifications on: debriefs after rides, plan changes, and FTP test results.");
+    setPush(!err);
+    cue(err ? "tick" : "confirm");
+  };
 
   const unwell = async (kind: HealthFlagRow["kind"]) => {
     const err = await flagHealth(kind, app.derived.today);
@@ -74,6 +89,14 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
 
       <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <span className="section-title">App</span>
+        <div className="list-row" style={{ cursor: "default" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600 }}>Notifications</div>
+            <div className="small">{pushSupported() ? "Debrief ready, plan changed, FTP result" : "Install the app on your Home Screen first"}</div>
+          </div>
+          <button className="chip press" aria-pressed={push} disabled={!signedIn || !pushSupported()} onClick={togglePush}>{push ? "On" : "Off"}</button>
+        </div>
+        {push && <button className="btn press" onClick={async () => { const r = await testPush().catch((e: Error) => ({ ok: false, message: e.message })); setMsg(r.message ?? null); cue("tick"); }}>Send a test notification</button>}
         <div className="list-row" style={{ cursor: "default" }}>
           <span style={{ flex: 1, fontWeight: 600 }}>Sounds</span>
           <button className="chip press" aria-pressed={settings.sound} onClick={() => update((s) => ({ ...s, sound: !s.sound }))}>{settings.sound ? "On" : "Off"}</button>

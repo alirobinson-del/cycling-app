@@ -75,3 +75,5 @@ export interface ProgressData {
   badges: { id: string; name: string; earned: boolean; detail: string; progress?: number }[];
 }
 export const loadProgress = () => call<ProgressData>({ action: "progress" });
+
+export const testPush = () => call<{ ok: boolean; message?: string }>({ action: "test-push" });

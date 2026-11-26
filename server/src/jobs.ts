@@ -5,6 +5,7 @@ import { addDays, analyseRide, buildSession, daysBetween, type GoalType, range, 
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { writeVerdict } from "./debrief";
+import type { Notifier } from "./notify";
 import { planWithClaude, type PlannerLlm } from "./planner-ai";
 import type { IntervalsClient } from "./intervals";
 import type { IntervalsWriter } from "./intervals-write";
@@ -22,6 +23,8 @@ export interface Deps {
   llm?: PlannerLlm | null;
   /** Haiku for debrief verdicts; when absent a rules-based verdict is written. */
   debriefLlm?: PlannerLlm | null;
+  /** Phone notifications; absent in tests. Failures never fail a job. */
+  notify?: Notifier;
 }
 
 /** Spec 6 spend cap: planning always runs, but at £18 month-to-date it falls back to default weeks. */
@@ -67,6 +70,7 @@ export const handlers: Record<string, Handler> = {
       const isTest = planned?.libraryId === "ftp-test-20";
       if ((isTest && Math.abs(implied - rider.ftp) >= 3) || (!isTest && implied >= rider.ftp * 1.02)) {
         await d.store.suggestFtp({ ftp: implied, previous: rider.ftp, source: isTest ? "test" : "effort", activityId, evidence: { best_20min_w: best20, factor: 0.95, date } });
+        await safeNotify(d, { title: isTest ? "FTP test result" : "Your FTP looks higher", body: `${implied} W (was ${rider.ftp} W). Open Coach to accept or keep it.`, url: "/#today", tag: "ftp" });
       }
     }
     await d.store.enqueue("debrief", { activityId }, { dedupeKey: `debrief:${activityId}` }); // Claude verdict, M3
@@ -84,6 +88,7 @@ export const handlers: Record<string, Handler> = {
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.debriefLlm ?? null);
     const v = await writeVerdict(llm, a.facts, plannedId, rpe, (u) => d.store.logUsage({ route: "debrief", ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }));
     await d.store.saveDebrief(activityId, v, v.source === "claude" ? "claude-haiku-5-5" : "rules");
+    await safeNotify(d, { title: "Debrief ready", body: v.summary, url: "/#debrief", tag: `debrief-${activityId}` });
   },
 
   /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */
@@ -132,8 +137,19 @@ export const handlers: Record<string, Handler> = {
       approvedBy: trigger ? "auto_rule" : "planner",
     });
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
+    // Only automatic rule changes notify: the rider already knows about changes they asked for,
+    // and the nightly roll-forward adds a new day every night.
+    if (trigger && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });
   },
 };
+
+async function safeNotify(d: Deps, n: Parameters<Notifier["send"]>[0]) {
+  try {
+    await d.notify?.send(n);
+  } catch {
+    // Notifications are best-effort.
+  }
+}
 
 /** Run one queued job. Retries with backoff (1, 4, 16 min), then marks it failed. */
 export async function runOne(d: Deps, hs: Record<string, Handler> = handlers): Promise<Job | null> {

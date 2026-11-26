@@ -13,7 +13,7 @@
     "lint": "eslint .",
     "check": "npm run typecheck && npm run lint && npm run test",
     "build": "npm run build -w @coach/web",
-    "build:functions": "esbuild server/deploy/job-worker.entry.js --bundle --format=esm --platform=neutral --target=es2022 --main-fields=browser,module,main --conditions=deno,worker,browser --external:node:* --outfile=supabase/functions/job-worker/index.js && esbuild server/deploy/coach-chat.entry.js --bundle --format=esm --platform=neutral --target=es2022 --main-fields=browser,module,main --conditions=deno,worker,browser --external:node:* --outfile=supabase/functions/coach-chat/index.js",
+    "build:functions": "node scripts/build-functions.mjs",
     "deploy:functions": "npm run build:functions && supabase functions deploy job-worker --project-ref tqveswsbssbcwyvtqymn && supabase functions deploy coach-chat --project-ref tqveswsbssbcwyvtqymn"
   },
   "devDependencies": {

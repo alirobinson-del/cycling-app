@@ -12,3 +12,4 @@ export * from "./coach";
 export * from "./coach-handler";
 export * from "./debrief";
 export * from "./progress";
+export * from "./notify";
