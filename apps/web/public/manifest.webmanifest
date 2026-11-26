@@ -3,6 +3,7 @@
   "short_name": "Coach",
   "start_url": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#07090C",
   "theme_color": "#07090C",
   "icons": [

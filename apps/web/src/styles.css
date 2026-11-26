@@ -34,9 +34,11 @@
 html, body, #root { height: 100%; }
 /* Installed app: the page itself never scrolls, so the tab bar can't move; only .screen scrolls. */
 html, body { overflow: hidden; overscroll-behavior: none; }
+/* The page behind the app matches the tab bar, so any sliver iOS leaves reads as part of the bar. */
+html, body { background: #0b0e12; }
 body {
   margin: 0;
-  background: var(--bg);
+  background: #0b0e12;
   color: var(--text);
   font: 400 15px/1.45 var(--font);
   -webkit-font-smoothing: antialiased;
@@ -46,9 +48,8 @@ body {
 button, input, select { font: inherit; color: inherit; }
 a { color: var(--accent); }
 
-/* iOS home-screen apps that draw under the status bar still shrink the layout viewport by the
-   status-bar height, leaving a gap at the bottom; extend the frame by exactly that inset. */
-.app { position: fixed; top: 0; left: 0; right: 0; height: calc(100% + env(safe-area-inset-top, 0px)); display: flex; flex-direction: column; max-width: 520px; margin: 0 auto; background: var(--bg); }
+/* Height comes from main.tsx: the full screen when installed, 100% in a browser tab. */
+.app { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h, 100%); display: flex; flex-direction: column; max-width: 520px; margin: 0 auto; background: var(--bg); }
 .screen { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; padding: calc(var(--safe-top) + 8px) 16px 24px; display: flex; flex-direction: column; gap: 16px; scrollbar-width: none; }
 .screen::-webkit-scrollbar { display: none; }
 
