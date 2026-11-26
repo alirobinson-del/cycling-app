@@ -9,7 +9,9 @@ Steps already done:
   - `job-worker` and `coach-chat` deployed.
 - First live run: Opus planned 14 days on its second attempt (the first failed validation) for £0.145, and days 1–7 were written to Intervals.icu with no push errors.
 
-**Only steps 4–6 remain.** Steps 1–3 below are kept for reference, in case you ever need to redo them.
+- 26 Nov: `main` fast-forwarded to the app branch; Vercel serves https://cycling-app-lac.vercel.app from `main`. Supabase auth Site URL and redirect list set to that address through the Management API.
+
+**Only step 6 remains** (sign in on the iPhone). Steps 1–3 below are kept for reference, in case you ever need to redo them.
 
 ## 1. Second migration (Supabase SQL Editor, about 2 min)
 1. Create two Vault secrets. Run this once, choosing your own long random string for the second (a password manager can generate one):
