@@ -161,6 +161,15 @@ export class SupabaseStore implements Store {
     this.check(await this.db.from("ftp_suggestions").insert({ user_id: this.userId, ftp_w: x.ftp, previous_w: x.previous, source: x.source, activity_id: x.activityId, evidence: x.evidence }));
   }
 
+  async ridesOn(date: string) {
+    const rows = this.check(await this.db.from("activities").select("intervals_id, activity_analysis(execution_score)").gte("start_utc", `${date}T00:00:00Z`).lt("start_utc", `${date}T23:59:59Z`)) as Row[];
+    return rows.map((r) => {
+      const an = r.activity_analysis as { execution_score: number | null }[] | { execution_score: number | null } | null;
+      const score = (Array.isArray(an) ? an[0] : an)?.execution_score;
+      return score == null ? { id: r.intervals_id as string } : { id: r.intervals_id as string, executionScore: score };
+    });
+  }
+
   async rpeFor(activityId: string) {
     const r = this.check(await this.db.from("rpe").select("value").eq("activity_id", activityId).maybeSingle()) as Row | null;
     return (r?.value as number) ?? undefined;

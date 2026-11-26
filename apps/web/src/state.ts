@@ -17,7 +17,7 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { swapRide } from "./coachApi";
+import { requestReplan, swapRide } from "./coachApi";
 import { currentSession, loadPlanned, loadSettings, saveSettings, supabase } from "./remote";
 
 export interface PlanSettings {
@@ -132,6 +132,7 @@ export function useApp() {
   const [auth, setAuth] = useState<AuthState>(supabase ? "checking" : "local");
   const [syncError, setSyncError] = useState<string | null>(null);
   const saved = useRef<Settings | null>(null);
+  const refreshPlanRef = useRef<() => void>(() => undefined);
   const loaded = useRef(false);
 
   useEffect(() => {
@@ -183,16 +184,29 @@ export function useApp() {
   useEffect(() => {
     if (auth !== "signed_in" || !loaded.current) return;
     const t = setTimeout(async () => {
-      const err = await saveSettings(settings, saved.current);
+      const prev = saved.current;
+      const err = await saveSettings(settings, prev);
       setSyncError(err);
-      if (!err) saved.current = settings;
-    }, 800);
+      if (err) return;
+      saved.current = settings;
+      // Plan-shaping changes re-plan the fortnight on the server straight away.
+      const changed = (k: keyof Settings) => JSON.stringify(prev?.[k]) !== JSON.stringify(settings[k]);
+      if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events"))) {
+        try {
+          await requestReplan();
+          setTimeout(refreshPlanRef.current, 90_000);
+        } catch {
+          // The nightly run will pick the change up.
+        }
+      }
+    }, 1500);
     return () => clearTimeout(t);
   }, [settings, auth]);
   const [server, setServer] = useState<ServerPlan>([]);
   const refreshPlan = useCallback(() => {
     if (auth === "signed_in") void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
   }, [auth]);
+  refreshPlanRef.current = refreshPlan;
   useEffect(() => {
     if (auth !== "signed_in") return;
     refreshPlan();

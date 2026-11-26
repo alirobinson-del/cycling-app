@@ -62,6 +62,8 @@ export interface Store {
   logUsage(u: UsageRow): Promise<void>;
   saveDebrief(activityId: string, verdict: unknown, model: string): Promise<void>;
   suggestFtp(s: FtpSuggestion): Promise<void>;
+  /** Rides on a date with their execution score, if analysed. */
+  ridesOn(date: string): Promise<{ id: string; executionScore?: number }[]>;
   rpeFor(activityId: string): Promise<number | undefined>;
   usageSince(isoDate: string): Promise<UsageRow[]>;
 }
@@ -160,6 +162,12 @@ export class MemoryStore implements Store {
   }
   async suggestFtp(x: FtpSuggestion) {
     this.ftpSuggestions.push(x);
+  }
+  async ridesOn(date: string) {
+    return [...this.activities.values()].filter((a) => a.date === date).map((a) => {
+      const score = this.analyses.get(a.intervalsId)?.facts.executionScore;
+      return score === undefined ? { id: a.intervalsId } : { id: a.intervalsId, executionScore: score };
+    });
   }
   async usageSince(isoDate: string) {
     return this.usage.filter((u) => u.at >= isoDate);

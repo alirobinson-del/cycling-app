@@ -93,7 +93,24 @@ export const handlers: Record<string, Handler> = {
     const ctx = rider.ctx(today);
     const to = addDays(today, 13);
     const stored = (await d.store.sessionsBetween(today, to)).filter((s) => s.status === "planned");
-    const full = Boolean((job.payload as { full?: boolean }).full) || stored.length === 0;
+    // Adapt (spec 4.6): a missed or failed key session yesterday, or very low form, re-plans the
+    // whole horizon; the missed or failed session is passed to Claude as one to repeat.
+    const yesterday = addDays(today, -1);
+    const required: { libraryId: string; reason: string }[] = [];
+    let trigger = "";
+    for (const k of (await d.store.sessionsBetween(yesterday, yesterday)).filter((s) => s.isKey && s.status === "planned")) {
+      const rides = await d.store.ridesOn(yesterday);
+      const scores = rides.map((r) => r.executionScore).filter((x): x is number => x !== undefined);
+      if (rides.length === 0) {
+        required.push({ libraryId: k.libraryId, reason: "Missed yesterday. Repeat it when the spacing rules allow." });
+        trigger = "missed key session";
+      } else if (scores.length && Math.max(...scores) < 60) {
+        required.push({ libraryId: k.libraryId, reason: "Yesterday's attempt scored under 60. Repeat it at the same level." });
+        trigger = "failed key session";
+      }
+    }
+    if (ctx.ctl - ctx.atl < -30) trigger = trigger || "form below -30";
+    const full = Boolean((job.payload as { full?: boolean }).full) || stored.length === 0 || trigger !== "";
     const monthStart = `${today.slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
@@ -101,7 +118,7 @@ export const handlers: Record<string, Handler> = {
     const lastStored = stored.map((s) => s.date).sort().at(-1);
     const open = full ? undefined : range(lastStored ? addDays(lastStored, 1) : today, Math.max(0, daysBetween(lastStored ? addDays(lastStored, 1) : today, to) + 1));
     if (open && open.length === 0) return; // horizon already full; nothing new to design
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, ...(open ? { open } : {}) }, {
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, ...(open ? { open } : {}) }, {
       effort: full ? "high" : "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
     });
@@ -111,7 +128,8 @@ export const handlers: Record<string, Handler> = {
       to,
       ctx,
       reason: outcome.source === "claude" ? outcome.summary : `Standard week: ${outcome.why}`,
-      approvedBy: "planner",
+      ...(trigger ? { rule: trigger } : {}),
+      approvedBy: trigger ? "auto_rule" : "planner",
     });
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
   },

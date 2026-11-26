@@ -87,7 +87,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -109,6 +109,12 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   };
 
   if (body.action === "accept" && body.proposalId) return json(await acceptProposal(deps, body.proposalId));
+  // The rider changed their plan, week, gym days or events: re-plan the fortnight now.
+  if (body.action === "replan") {
+    await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Math.floor(Date.now() / 60_000)}` });
+    return json({ ok: true });
+  }
+
   // FTP suggestion from a test or a strong effort (spec 4.9).
   if (body.action === "ftp" && body.suggestionId) {
     const sug = (await db.from("ftp_suggestions").select("*").eq("id", body.suggestionId).maybeSingle()).data;

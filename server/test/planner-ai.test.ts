@@ -129,3 +129,28 @@ describe("plan-horizon job with Claude", () => {
     expect((await store.changes())[0]!.reason).toBe("Two key sessions a week, long ride on Saturday.");
   });
 });
+
+describe("adapt triggers in the nightly job", () => {
+  it("a missed key session yesterday triggers a full re-plan that asks Claude to repeat it", async () => {
+    const store = new MemoryStore();
+    const y = addDays(TODAY, -1);
+    await store.replaceSessions(y, y, [{ date: y, slot: "morning", libraryId: "threshold-3x12", params: { reps: 2 }, reason: "", externalId: `coach-${y}-morning`, horizonState: "committed", isKey: true, status: "planned" }]);
+    const llm = new FakeLlm([json(goodDays())]);
+    const d: Deps = {
+      store,
+      intervals: {} as IntervalsClient,
+      writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"],
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: () => ctx() }),
+      today: () => TODAY,
+      now: () => 0,
+      llm,
+    };
+    await store.enqueue("plan-horizon");
+    await runOne(d);
+    const sent = JSON.parse(llm.calls[0]![0]!.content as string);
+    expect(sent.required_sessions).toEqual([expect.objectContaining({ libraryId: "threshold-3x12" })]);
+    const change = (await store.changes()).at(-1)!;
+    expect(change.approvedBy).toBe("auto_rule");
+    expect(change.rule).toBe("missed key session");
+  });
+});
