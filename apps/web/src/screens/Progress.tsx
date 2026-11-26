@@ -1,5 +1,7 @@
 import { PROFILE_DURATIONS, PROFILE_REF, profileScores } from "@coach/core";
 import { useEffect, useState } from "react";
+import { loadProgress, type ProgressData } from "../coachApi";
+import { cue } from "../cue";
 import type { App } from "../state";
 import { type CurveSeries, Radar } from "../ui/Radar";
 import { goalName } from "./Today";
@@ -9,16 +11,26 @@ interface Snapshot {
   curves: Record<string, { label: string; start: string; end: string; bests: Record<string, number | null> }>;
 }
 
-/** Power curve snapshot. Until the server exists it is a file published beside the app. */
-function useSnapshot(): Snapshot | null {
+/** Live data from the server when signed in; a bundled snapshot otherwise (preview builds). */
+function useSnapshot(signedIn: boolean): { snap: Snapshot | null; live: ProgressData | null } {
   const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [live, setLive] = useState<ProgressData | null>(null);
   useEffect(() => {
+    if (signedIn) {
+      loadProgress()
+        .then((p) => {
+          setLive(p);
+          setSnap({ weightKg: p.weightKg, curves: Object.fromEntries(Object.entries(p.curves).map(([k, v]) => [k, { label: k, start: "", end: "", bests: v }])) });
+        })
+        .catch(() => setSnap(null));
+      return;
+    }
     fetch("./snapshot.json")
       .then((r) => (r.ok ? r.json() : null))
       .then((j: Snapshot | null) => setSnap(j))
       .catch(() => setSnap(null));
-  }, []);
-  return snap;
+  }, [signedIn]);
+  return { snap, live };
 }
 
 const toNum = (b: Record<string, number | null>) => Object.fromEntries(Object.entries(b).map(([k, v]) => [Number(k), v])) as Record<number, number | null>;
@@ -26,7 +38,8 @@ const toNum = (b: Record<string, number | null>) => Object.fromEntries(Object.en
 export function Progress({ app }: { app: App }) {
   const { ftp, weightKg, plan } = app.settings;
   const { skeleton, currentWeek } = app.derived;
-  const snap = useSnapshot();
+  const { snap, live } = useSnapshot(app.auth === "signed_in");
+  const [badge, setBadge] = useState<string | null>(null);
   const end = skeleton.at(-1)!;
   // Spec 4.9: start FTP × 1.02–1.05 at block end; never more than +8%.
   const low = Math.round(ftp * 1.02);
@@ -113,7 +126,27 @@ export function Progress({ app }: { app: App }) {
           <span className="small">Your power profile appears once your rides sync from Intervals.icu.</span>
         )}
       </div>
-      <div className="banner">Streaks and badges fill in from your real rides once the server is connected.</div>
+      {live ? (
+        <div className="card">
+          <div className="section-head">
+            <span className="section-title">Badges</span>
+            <span className="small">Key-session streak: {live.streak} {live.streak === 1 ? "week" : "weeks"}</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0,1fr))", gap: 10 }}>
+            {live.badges.map((b) => (
+              <button key={b.id} className="press" aria-pressed={badge === b.id} onClick={() => { cue(b.earned ? "win" : "tick"); setBadge(badge === b.id ? null : b.id); }} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, background: "none", border: 0, color: "var(--text-2)", cursor: "pointer", font: "500 12px var(--font)", textAlign: "center" }}>
+                <div style={{ width: 56, height: 56, borderRadius: 18, display: "flex", alignItems: "center", justifyContent: "center", background: b.earned ? "var(--accent)" : `conic-gradient(var(--accent) 0 ${Math.round((b.progress ?? 0) * 100)}%, var(--line) 0)`, color: b.earned ? "var(--accent-ink)" : "var(--muted)" }}>
+                  <div style={{ width: b.earned ? 56 : 44, height: b.earned ? 56 : 44, borderRadius: b.earned ? 18 : 14, background: b.earned ? "transparent" : "var(--surface)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>{b.earned ? "✓" : `${Math.round((b.progress ?? 0) * 100)}%`}</div>
+                </div>
+                {b.name}
+              </button>
+            ))}
+          </div>
+          {badge && <div className="small arrive" role="status" style={{ fontSize: 14 }}>{live.badges.find((b) => b.id === badge)?.detail}</div>}
+        </div>
+      ) : (
+        <div className="banner">Streaks and badges appear once you're signed in.</div>
+      )}
     </main>
   );
 }

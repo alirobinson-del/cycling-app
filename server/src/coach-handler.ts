@@ -8,6 +8,7 @@ import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
+import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider } from "./rider";
 import { SupabaseStore } from "./supabase-store";
 import { type Env, londonNow } from "./worker";
@@ -87,7 +88,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan" | "progress"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -109,6 +110,23 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   };
 
   if (body.action === "accept" && body.proposalId) return json(await acceptProposal(deps, body.proposalId));
+  // Progress screen data: power curve, streak and badges.
+  if (body.action === "progress") {
+    const t = today();
+    const from = addDays(t, -120);
+    const [curves, planned, acts, ftps] = await Promise.all([
+      intervals.powerCurves(["1y", "42d"], [5, 30, 60, 180, 300, 1200, 3600]).catch(() => ({})),
+      db.from("planned_sessions").select("date, is_key, status").gte("date", from).lt("date", t),
+      db.from("activities").select("start_utc, is_commute").gte("start_utc", `${from}T00:00:00Z`),
+      db.from("ftp_suggestions").select("source, decided_at").eq("status", "accepted"),
+    ]);
+    const rider = await deps.rider();
+    const rideDates = new Set((acts.data ?? []).filter((a) => !a.is_commute).map((a) => String(a.start_utc).slice(0, 10)));
+    const weeks = weekRecords((planned.data ?? []).map((p) => ({ date: p.date, isKey: p.is_key, status: p.status })), rideDates, rider.skeleton, from, addDays(t, -1));
+    const streak = streakWeeks(weeks, t);
+    return json({ curves, weightKg: deps.weightKg, streak, badges: badges(weeks, streak, (ftps.data ?? []).map((f) => ({ source: f.source, date: String(f.decided_at).slice(0, 10) }))) });
+  }
+
   // The rider changed their plan, week, gym days or events: re-plan the fortnight now.
   if (body.action === "replan") {
     await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Math.floor(Date.now() / 60_000)}` });

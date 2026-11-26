@@ -104,6 +104,17 @@ export class IntervalsClient {
   wellness(oldest: string, newest: string) {
     return this.request<Wellness[]>("GET", `/athlete/0/wellness?oldest=${oldest}&newest=${newest}`);
   }
+  /** Best power at the profile durations for each requested window (e.g. "1y", "42d"). */
+  async powerCurves(curves: string[], secs: number[]): Promise<Record<string, Record<number, number | null>>> {
+    const r = await this.request<{ list: { id: string; secs: number[]; values?: number[]; watts?: number[] }[] }>("GET", `/athlete/0/power-curves.json?type=Ride&curves=${curves.join(",")}&secs=${secs.join(",")}`);
+    const out: Record<string, Record<number, number | null>> = {};
+    for (const c of r.list ?? []) {
+      const vals = c.values ?? c.watts ?? [];
+      const m = new Map(c.secs.map((s, i) => [s, vals[i] ?? null]));
+      out[c.id] = Object.fromEntries(secs.map((s) => [s, m.get(s) ?? null]));
+    }
+    return out;
+  }
   events(oldest: string, newest: string) {
     return this.request<IntervalsEvent[]>("GET", `/athlete/0/events?oldest=${oldest}&newest=${newest}`);
   }

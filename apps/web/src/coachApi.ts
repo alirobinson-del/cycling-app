@@ -67,3 +67,11 @@ export const decideFtp = (suggestionId: number, accept: boolean) => call<{ ok: b
 
 /** Ask the server to re-plan the fortnight now (after plan, week, gym or event changes). */
 export const requestReplan = () => call<{ ok: boolean }>({ action: "replan" });
+
+export interface ProgressData {
+  curves: Record<string, Record<string, number | null>>;
+  weightKg: number;
+  streak: number;
+  badges: { id: string; name: string; earned: boolean; detail: string; progress?: number }[];
+}
+export const loadProgress = () => call<ProgressData>({ action: "progress" });
