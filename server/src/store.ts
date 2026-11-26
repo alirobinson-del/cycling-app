@@ -61,8 +61,17 @@ export interface Store {
   analysis(activityId: string): Promise<{ plannedExternalId: string | null; facts: RideFacts } | null>;
   logUsage(u: UsageRow): Promise<void>;
   saveDebrief(activityId: string, verdict: unknown, model: string): Promise<void>;
+  suggestFtp(s: FtpSuggestion): Promise<void>;
   rpeFor(activityId: string): Promise<number | undefined>;
   usageSince(isoDate: string): Promise<UsageRow[]>;
+}
+
+export interface FtpSuggestion {
+  ftp: number;
+  previous: number;
+  source: "test" | "effort";
+  activityId: string;
+  evidence: Record<string, unknown>;
 }
 
 export interface UsageRow {
@@ -86,6 +95,7 @@ export class MemoryStore implements Store {
   usage: UsageRow[] = [];
   debriefs = new Map<string, { verdict: unknown; model: string }>();
   rpes = new Map<string, number>();
+  ftpSuggestions: FtpSuggestion[] = [];
   private seq = 1;
 
   async sessionsBetween(from: string, to: string) {
@@ -147,6 +157,9 @@ export class MemoryStore implements Store {
   }
   async rpeFor(activityId: string) {
     return this.rpes.get(activityId);
+  }
+  async suggestFtp(x: FtpSuggestion) {
+    this.ftpSuggestions.push(x);
   }
   async usageSince(isoDate: string) {
     return this.usage.filter((u) => u.at >= isoDate);

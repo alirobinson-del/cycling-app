@@ -87,7 +87,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap"; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -109,6 +109,28 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   };
 
   if (body.action === "accept" && body.proposalId) return json(await acceptProposal(deps, body.proposalId));
+  // FTP suggestion from a test or a strong effort (spec 4.9).
+  if (body.action === "ftp" && body.suggestionId) {
+    const sug = (await db.from("ftp_suggestions").select("*").eq("id", body.suggestionId).maybeSingle()).data;
+    if (!sug || sug.status !== "pending") return json({ ok: false, message: "This suggestion is no longer open." });
+    const now = new Date().toISOString();
+    if (!body.accept) {
+      await db.from("ftp_suggestions").update({ status: "dismissed", decided_at: now }).eq("id", sug.id);
+      return json({ ok: true });
+    }
+    await db.from("profile").update({ ftp_w: sug.ftp_w, ftp_source: sug.source, updated_at: now }).eq("user_id", userId);
+    await db.from("ftp_history").insert({ user_id: userId, ftp_w: sug.ftp_w, source: sug.source === "test" ? "test" : "eftp_accepted", evidence: sug.evidence, effective_from: today() });
+    await db.from("ftp_suggestions").update({ status: "accepted", decided_at: now }).eq("id", sug.id);
+    let intervalsNote = "";
+    try {
+      await (deps.writer as IntervalsWriter).setRideFtp(sug.ftp_w);
+    } catch (e) {
+      intervalsNote = ` Intervals.icu wasn't updated (${e instanceof Error ? e.message : "error"}); set it there by hand.`;
+    }
+    await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:ftp:${sug.id}` });
+    return json({ ok: true, ftp: sug.ftp_w, message: `FTP set to ${sug.ftp_w} W. Re-planning your fortnight now.${intervalsNote}` });
+  }
+
   // One-tap swap from the ride carousel: validated and committed like any other change.
   if (body.action === "swap" && body.date) {
     const t = today();

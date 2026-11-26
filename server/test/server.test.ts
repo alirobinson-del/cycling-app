@@ -189,3 +189,37 @@ describe("jobs", () => {
     expect((await store.sessionsBetween(TODAY, addDays(TODAY, 13))).length).toBeGreaterThan(6);
   });
 });
+
+describe("FTP suggestions", () => {
+  function depsWith(store: MemoryStore, watts: number[]): Deps {
+    return {
+      store,
+      intervals: { activities: async () => [], streams: async () => ({ watts, heartrate: [] }) } as unknown as IntervalsClient,
+      writer: new FakeWriter(),
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }),
+      today: () => TODAY,
+      now: () => 0,
+    };
+  }
+  const testRide = (w20: number) => [...new Array(1200).fill(180), ...new Array(1200).fill(w20), ...new Array(600).fill(150)];
+
+  it("a planned FTP test proposes 95% of the 20-minute best, even when it's lower", async () => {
+    const store = new MemoryStore();
+    const date = addDays(TODAY, 1);
+    await store.replaceSessions(date, date, [{ date, slot: "morning", libraryId: "ftp-test-20", params: {}, reason: "", externalId: `coach-${date}-morning`, horizonState: "committed", isKey: true, status: "planned" }]);
+    await store.enqueue("analyse", { activityId: "t1", date });
+    await runOne(depsWith(store, testRide(390)));
+    expect(store.ftpSuggestions).toEqual([expect.objectContaining({ ftp: 371, previous: 390, source: "test" })]);
+  });
+
+  it("an ordinary ride only proposes an increase of 2% or more", async () => {
+    const store = new MemoryStore();
+    await store.enqueue("analyse", { activityId: "r1", date: TODAY });
+    await runOne(depsWith(store, testRide(400)));
+    expect(store.ftpSuggestions).toEqual([]);
+    await store.enqueue("analyse", { activityId: "r2", date: TODAY });
+    const d2 = depsWith(store, testRide(430));
+    while (await runOne(d2));
+    expect(store.ftpSuggestions).toEqual([expect.objectContaining({ ftp: 409, source: "effort" })]);
+  });
+});

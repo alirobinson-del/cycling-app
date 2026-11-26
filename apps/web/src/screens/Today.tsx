@@ -1,6 +1,7 @@
 import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow } from "../remote";
+import { decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
 import { cue } from "../cue";
 import { type App, sessionName } from "../state";
 import { IconBolt, IconCoach, IconSound, IconTick } from "../ui/Icons";
@@ -18,9 +19,28 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [showAlts, setShowAlts] = useState(false);
   const [last, setLast] = useState<RideRow | null>(null);
+  const [ftpSug, setFtpSug] = useState<FtpSuggestion | null>(null);
+  const [ftpMsg, setFtpMsg] = useState<string | null>(null);
   useEffect(() => {
-    if (app.auth === "signed_in") void loadRides(1).then((r) => setLast(r[0] ?? null));
+    if (app.auth !== "signed_in") return;
+    void loadRides(1).then((r) => setLast(r[0] ?? null));
+    void pendingFtp().then(setFtpSug);
   }, [app.auth]);
+  const answerFtp = async (accept: boolean) => {
+    if (!ftpSug) return;
+    try {
+      const r = await decideFtp(ftpSug.id, accept);
+      if (accept && r.ok && r.ftp) {
+        update((x) => ({ ...x, ftp: r.ftp! }));
+        cue("win");
+        setTimeout(() => app.refreshPlan(), 90_000); // the re-plan runs on the server within a couple of minutes
+      } else cue("tick");
+      setFtpMsg(r.message ?? (accept ? null : "Kept your current FTP."));
+      setFtpSug(null);
+    } catch (e) {
+      setFtpMsg(e instanceof Error ? e.message : "Couldn't reach the server.");
+    }
+  };
   const s = horizon.find((d) => d.date === today)?.sessions[0];
   const entry = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
   const workout = s ? buildSession(s.libraryId, s.params) : undefined;
@@ -60,6 +80,24 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
           ))}
         </div>
       </section>
+
+      {ftpSug && (
+        <article className="card arrive" style={{ borderColor: "var(--accent)" }}>
+          <span className="inset-label">{ftpSug.source === "test" ? "FTP test result" : "Your FTP looks higher"}</span>
+          <div className="row" style={{ alignItems: "baseline", gap: 10 }}>
+            <span className="mono" style={{ fontSize: 30, fontWeight: 700 }}>{ftpSug.ftp_w} W</span>
+            <span className="small">was {ftpSug.previous_w} W ({ftpSug.ftp_w >= ftpSug.previous_w ? "+" : ""}{ftpSug.ftp_w - ftpSug.previous_w} W)</span>
+          </div>
+          <span className="small" style={{ fontSize: 14 }}>
+            {ftpSug.evidence.best_20min_w ? `Best 20 minutes: ${ftpSug.evidence.best_20min_w} W. FTP is 95% of that.` : ""} Accepting updates every target in your plan and in Intervals.icu.
+          </span>
+          <div className="row">
+            <button className="btn primary press" style={{ flex: 1 }} onClick={() => answerFtp(true)}>Use {ftpSug.ftp_w} W</button>
+            <button className="btn press" style={{ flex: 1 }} onClick={() => answerFtp(false)}>Keep {ftpSug.previous_w} W</button>
+          </div>
+        </article>
+      )}
+      {ftpMsg && <div className="banner arrive" role="status">{ftpMsg}</div>}
 
       {s && entry && workout && load ? (
         <article className="card hero">

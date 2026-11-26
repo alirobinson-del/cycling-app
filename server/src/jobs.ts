@@ -59,6 +59,16 @@ export const handlers: Record<string, Handler> = {
     const plan = planned ? buildSession(planned.libraryId, planned.params) : null;
     const facts = analyseRide({ watts: streams.watts, heartrate: streams.heartrate }, plan, { ftp: rider.ftp, maxHr: rider.maxHr });
     await d.store.saveAnalysis(activityId, planned?.externalId ?? null, facts);
+    // FTP (spec 4.9): a planned 20-min test proposes 95% of its best 20 min, up or down; any other
+    // ride proposes an increase only if its 20-min best implies an FTP at least 2% higher.
+    const best20 = facts.bests[1200];
+    if (best20 && facts.hasPower && !facts.flags.includes("power_spike")) {
+      const implied = Math.round(best20 * 0.95);
+      const isTest = planned?.libraryId === "ftp-test-20";
+      if ((isTest && Math.abs(implied - rider.ftp) >= 3) || (!isTest && implied >= rider.ftp * 1.02)) {
+        await d.store.suggestFtp({ ftp: implied, previous: rider.ftp, source: isTest ? "test" : "effort", activityId, evidence: { best_20min_w: best20, factor: 0.95, date } });
+      }
+    }
     await d.store.enqueue("debrief", { activityId }, { dedupeKey: `debrief:${activityId}` }); // Claude verdict, M3
   },
 

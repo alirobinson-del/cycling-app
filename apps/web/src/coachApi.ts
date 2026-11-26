@@ -48,3 +48,19 @@ export const acceptCard = (proposalId: number) => call<{ ok: boolean; message?: 
 export const keepCard = (proposalId: number) => call<{ ok: boolean }>({ action: "keep", proposalId });
 
 export const swapRide = (date: string, libraryId: string | null, params: Record<string, number>) => call<{ ok: boolean; message?: string }>({ action: "swap", date, libraryId, params });
+
+export interface FtpSuggestion {
+  id: number;
+  ftp_w: number;
+  previous_w: number;
+  source: "test" | "effort";
+  evidence: { best_20min_w?: number; date?: string };
+}
+
+export async function pendingFtp(): Promise<FtpSuggestion | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.from("ftp_suggestions").select("id, ftp_w, previous_w, source, evidence").eq("status", "pending").order("id", { ascending: false }).limit(1).maybeSingle();
+  return (data as FtpSuggestion | null) ?? null;
+}
+
+export const decideFtp = (suggestionId: number, accept: boolean) => call<{ ok: boolean; ftp?: number; message?: string }>({ action: "ftp", suggestionId, accept });

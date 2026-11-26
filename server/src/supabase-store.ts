@@ -3,7 +3,7 @@
 
 import type { RideFacts } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Job, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
+import type { FtpSuggestion, Job, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
 
@@ -153,6 +153,12 @@ export class SupabaseStore implements Store {
 
   async saveDebrief(activityId: string, verdict: unknown, model: string) {
     this.check(await this.db.from("debriefs").upsert({ activity_id: activityId, user_id: this.userId, verdict, model, created_at: new Date().toISOString() }));
+  }
+
+  async suggestFtp(x: FtpSuggestion) {
+    // One open suggestion at a time: a newer one replaces any still pending.
+    this.check(await this.db.from("ftp_suggestions").update({ status: "dismissed", decided_at: new Date().toISOString() }).eq("status", "pending"));
+    this.check(await this.db.from("ftp_suggestions").insert({ user_id: this.userId, ftp_w: x.ftp, previous_w: x.previous, source: x.source, activity_id: x.activityId, evidence: x.evidence }));
   }
 
   async rpeFor(activityId: string) {
