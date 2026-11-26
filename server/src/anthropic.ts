@@ -18,11 +18,15 @@ export function costGbp(model: string, u: LlmReply["usage"]): number {
   return ((u.input * p.input + u.output * p.output + u.cacheRead * p.cacheRead + u.cacheWrite * p.cacheWrite) / 1e6) * USD_TO_GBP;
 }
 
+export const DEBRIEF_MODEL = "claude-haiku-5-5";
+
 export class AnthropicPlannerLlm implements PlannerLlm {
   private readonly client: Anthropic;
   constructor(
     opts: { apiKey?: string; client?: Anthropic } = {},
     private readonly model = PLANNER_MODEL,
+    /** Haiku has no server-side refusal fallback; refusals there fall back to rules in code. */
+    private readonly serverFallback = model !== DEBRIEF_MODEL,
   ) {
     this.client = opts.client ?? new Anthropic(opts.apiKey ? { apiKey: opts.apiKey } : {});
   }
@@ -35,8 +39,7 @@ export class AnthropicPlannerLlm implements PlannerLlm {
       system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
       messages: turns as Anthropic.Beta.Messages.BetaMessageParam[],
       output_config: { effort: opts.effort, format: { type: "json_schema", schema: opts.schema as Record<string, unknown> } },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      ...(this.serverFallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {}),
     } as unknown as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
     const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
     const u = res.usage;

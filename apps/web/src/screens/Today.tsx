@@ -1,5 +1,6 @@
 import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { loadRides, type RideRow } from "../remote";
 import { cue } from "../cue";
 import { type App, sessionName } from "../state";
 import { IconBolt, IconCoach, IconSound, IconTick } from "../ui/Icons";
@@ -16,6 +17,10 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   const { today, skeleton, currentWeek, horizon } = derived;
   const [msg, setMsg] = useState<string | null>(null);
   const [showAlts, setShowAlts] = useState(false);
+  const [last, setLast] = useState<RideRow | null>(null);
+  useEffect(() => {
+    if (app.auth === "signed_in") void loadRides(1).then((r) => setLast(r[0] ?? null));
+  }, [app.auth]);
   const s = horizon.find((d) => d.date === today)?.sessions[0];
   const entry = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
   const workout = s ? buildSession(s.libraryId, s.params) : undefined;
@@ -126,11 +131,19 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       </section>
 
       <button className="list-row press" onClick={() => go("debrief")}>
-        <div className="ring" style={{ width: 48, height: 48, ["--p" as string]: 88 }}><div style={{ width: 38, height: 38 }}><span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>88</span></div></div>
-        <div style={{ flex: 1 }}>
-          <div className="small">Sample debrief</div>
-          <div style={{ fontWeight: 600 }}>See how ride analysis works</div>
-        </div>
+        {(() => {
+          const score = last?.facts?.executionScore;
+          const ringValue = score ?? (last ? 100 : 0);
+          return (
+            <>
+              <div className="ring" style={{ width: 48, height: 48, ["--p" as string]: ringValue }}><div style={{ width: 38, height: 38 }}><span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>{score ?? (last ? last.minutes : "–")}</span></div></div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="small">{last ? `Last ride, ${last.date === today ? "today" : last.date}` : "No rides synced yet"}</div>
+                <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{last?.verdict?.summary ?? (last ? `${last.minutes} min ride` : "See how ride analysis works")}</div>
+              </div>
+            </>
+          );
+        })()}
         <IconBolt color="var(--accent)" />
       </button>
     </main>

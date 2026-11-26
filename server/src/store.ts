@@ -60,6 +60,8 @@ export interface Store {
   saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts): Promise<void>;
   analysis(activityId: string): Promise<{ plannedExternalId: string | null; facts: RideFacts } | null>;
   logUsage(u: UsageRow): Promise<void>;
+  saveDebrief(activityId: string, verdict: unknown, model: string): Promise<void>;
+  rpeFor(activityId: string): Promise<number | undefined>;
   usageSince(isoDate: string): Promise<UsageRow[]>;
 }
 
@@ -82,6 +84,8 @@ export class MemoryStore implements Store {
   activities = new Map<string, StoredActivity>();
   analyses = new Map<string, { plannedExternalId: string | null; facts: RideFacts }>();
   usage: UsageRow[] = [];
+  debriefs = new Map<string, { verdict: unknown; model: string }>();
+  rpes = new Map<string, number>();
   private seq = 1;
 
   async sessionsBetween(from: string, to: string) {
@@ -137,6 +141,12 @@ export class MemoryStore implements Store {
   }
   async logUsage(u: UsageRow) {
     this.usage.push(u);
+  }
+  async saveDebrief(activityId: string, verdict: unknown, model: string) {
+    this.debriefs.set(activityId, { verdict, model });
+  }
+  async rpeFor(activityId: string) {
+    return this.rpes.get(activityId);
   }
   async usageSince(isoDate: string) {
     return this.usage.filter((u) => u.at >= isoDate);

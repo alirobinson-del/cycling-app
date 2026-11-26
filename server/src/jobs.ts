@@ -4,6 +4,7 @@
 import { addDays, analyseRide, buildSession, daysBetween, type GoalType, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
+import { writeVerdict } from "./debrief";
 import { planWithClaude, type PlannerLlm } from "./planner-ai";
 import type { IntervalsClient } from "./intervals";
 import type { IntervalsWriter } from "./intervals-write";
@@ -19,6 +20,8 @@ export interface Deps {
   now?: () => number;
   /** Claude planner; when absent the default weeks are used (spec 4.5 fallback). */
   llm?: PlannerLlm | null;
+  /** Haiku for debrief verdicts; when absent a rules-based verdict is written. */
+  debriefLlm?: PlannerLlm | null;
 }
 
 /** Spec 6 spend cap: planning always runs, but at £18 month-to-date it falls back to default weeks. */
@@ -59,10 +62,18 @@ export const handlers: Record<string, Handler> = {
     await d.store.enqueue("debrief", { activityId }, { dedupeKey: `debrief:${activityId}` }); // Claude verdict, M3
   },
 
-  /** Facts-only debrief for M1: the analysis is the debrief. M3 adds the Claude verdict here. */
+  /** Debrief verdict (spec 4.8): Haiku writes it from the facts, numbers filled by the app. */
   async debrief(job, d) {
     const { activityId } = job.payload as { activityId: string };
-    if (!(await d.store.analysis(activityId))) throw new Error(`No analysis for ${activityId} yet`);
+    const a = await d.store.analysis(activityId);
+    if (!a) throw new Error(`No analysis for ${activityId} yet`);
+    const plannedId = a.plannedExternalId ? ((await d.store.sessionsBetween(a.plannedExternalId.slice(6, 16), a.plannedExternalId.slice(6, 16))).find((s) => s.externalId === a.plannedExternalId)?.libraryId ?? null) : null;
+    const rpe = await d.store.rpeFor(activityId);
+    const monthStart = `${d.today().slice(0, 7)}-01`;
+    const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
+    const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.debriefLlm ?? null);
+    const v = await writeVerdict(llm, a.facts, plannedId, rpe, (u) => d.store.logUsage({ route: "debrief", ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }));
+    await d.store.saveDebrief(activityId, v, v.source === "claude" ? "claude-haiku-5-5" : "rules");
   },
 
   /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */

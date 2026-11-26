@@ -151,6 +151,15 @@ export class SupabaseStore implements Store {
     this.check(await this.db.from("llm_usage").insert({ user_id: this.userId, route: u.route, model: u.model, input_tokens: u.input, output_tokens: u.output, cache_read_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite, cost_gbp: u.costGbp, created_at: u.at }));
   }
 
+  async saveDebrief(activityId: string, verdict: unknown, model: string) {
+    this.check(await this.db.from("debriefs").upsert({ activity_id: activityId, user_id: this.userId, verdict, model, created_at: new Date().toISOString() }));
+  }
+
+  async rpeFor(activityId: string) {
+    const r = this.check(await this.db.from("rpe").select("value").eq("activity_id", activityId).maybeSingle()) as Row | null;
+    return (r?.value as number) ?? undefined;
+  }
+
   async usageSince(isoDate: string): Promise<UsageRow[]> {
     const rows = this.check(await this.db.from("llm_usage").select("*").gte("created_at", isoDate)) as Row[];
     return rows.map((r) => ({ route: r.route as string, model: r.model as string, input: r.input_tokens as number, output: r.output_tokens as number, cacheRead: r.cache_read_tokens as number, cacheWrite: r.cache_write_tokens as number, costGbp: Number(r.cost_gbp), at: r.created_at as string }));

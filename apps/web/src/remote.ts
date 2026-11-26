@@ -125,3 +125,44 @@ export async function loadPlanned(from: string, to: string): Promise<{ date: str
   if (error || !data) return [];
   return data.filter((r) => r.status !== "swapped").map((r) => ({ date: r.date, slot: r.slot, libraryId: r.library_id, params: r.params ?? {}, reason: r.reason, horizonState: r.horizon_state }));
 }
+
+export interface RideRow {
+  id: string;
+  date: string;
+  minutes: number;
+  tss: number | null;
+  isCommute: boolean;
+  facts: import("@coach/core").RideFacts & { plannedExternalId?: string | null } | null;
+  verdict: { summary: string; insight: string; nextTime: string; source: string } | null;
+  rpe: number | null;
+}
+
+/** Recent rides with their analysis, verdict and effort rating (RLS: this rider only). */
+export async function loadRides(limit = 20): Promise<RideRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from("activities")
+    .select("intervals_id, start_utc, duration_s, tss, is_commute, activity_analysis(facts), debriefs(verdict), rpe(value)")
+    .order("start_utc", { ascending: false })
+    .limit(limit);
+  if (error || !data) return [];
+  const one = <T,>(x: T | T[] | null | undefined): T | null => (Array.isArray(x) ? (x[0] ?? null) : (x ?? null));
+  return data.map((a) => ({
+    id: a.intervals_id,
+    date: String(a.start_utc).slice(0, 10),
+    minutes: Math.round(a.duration_s / 60),
+    tss: a.tss,
+    isCommute: a.is_commute,
+    facts: (one(a.activity_analysis as { facts: RideRow["facts"] } | { facts: RideRow["facts"] }[] | null)?.facts ?? null),
+    verdict: (one(a.debriefs as { verdict: RideRow["verdict"] } | { verdict: RideRow["verdict"] }[] | null)?.verdict ?? null),
+    rpe: one(a.rpe as { value: number } | { value: number }[] | null)?.value ?? null,
+  }));
+}
+
+export async function saveRpe(activityId: string, value: number): Promise<string | null> {
+  if (!supabase) return null;
+  const { data: u } = await supabase.auth.getUser();
+  if (!u.user) return "Not signed in";
+  const { error } = await supabase.from("rpe").upsert({ activity_id: activityId, user_id: u.user.id, value });
+  return error ? error.message : null;
+}

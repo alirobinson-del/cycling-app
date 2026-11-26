@@ -1,7 +1,7 @@
 // job-worker entry logic, called every minute by pg_cron (spec 3). Enqueues scheduled jobs in
 // Europe/London time, then runs queued jobs for up to ~100 s (free-tier limit is ~150 s).
 import { createClient } from "@supabase/supabase-js";
-import { AnthropicPlannerLlm } from "./anthropic";
+import { AnthropicPlannerLlm, DEBRIEF_MODEL } from "./anthropic";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
 import { type Deps, runOne } from "./jobs";
@@ -53,6 +53,7 @@ export async function handleWorker(req: Request, env: Env, now = () => Date.now(
     today,
     now,
     llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null,
+    debriefLlm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }, DEBRIEF_MODEL) : null,
     rider: async () => (rider ??= await loadRider(db, intervals, today())),
   };
 

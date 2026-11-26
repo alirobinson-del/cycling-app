@@ -10,3 +10,4 @@ export * from "./supabase-store";
 export * from "./worker";
 export * from "./coach";
 export * from "./coach-handler";
+export * from "./debrief";
