@@ -7,7 +7,11 @@ import type { Settings } from "./state";
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
 
-export const supabase: SupabaseClient | null = url && key ? createClient(url, key, { auth: { persistSession: true, detectSessionInUrl: true } }) : null;
+export const supabase: SupabaseClient | null = url && key ? createClient(url, key, {
+      // Implicit flow: the set-password link is requested in the home-screen app but opens in Safari,
+      // which has separate storage, so a PKCE verifier would be missing there.
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" },
+    }) : null;
 
 export async function currentSession(): Promise<Session | null> {
   if (!supabase) return null;
@@ -19,11 +23,32 @@ export async function currentSession(): Promise<Session | null> {
   }
 }
 
-export async function sendMagicLink(email: string): Promise<string | null> {
+/** True when running as the installed home-screen app (its storage is separate from Safari's). */
+export function isInstalledApp(): boolean {
+  return window.matchMedia?.("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+}
+
+export async function signInWithPassword(email: string, password: string): Promise<string | null> {
   if (!supabase) return "Sign-in isn't configured in this build.";
-  const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
+  const { error } = await supabase.auth.signInWithPassword({ email, password });
   if (!error) return null;
-  return /not allowed|signups/i.test(error.message) ? "That email isn't registered for this app." : error.message;
+  return /invalid/i.test(error.message) ? "That email and password don't match. If you haven't set a password yet, use the link below." : error.message;
+}
+
+/** Email a one-time link that opens Safari on the "Set your password" page. */
+export async function sendSetupLink(email: string): Promise<string | null> {
+  if (!supabase) return "Sign-in isn't configured in this build.";
+  const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: `${location.origin}/?setup=1`, shouldCreateUser: false } });
+  if (!error) return null;
+  if (/not allowed|signups/i.test(error.message)) return "That email isn't registered for this app.";
+  if (/rate|seconds/i.test(error.message)) return "Too many emails just now. Wait a few minutes and try again.";
+  return error.message;
+}
+
+export async function setPassword(password: string): Promise<string | null> {
+  if (!supabase) return "Sign-in isn't configured in this build.";
+  const { error } = await supabase.auth.updateUser({ password });
+  return error ? error.message : null;
 }
 
 export async function signOut() {

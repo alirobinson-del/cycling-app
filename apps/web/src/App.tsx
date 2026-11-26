@@ -3,6 +3,7 @@ import { cue, setSound } from "./cue";
 import { Coach } from "./screens/Coach";
 import { Debrief } from "./screens/Debrief";
 import { Login } from "./screens/Login";
+import { SetPassword } from "./screens/SetPassword";
 import { Plan } from "./screens/Plan";
 import { Progress } from "./screens/Progress";
 import { Today } from "./screens/Today";
@@ -36,7 +37,14 @@ export function App() {
   }, []);
   const go = (t: string) => setTab(t as Tab);
   const active = tab === "debrief" ? "today" : tab;
+  const [setup, setSetup] = useState(() => new URLSearchParams(location.search).has("setup"));
   if (app.auth === "checking") return <div className="app" aria-busy="true" />;
+  if (setup && app.auth === "signed_in")
+    return (
+      <div className="app">
+        <SetPassword onDone={() => { history.replaceState(null, "", "/#today"); setSetup(false); }} />
+      </div>
+    );
   if (app.auth === "signed_out")
     return (
       <div className="app">

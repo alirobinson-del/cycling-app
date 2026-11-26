@@ -26,12 +26,14 @@
   --display: "Space Grotesk", Inter, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, monospace;
   --safe-top: max(16px, env(safe-area-inset-top));
-  --safe-bottom: max(12px, env(safe-area-inset-bottom));
+  --safe-bottom: max(8px, env(safe-area-inset-bottom));
   color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
+/* Installed app: the page itself never scrolls, so the tab bar can't move; only .screen scrolls. */
+html, body { overflow: hidden; overscroll-behavior: none; }
 body {
   margin: 0;
   background: var(--bg);
@@ -44,8 +46,8 @@ body {
 button, input, select { font: inherit; color: inherit; }
 a { color: var(--accent); }
 
-.app { display: flex; flex-direction: column; height: 100%; max-width: 520px; margin: 0 auto; }
-.screen { flex: 1; overflow-y: auto; padding: calc(var(--safe-top) + 8px) 16px 24px; display: flex; flex-direction: column; gap: 16px; scrollbar-width: none; }
+.app { position: fixed; top: 0; bottom: 0; left: 0; right: 0; display: flex; flex-direction: column; max-width: 520px; margin: 0 auto; background: var(--bg); }
+.screen { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; padding: calc(var(--safe-top) + 8px) 16px 24px; display: flex; flex-direction: column; gap: 16px; scrollbar-width: none; }
 .screen::-webkit-scrollbar { display: none; }
 
 .eyebrow { font-size: 14px; color: var(--muted); }
