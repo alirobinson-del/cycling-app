@@ -66,6 +66,7 @@ How to plan (from the evidence review the app is built on):
 - Recovery weeks are 60-70% of the previous loading week; taper weeks are 50-60%.
 - Prefer sessions with stronger evidence. Use weak-evidence sessions only when they fit a clear purpose.
 - Progress key sessions across weeks (more reps or slightly higher targets) rather than jumping.
+- Variety keeps the rider interested, but never at the cost of the plan. Don't repeat the same key session within 10 days (recent_sessions lists the last fortnight); rotate between sessions that train the same energy system at a similar dose (for example threshold 4 × 8, 5 × 6, hard-start threshold, cruise intervals, threshold hill repeats; or 30/15s, 40/20s, 30/30s, varied-power VO2). Rotate endurance formats too (plain, rolling, cadence drills, progressive, sprint touches). Keep the week's purpose and dose the same; change the format, not the training goal. Use hill formats only when the session's terrain suits the rider's roads.
 - If a situation is given, it says why these dates are being re-planned. After a rider's swap: put a dropped key session back on a date where spacing allows (required_sessions lists it); if the swap added a key session, ease the next key session so the week keeps its key count; keep the calendar week's load close to the plan. Change only what the situation needs and leave other days as they were where possible. The summary then says what moved and why.
 
 Session library (id: name, energy system, KEY if it counts as a key session, evidence, terrain, parameters):
@@ -130,6 +131,8 @@ export interface PlanRequest {
   recentDebriefs?: { date: string; session: string; executionScore?: number; rpe?: number }[];
   memory?: string[];
   required?: { libraryId: string; reason: string }[];
+  /** Sessions from the last 14 days (planned or done), so the planner can vary formats. */
+  recent?: { date: string; session: string }[];
   /** Why these dates are being re-planned (e.g. the rider swapped a session); guides the rebalance. */
   situation?: string;
   horizonDays?: number;
@@ -172,6 +175,7 @@ function userMessage(r: PlanRequest, open: string[]): string {
       last_28_days: hist.map((h) => ({ date: h.date, minutes: Math.round(h.minutes), tss: Math.round(h.tss), key: h.hadKey })),
       recent_debriefs: r.recentDebriefs ?? [],
       required_sessions: r.required ?? [],
+      recent_sessions: r.recent ?? [],
       ...(r.situation ? { situation: r.situation } : {}),
       rider_notes: r.memory ?? [],
     },

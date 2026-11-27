@@ -129,7 +129,8 @@ export const handlers: Record<string, Handler> = {
     const monthStart = `${today.slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation }, {
+    const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent }, {
       effort: "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
     });
@@ -183,7 +184,8 @@ export const handlers: Record<string, Handler> = {
     const from = planned && planned >= today ? addDays(planned, 1) : today;
     const open = full ? undefined : range(from, Math.max(0, daysBetween(from, to) + 1));
     if (open && open.length === 0) return; // horizon already full; nothing new to design
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, ...(open ? { open } : {}) }, {
+    const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, recent, ...(open ? { open } : {}) }, {
       effort: full ? "high" : "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
     });

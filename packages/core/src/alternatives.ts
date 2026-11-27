@@ -56,7 +56,7 @@ export function alternativesFor(
   ftp: number,
   opts: { perGroup?: number } = {},
 ): Record<AltGroup, Alternative[]> {
-  const perGroup = opts.perGroup ?? 4;
+  const perGroup = opts.perGroup ?? 8;
   const current = plan.find((s) => s.date === date);
   const currentTss = current ? summarise(buildSession(current.libraryId, current.params)).tss : 0;
   const currentKey = current ? Boolean(LIBRARY.find((e) => e.id === current.libraryId)?.isKey) : false;

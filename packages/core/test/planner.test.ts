@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addDays, range } from "../src/dates";
+import { LIBRARY_BY_ID } from "../src/library";
 import { planHorizon, planWeek } from "../src/planner";
 import { buildSkeleton, type GoalType } from "../src/skeleton";
 import type { ValidationContext } from "../src/validator";
@@ -48,7 +49,7 @@ describe("default planner", () => {
     const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
     const build = sk.find((w) => w.type === "build")!;
     const s = planWeek({ week: build, goal: "ftp", availability: availability(build.start, 7), gymDays: [], events: [] });
-    const keys = s.filter((x) => ["threshold-4x8", "vo2-30-15"].includes(x.libraryId));
+    const keys = s.filter((x) => LIBRARY_BY_ID[x.libraryId]!.isKey);
     expect(keys).toHaveLength(2);
     expect(Math.abs(new Date(keys[0]!.date).getTime() - new Date(keys[1]!.date).getTime())).toBeGreaterThan(86_400_000);
     expect(s.some((x) => x.libraryId === "long-ride")).toBe(true);
@@ -83,6 +84,28 @@ describe("default planner", () => {
     expect(days).toHaveLength(14);
     expect(days.filter((d) => d.state === "committed")).toHaveLength(7);
     expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+  });
+});
+
+describe("variety", () => {
+  it("rotates key sessions between consecutive weeks of the same phase, keeping the energy systems", () => {
+    for (const goal of GOALS) {
+      const sk = buildSkeleton({ goal, start: START, hours: 11 });
+      const builds = sk.filter((w) => w.type === "build");
+      const plans = builds.map((w) => planWeek({ week: w, goal, availability: availability(w.start, 7), gymDays: [], events: [] }).filter((x) => LIBRARY_BY_ID[x.libraryId]!.isKey));
+      for (let i = 1; i < plans.length; i++) {
+        const ids = (j: number) => plans[j]!.map((x) => x.libraryId).sort().join(",");
+        expect(ids(i), `${goal} build weeks ${i} and ${i + 1}`).not.toBe(ids(i - 1));
+        const systems = (j: number) => plans[j]!.map((x) => LIBRARY_BY_ID[x.libraryId]!.energySystem).sort().join(",");
+        expect(systems(i), `${goal} build weeks keep energy systems`).toBe(systems(i - 1));
+      }
+    }
+  });
+
+  it("a 12-week block uses at least 8 different sessions", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const used = new Set(sk.flatMap((w) => planWeek({ week: w, goal: "ftp", availability: availability(w.start, 7), gymDays: [], events: [] }).map((x) => x.libraryId)));
+    expect(used.size).toBeGreaterThanOrEqual(8);
   });
 });
 

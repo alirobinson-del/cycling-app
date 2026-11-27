@@ -26,6 +26,33 @@ const KEYS: Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>> = {
   long_climb: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-3x12"), K("threshold-4x8")], specialty: [K("threshold-4x8", { reps: 5 }), K("threshold-2x20")] },
   sprint_crit_road: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-short")], build: [K("vo2-30-15"), K("sprints-short")], specialty: [K("anaerobic-reps"), K("sprints-30s")] },
 };
+/** Variety (spec 4.4 v2): each planned key session rotates week to week through a family of
+ * sessions that train the same thing at a similar dose, so the stimulus stays on plan but the
+ * rides don't repeat. The first member is the original choice. Base weeks use lighter families. */
+const FAMILY: Record<string, KeyChoice[]> = {
+  "base:threshold-3x12": [K("threshold-3x12", { reps: 2 }), K("sweet-spot"), K("sweet-spot-progressive", { reps: 2 }), K("sweet-spot-hills", { reps: 3 })],
+  "threshold-3x12": [K("threshold-3x12"), K("threshold-2x15"), K("threshold-ladder"), K("climb-repeats-threshold")],
+  "threshold-4x8": [K("threshold-4x8"), K("threshold-5x6"), K("threshold-hardstart"), K("threshold-cruise"), K("climb-repeats-threshold")],
+  "threshold-2x20": [K("threshold-2x20"), K("sub-threshold-4x16"), K("threshold-2x15", { reps: 3, rep_min: 12 }), K("sweet-spot-long")],
+  "vo2-30-15": [K("vo2-30-15"), K("vo2-40-20"), K("vo2-30-30"), K("vo2-varied")],
+  "vo2-5x4": [K("vo2-5x4"), K("vo2-hardstart"), K("vo2-6x3"), K("vo2-hill-repeats"), K("vo2-pyramid"), K("vo2-descending")],
+  "sprints-30s": [K("sprints-30s"), K("sprints-standing"), K("lead-out-sprints")],
+  "sprints-short": [K("sprints-short"), K("sprints-cadence"), K("sprints-standing")],
+  "anaerobic-reps": [K("anaerobic-reps"), K("punchy-climbs"), K("pursuit-2min"), K("crit-simulation")],
+  "race-pace-1x40": [K("race-pace-1x40"), K("race-pace-3x10"), K("tt-simulation")],
+};
+
+/** The family member for this week. Keeps the original's parameters when it is chosen. */
+function rotate(k: KeyChoice, week: SkeletonWeek): KeyChoice {
+  const fam = (week.type === "base" && FAMILY[`base:${k.id}`]) || FAMILY[k.id];
+  if (!fam) return k;
+  const pick = fam[(week.weekNo - 1) % fam.length]!;
+  return pick.id === k.id ? k : pick;
+}
+
+/** Supporting rides rotate too: a few endurance formats, never changing the dose much. */
+const ENDURANCE_ROTATION = ["z2-endurance", "z2-rolling", "z2-cadence-drills", "z2-endurance", "z2-progressive", "z2-sprint-touches"];
+
 const RECOVERY_KEY = K("threshold-3x12", { reps: 2, rep_min: 10 });
 const TAPER_KEYS = [K("threshold-4x8", { reps: 3, rep_min: 6 }), K("vo2-5x4", { reps: 4, rep_min: 3 })];
 
@@ -72,7 +99,7 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   if (week.type === "recovery") keys = [RECOVERY_KEY];
   else if (week.type === "taper") keys = TAPER_KEYS;
   else if (week.type === "race") keys = [];
-  else keys = (KEYS[goal][week.type] ?? []).slice(0, Math.max(0, week.keyDefault - keyDays.size));
+  else keys = (KEYS[goal][week.type] ?? []).slice(0, Math.max(0, week.keyDefault - keyDays.size)).map((k) => rotate(k, week));
 
   const isFree = (d: string) => d !== restDay && !eventDays.has(d) && !out.has(d);
   const nearKey = (d: string) => keyDays.has(addDays(d, -1)) || keyDays.has(addDays(d, 1));
@@ -126,7 +153,11 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
       continue;
     }
     if (isEasyDay) minutes = Math.min(minutes, 75);
-    out.set(d, { date: d, slot: "morning", libraryId: minutes <= 60 && isEasyDay ? "recovery-spin" : "z2-endurance", params: { minutes: Math.max(45, minutes) } });
+    // Endurance days rotate format by week and day; the day before a key session stays plain.
+    const fmt = isEasyDay ? "z2-endurance" : ENDURANCE_ROTATION[(week.weekNo + i) % ENDURANCE_ROTATION.length]!;
+    const m = Math.max(45, minutes);
+    const fits = fmt === "z2-endurance" || (m >= (LIBRARY_BY_ID[fmt]!.params.minutes?.min ?? 0) && m <= (LIBRARY_BY_ID[fmt]!.params.minutes?.max ?? Infinity) && !(fmt === "z2-sprint-touches" && blockedForSprint(d, gymDays)));
+    out.set(d, { date: d, slot: "morning", libraryId: minutes <= 60 && isEasyDay ? "recovery-spin" : fits ? fmt : "z2-endurance", params: { minutes: m } });
     used += Math.max(45, minutes);
   }
   return [...out.values()].sort((a, b) => a.date.localeCompare(b.date));
