@@ -8,6 +8,7 @@ import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
+import { RIDER_SWAP_REASON } from "./jobs";
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider } from "./rider";
@@ -187,9 +188,13 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const current = (await store.sessionsBetween(t, to)).filter((x) => x.status !== "swapped");
     const kept = current.filter((x) => x.date !== body.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
     const slot = current.find((x) => x.date === body.date)?.slot ?? "morning";
-    const plan = body.libraryId ? [...kept, { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: "You swapped this in from the alternatives." }] : kept;
+    const plan = body.libraryId ? [...kept, { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: RIDER_SWAP_REASON }] : kept;
     const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider", ftp: rider.ftp });
-    return json(r.ok ? { ok: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
+    if (r.ok) {
+      const was = current.find((x) => x.date === body.date);
+      await store.enqueue("rebalance", { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : null }, { dedupeKey: `rebalance:${body.date}:${Math.floor(Date.now() / 60_000)}` });
+    }
+    return json(r.ok ? { ok: true, rebalancing: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
   }
   if (body.action === "keep" && body.proposalId) {
     await deps.coachStore.setProposalStatus(body.proposalId, "kept");

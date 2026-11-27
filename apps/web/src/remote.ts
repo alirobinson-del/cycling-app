@@ -209,3 +209,11 @@ export async function clearHealth(date: string): Promise<string | null> {
   const { error } = await supabase.from("health_flags").update({ cleared_at: date }).is("cleared_at", null);
   return error ? error.message : null;
 }
+
+/** The latest automatic plan change in the last two days (rebalance after a swap, missed session...). */
+export async function latestAutoChange(): Promise<{ reason: string; rule: string; at: string } | null> {
+  if (!supabase) return null;
+  const since = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const { data } = await supabase.from("plan_changes").select("reason, rule, created_at").eq("approved_by", "auto_rule").gte("created_at", since).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  return data ? { reason: data.reason as string, rule: data.rule as string, at: data.created_at as string } : null;
+}

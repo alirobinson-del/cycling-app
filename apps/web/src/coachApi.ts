@@ -47,7 +47,7 @@ export const sendMessage = (text: string) => call<{ text: string; proposals: Pro
 export const acceptCard = (proposalId: number) => call<{ ok: boolean; message?: string }>({ action: "accept", proposalId });
 export const keepCard = (proposalId: number) => call<{ ok: boolean }>({ action: "keep", proposalId });
 
-export const swapRide = (date: string, libraryId: string | null, params: Record<string, number>) => call<{ ok: boolean; message?: string }>({ action: "swap", date, libraryId, params });
+export const swapRide = (date: string, libraryId: string | null, params: Record<string, number>) => call<{ ok: boolean; message?: string; rebalancing?: boolean }>({ action: "swap", date, libraryId, params });
 
 export interface FtpSuggestion {
   id: number;

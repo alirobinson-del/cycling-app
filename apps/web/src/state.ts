@@ -235,6 +235,8 @@ export function useApp() {
           const res = await swapRide(date, libraryId, params);
           if (!res.ok) return res.message ?? "The server refused that change.";
           refreshPlan();
+          // The rest of the week is rebalanced in the background; pick it up when it lands.
+          if (res.rebalancing) for (const ms of [75_000, 150_000]) setTimeout(() => refreshPlanRef.current(), ms);
           return null;
         } catch (e) {
           return e instanceof Error ? e.message : "Couldn't reach the server.";

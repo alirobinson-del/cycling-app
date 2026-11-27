@@ -1,8 +1,9 @@
 import { buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { DaySheet } from "../ui/DaySheet";
 import { Wave } from "../ui/Wave";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cue } from "../cue";
+import { latestAutoChange } from "../remote";
 import { type App, dayLabel, sessionName } from "../state";
 import { IconBack, IconChevron } from "../ui/Icons";
 import { goalName } from "./Today";
@@ -41,6 +42,10 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
   const { derived, settings } = app;
   const [day, setDay] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [auto, setAuto] = useState<{ reason: string; rule: string; at: string } | null>(null);
+  useEffect(() => {
+    if (app.auth === "signed_in") void latestAutoChange().then(setAuto);
+  }, [app.auth, derived.horizon]);
   const weekly = settings.week.reduce((t, m) => t + m, 0) / 60;
   const upcoming = settings.events.filter((e) => e.date >= derived.today).length;
   return (
@@ -62,6 +67,12 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
         </button>
       </nav>
       {msg && <div className="banner arrive" role="status">{msg}</div>}
+      {auto && !msg && (
+        <div className="banner arrive" role="status">
+          <span style={{ color: "var(--info)", fontWeight: 600 }}>{auto.rule === "rebalance after swap" ? "Rebalanced after your swap" : `Adjusted: ${auto.rule}`}</span>
+          {" · "}{auto.reason}
+        </div>
+      )}
       <span className="small">Tap a day to change its ride or how long you've got.</span>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {derived.horizon.map((d, i) => {

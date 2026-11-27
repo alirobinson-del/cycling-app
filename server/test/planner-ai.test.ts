@@ -1,7 +1,8 @@
 import { addDays, buildSkeleton, range, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
 import { fillReason, type LlmReply, type LlmTurn, planWithClaude, type PlannerLlm, type PlanRequest } from "../src/planner-ai";
-import { type Deps, runOne } from "../src/jobs";
+import { type Deps, RIDER_SWAP_REASON, runOne } from "../src/jobs";
+import { commitPlanChange } from "../src/commit";
 import { MemoryStore } from "../src/store";
 import type { IntervalsClient, IntervalsEvent } from "../src/intervals";
 
@@ -165,5 +166,58 @@ describe("adapt triggers in the nightly job", () => {
     const change = (await store.changes()).at(-1)!;
     expect(change.approvedBy).toBe("auto_rule");
     expect(change.rule).toBe("missed key session");
+  });
+});
+
+describe("rebalance after a swap", () => {
+  async function setup(answer: unknown[] | null) {
+    const store = new MemoryStore();
+    const sent: { title: string; body: string }[] = [];
+    const seed = new FakeLlm([json(goodDays())]);
+    const d: Deps = {
+      store,
+      intervals: {} as IntervalsClient,
+      writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"],
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: () => ctx() }),
+      today: () => TODAY,
+      now: () => 0,
+      llm: seed,
+      notify: { send: async (n) => void sent.push(n) },
+    };
+    await store.enqueue("plan-horizon");
+    await runOne(d);
+    // The rider swaps Tuesday's key session for endurance (as the swap action does).
+    const tue = addDays(TODAY, 1);
+    const plan = (await store.sessionsBetween(TODAY, addDays(TODAY, 13))).filter((s) => s.date !== tue).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    plan.push({ date: tue, slot: "morning", libraryId: "z2-endurance", params: { minutes: 75 }, reason: RIDER_SWAP_REASON });
+    await commitPlanChange(store, d.writer, { plan, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "swap", approvedBy: "rider" });
+    const llm = new FakeLlm(answer ? [json(answer)] : [{ stop: "refusal" }]);
+    d.llm = llm;
+    await store.enqueue("rebalance", { date: tue, from: { libraryId: "threshold-3x12", params: { reps: 2 } }, to: { libraryId: "z2-endurance", params: { minutes: 75 } } });
+    await runOne(d);
+    return { store, llm, sent, job: (await store.jobs()).at(-1)! };
+  }
+
+  it("puts a dropped key session back later in the week, commits it automatically and says what moved", async () => {
+    const answer = goodDays().map((x) => (x.date === addDays(TODAY, 2) ? { ...x, session: "threshold-3x12", params: [{ name: "reps", value: 2 }] } : x));
+    const { store, llm, sent, job } = await setup(answer);
+    expect(job.status).toBe("done");
+    const msg = JSON.parse(llm.calls[0]![0]!.content as string);
+    expect(msg.required_sessions).toEqual([expect.objectContaining({ libraryId: "threshold-3x12" })]);
+    expect(msg.situation).toContain("swapped");
+    expect(msg.dates_to_plan).toEqual(range(addDays(TODAY, 2), 6)); // the six days after the swap, not the swapped day
+    expect((await store.sessionsBetween(addDays(TODAY, 2), addDays(TODAY, 2)))[0]!.libraryId).toBe("threshold-3x12");
+    expect((await store.sessionsBetween(addDays(TODAY, 1), addDays(TODAY, 1)))[0]!.libraryId).toBe("z2-endurance"); // the rider's choice stands
+    const change = (await store.changes()).at(-1)!;
+    expect(change.approvedBy).toBe("auto_rule");
+    expect(change.rule).toBe("rebalance after swap");
+    expect(sent.at(-1)!.title).toBe("Week rebalanced");
+    expect(sent.at(-1)!.body).toMatch(/^Wed: Endurance to Threshold 3 × 12/);
+  });
+
+  it("changes nothing if Claude is unavailable, rather than undoing the swap with a standard week", async () => {
+    const { store, sent } = await setup(null);
+    expect((await store.changes()).at(-1)!.reason).toBe("swap");
+    expect(sent).toEqual([]);
   });
 });

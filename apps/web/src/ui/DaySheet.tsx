@@ -55,7 +55,7 @@ export function DaySheet({ app, date, onClose, onDone, start = "ride" }: { app: 
       return;
     }
     cue("confirm");
-    onDone?.(picked.libraryId ? `Swapped to ${picked.name}.${derived.fromServer ? " It's on its way to your Bolt." : ""}` : "Made it a rest day.");
+    onDone?.(`${picked.libraryId ? `Swapped to ${picked.name}.` : "Made it a rest day."}${derived.fromServer ? " The rest of the week rebalances around it in a minute or two, and your Bolt updates." : ""}`);
     onClose();
   };
 
