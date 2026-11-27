@@ -77,7 +77,7 @@ Output rules:
 - One session per date. Use slot "commute" only on dates marked commute_available.
 - Do not change dates listed in fixed_days; repeat them exactly as given.
 - Each reason is one or two plain sentences on why this session is on this day, in British English, blunt and specific.
-- Numbers in reasons: write {ftp}, {ctl}, {atl}, {form}, {week_no}, {weeks_total}, {target_hours} or {days_to_event} and the app fills them in. You may also use numbers that appear in the chosen session's name or its params. Never write any other number.
+- Numbers in reasons and the summary: write {ftp}, {ctl}, {atl}, {form}, {week_no}, {weeks_total}, {target_hours} or {days_to_event} and the app fills them in ({ftp} includes "W"; {target_hours} is a bare number, so write "{target_hours} hours"). You may also use numbers that appear in the chosen session's name or its params. Never write any other number.
 - summary: one sentence on the shape of the fortnight.`;
 
 const schemaFor = () => ({
@@ -148,7 +148,7 @@ function facts(r: PlanRequest): Record<Placeholder, string> {
     form: (r.ctx.ctl - r.ctx.atl).toFixed(0),
     week_no: String(wk?.weekNo ?? 1),
     weeks_total: String(r.skeleton.length),
-    target_hours: `${wk?.targetHours ?? 0} h`,
+    target_hours: String(wk?.targetHours ?? 0), // a bare number: reasons write "{target_hours} hours"
     days_to_event: nextRace ? String(daysBetween(r.today, nextRace.date)) : "no race booked",
   };
 }
@@ -272,7 +272,7 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
     const validation = validate(plan, r.ctx);
     for (const fnd of validation.findings) if (fnd.severity === "fail") problems.push(`Rule ${fnd.rule}${fnd.date ? ` (${fnd.date})` : ""}: ${fnd.message}`);
 
-    if (problems.length === 0 && parsed) return { source: "claude", plan, summary: parsed.summary, validation, attempts: attempt };
+    if (problems.length === 0 && parsed) return { source: "claude", plan, summary: parsed.summary.replace(/\{(\w+)\}/g, (m, k: string) => (f as Record<string, string>)[k] ?? m), validation, attempts: attempt };
     lastProblem = problems.join(" ");
     turns.push({ role: "assistant", content: reply.content });
     turns.push({ role: "user", content: `The plan failed these checks. Fix every one and return the full plan for the same dates again.\n- ${problems.join("\n- ")}` });
