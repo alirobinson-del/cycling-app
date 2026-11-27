@@ -188,7 +188,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const kept = current.filter((x) => x.date !== body.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
     const slot = current.find((x) => x.date === body.date)?.slot ?? "morning";
     const plan = body.libraryId ? [...kept, { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: "You swapped this in from the alternatives." }] : kept;
-    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider" });
+    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider", ftp: rider.ftp });
     return json(r.ok ? { ok: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
   }
   if (body.action === "keep" && body.proposalId) {

@@ -1,5 +1,5 @@
-import { buildSession, buildSkeleton, describeWorkout, type GoalType, LIBRARY_BY_ID, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
-import { Alternatives } from "../ui/Alternatives";
+import { buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { DaySheet } from "../ui/DaySheet";
 import { Wave } from "../ui/Wave";
 import { useMemo, useState } from "react";
 import { cue } from "../cue";
@@ -31,9 +31,18 @@ export function Plan({ app }: { app: App }) {
 
 const ZONE_COLOURS = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "var(--z5)", "var(--z5)", "var(--z5)"];
 
+const Ic = {
+  plan: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2" /></svg>,
+  week: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>,
+  event: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5" /></svg>,
+};
+
 function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "event") => void }) {
   const { derived, settings } = app;
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [day, setDay] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const weekly = settings.week.reduce((t, m) => t + m, 0) / 60;
+  const upcoming = settings.events.filter((e) => e.date >= derived.today).length;
   return (
     <main className="screen">
       <header>
@@ -41,20 +50,28 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
         <h1 className="title">Next 14 days</h1>
       </header>
       {derived.fails.length > 0 && <div className="banner" role="status">Some days use a standard week because: {derived.fails[0]}</div>}
-      <div className="row" style={{ flexWrap: "wrap" }}>
-        <button className="chip press" onClick={() => { cue("tick"); open("catalogue"); }}>Change plan</button>
-        <button className="chip press" onClick={() => { cue("tick"); open("week"); }}>My week</button>
-        <button className="chip press" onClick={() => { cue("tick"); open("event"); }}>Add race or group ride</button>
-      </div>
+      <nav className="actions" aria-label="Plan settings">
+        <button className="action press" onClick={() => { cue("tick"); open("catalogue"); }}>
+          <span className="ic"><Ic.plan /></span><span className="lbl">Plan</span><span className="sub">{goalName(settings.plan.goal)}</span>
+        </button>
+        <button className="action press" onClick={() => { cue("tick"); open("week"); }}>
+          <span className="ic"><Ic.week /></span><span className="lbl">My week</span><span className="sub">{weekly.toFixed(1)} h available</span>
+        </button>
+        <button className="action press" onClick={() => { cue("tick"); open("event"); }}>
+          <span className="ic"><Ic.event /></span><span className="lbl">Events</span><span className="sub">{upcoming ? `${upcoming} coming up` : "Add one"}</span>
+        </button>
+      </nav>
+      {msg && <div className="banner arrive" role="status">{msg}</div>}
+      <span className="small">Tap a day to change its ride or how long you've got.</span>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {derived.horizon.map((d, i) => {
           const s = d.sessions[0];
-          const e = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
           const ev = settings.events.find((x) => x.date === d.date);
           const w = s ? buildSession(s.libraryId, s.params) : undefined;
           const m = w ? summarise(w).minutes : 0;
           const desc = w ? describeWorkout(w, settings.ftp) : undefined;
-          const open = expanded === d.date;
+          const done = settings.done[d.date];
+          const custom = settings.dayMinutes[d.date];
           const sub = ev
             ? `${ev.kind === "race" ? `${ev.priority}-race` : ev.priority === "key" ? "Key group ride" : "Group ride"}, ${ev.expectedMinutes} min`
             : desc
@@ -63,46 +80,28 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           return (
             <div key={d.date}>
               {i === 7 && <div className="small" style={{ margin: "8px 0" }}>Draft: may change as your rides come in</div>}
-              <div className={`list-row${d.state === "draft" ? " draft" : ""}`} style={{ flexDirection: "column", alignItems: "stretch", gap: 8, cursor: "default" }}>
-                <button
-                  className="press"
-                  style={{ all: "unset", display: "flex", flexDirection: "column", gap: 8, cursor: "pointer" }}
-                  aria-expanded={open}
-                  onClick={() => { cue("tick"); setExpanded(open ? null : d.date); }}
-                >
+              <button className={`list-row press${d.state === "draft" ? " draft" : ""}`} style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }} aria-haspopup="dialog" onClick={() => { cue("tick"); setMsg(null); setDay(d.date); }}>
                 <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
-                  <div style={{ width: 76, flexShrink: 0, paddingTop: 2 }} className="small">{dayLabel(d.date, derived.today)}</div>
+                  <div style={{ width: 76, flexShrink: 0, paddingTop: 2 }} className="small">
+                    {dayLabel(d.date, derived.today)}
+                    {custom !== undefined && <div className="mono" style={{ fontSize: 11, color: "var(--info)", marginTop: 2 }}>{custom} min</div>}
+                  </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="row" style={{ gap: 8 }}>
                       {desc && <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: ZONE_COLOURS[desc.zone], flexShrink: 0 }} />}
-                      <span style={{ fontWeight: 600 }}>{ev ? ev.name : sessionName(s)}</span>
-                      {w && <span className="small mono" style={{ marginLeft: "auto" }}>{Math.round(m)}m</span>}
+                      <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ev ? ev.name : sessionName(s)}</span>
+                      {done ? <span className="small day-tick" style={{ marginLeft: "auto" }}>Done</span> : w && <span className="small mono" style={{ marginLeft: "auto" }}>{Math.round(m)}m</span>}
                     </div>
                     <div className="small" style={{ marginTop: 2 }}>{sub}</div>
                   </div>
                 </div>
                 {w && <div style={{ paddingLeft: 88 }}><Wave workout={w} height={28} animate={false} /></div>}
-                </button>
-                {!w && open && !ev && (
-                  <div className="arrive" style={{ paddingLeft: 88 }}>
-                    <Alternatives app={app} date={d.date} onDone={() => setExpanded(null)} />
-                  </div>
-                )}
-                {w && open && desc && e && (
-                  <div className="arrive" style={{ paddingLeft: 88, display: "flex", flexDirection: "column", gap: 4 }}>
-                    {desc.lines.map((l) => <span key={l} style={{ fontSize: 14, color: "var(--text-2)" }}>{l}</span>)}
-                    <span className="small" style={{ marginTop: 4 }}>{e.outdoorNotes}</span>
-                    {(s as { reason?: string }).reason && <span className="small">{(s as { reason?: string }).reason}</span>}
-                    <div style={{ marginTop: 8 }}>
-                      <Alternatives app={app} date={d.date} onDone={() => setExpanded(null)} />
-                    </div>
-                  </div>
-                )}
-              </div>
+              </button>
             </div>
           );
         })}
       </div>
+      {day && <DaySheet app={app} date={day} onClose={() => setDay(null)} onDone={setMsg} />}
     </main>
   );
 }

@@ -230,7 +230,7 @@ export async function acceptProposal(d: CoachDeps, id: number) {
   if (!p || p.status !== "pending") return { ok: false as const, message: "This proposal is no longer open." };
   const today = d.today();
   const rider = await d.rider();
-  const r = await commitPlanChange(d.store, d.writer, { plan: p.plan, from: today, to: addDays(today, 13), ctx: rider.ctx(today), reason: p.summary, rule: "chat", approvedBy: "rider", expectedBefore: p.expectedBefore });
+  const r = await commitPlanChange(d.store, d.writer, { plan: p.plan, from: today, to: addDays(today, 13), ctx: rider.ctx(today), reason: p.summary, rule: "chat", approvedBy: "rider", expectedBefore: p.expectedBefore, ftp: rider.ftp });
   if (r.ok) {
     await d.coachStore.setProposalStatus(id, "accepted");
     return { ok: true as const, written: r.written };

@@ -34,6 +34,10 @@ export interface Settings {
   sound: boolean;
   /** Minutes available Monday..Sunday. */
   week: number[];
+  /** One-off time available on a specific date (minutes), overriding the week. */
+  dayMinutes: Record<string, number>;
+  /** Rides the rider has marked done, with RPE, until the ride syncs (by date). */
+  done: Record<string, { rpe: number; at: string }>;
   /** Heavy-legs gym days by weekday (0 = Monday) with time. */
   gym: { weekday: number; time: "morning" | "evening" }[];
   plan: PlanSettings;
@@ -60,6 +64,8 @@ function defaults(): Settings {
     plan: { goal: "ftp", hours: 11, start: weekStart(todayLocal()) },
     events: [],
     swaps: {},
+    dayMinutes: {},
+    done: {},
   };
 }
 
@@ -95,7 +101,7 @@ function derive(s: Settings, server: ServerPlan): Derived {
     skeleton = buildSkeleton({ goal: s.plan.goal, start: today, hours: s.plan.hours });
   }
   const span = range(skeleton[0]!.start, skeleton.length * 7 + 14);
-  const availability = Object.fromEntries(span.map((d) => [d, s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
+  const availability = Object.fromEntries(span.map((d) => [d, s.dayMinutes[d] ?? s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
   const gymDays: GymDay[] = span.flatMap((d) => s.gym.filter((g) => g.weekday === (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7).map((g) => ({ date: d, type: "heavy_legs" as const, time: g.time })));
   const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags: [], history: [], ctl: 60, atl: 60 };
 
@@ -191,7 +197,7 @@ export function useApp() {
       saved.current = settings;
       // Plan-shaping changes re-plan the fortnight on the server straight away.
       const changed = (k: keyof Settings) => JSON.stringify(prev?.[k]) !== JSON.stringify(settings[k]);
-      if (prev && (changed("ftp") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
+      if (prev && (changed("ftp") || changed("dayMinutes") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
         try {
           await requestReplan();
           setTimeout(refreshPlanRef.current, 90_000);

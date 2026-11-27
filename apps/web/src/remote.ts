@@ -58,12 +58,14 @@ export async function signOut() {
 /** Load saved settings. Returns null when nothing is saved yet (first sign-in). */
 export async function loadSettings(base: Settings): Promise<Settings | null> {
   if (!supabase) return null;
-  const [profile, avail, gym, events, blocks] = await Promise.all([
+  const since = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+  const [profile, avail, gym, events, blocks, overrides] = await Promise.all([
     supabase.from("profile").select("*").maybeSingle(),
     supabase.from("availability_template").select("*").order("weekday"),
     supabase.from("gym_days").select("*").not("weekday", "is", null),
     supabase.from("events").select("*").order("date"),
     supabase.from("blocks").select("*, goals(*)").eq("status", "active").order("start_date", { ascending: false }).limit(1),
+    supabase.from("availability_overrides").select("date, max_minutes").gte("date", since),
   ]);
   if (!profile.data) return null;
   const week = [...base.week];
@@ -76,6 +78,7 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     maxHr: profile.data.max_hr ?? base.maxHr,
     sound: profile.data.sound_on,
     week,
+    dayMinutes: Object.fromEntries((overrides.data ?? []).map((o) => [o.date, o.max_minutes])),
     gym: (gym.data ?? []).map((g) => ({ weekday: g.weekday, time: g.time })),
     events: (events.data ?? []).map((e) => ({ date: e.date, kind: e.kind, name: e.name, priority: e.priority, expectedMinutes: e.expected_minutes, expectedTss: e.expected_tss })),
     plan: block
@@ -95,6 +98,14 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
   if (err) return err;
   if (!prev || JSON.stringify(prev.week) !== JSON.stringify(s.week)) {
     err = fail((await supabase.from("availability_template").upsert(s.week.map((m, weekday) => ({ user_id: uid, weekday, max_minutes: m })))).error);
+    if (err) return err;
+  }
+  if (!prev || JSON.stringify(prev.dayMinutes) !== JSON.stringify(s.dayMinutes)) {
+    const rows = Object.entries(s.dayMinutes).map(([date, m]) => ({ user_id: uid, date, max_minutes: m }));
+    if (rows.length) err = fail((await supabase.from("availability_overrides").upsert(rows)).error);
+    if (err) return err;
+    const gone = Object.keys(prev?.dayMinutes ?? {}).filter((d) => !(d in s.dayMinutes));
+    if (gone.length) err = fail((await supabase.from("availability_overrides").delete().in("date", gone)).error);
     if (err) return err;
   }
   if (!prev || JSON.stringify(prev.gym) !== JSON.stringify(s.gym)) {

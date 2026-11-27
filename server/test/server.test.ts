@@ -288,3 +288,27 @@ describe("edge cases from the code review", () => {
     expect(await store.getCursor("horizon_end")).toBe(addDays(TODAY, 13));
   });
 });
+
+describe("workout notes on the Bolt", () => {
+  it("lead with what the session is, how hard, and how to ride it, then the steps", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "Key session", approvedBy: "planner", ftp: 390 });
+    const d = w.upserts[0]![0]!.description!;
+    expect(d).toMatch(/^What: 2 × 12 min at 382–398 W \(Z4 threshold\), 5 min easy between\. 64 min, TSS 62\.\n/);
+    expect(d).toContain("How hard: Hard but controlled, RPE 7");
+    expect(d).toContain("How to ride it:");
+    expect(d.indexOf("How to ride it")).toBeLessThan(d.indexOf("2x\n- Press lap 12m"));
+  });
+
+  it("refresh re-sends unchanged committed days", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    const input = { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "x", approvedBy: "planner" as const, ftp: 390 };
+    await commitPlanChange(store, w, input);
+    await commitPlanChange(store, w, input);
+    expect(w.upserts).toHaveLength(1);
+    await commitPlanChange(store, w, { ...input, forceWrite: true });
+    expect(w.upserts[1]).toHaveLength(3);
+  });
+});

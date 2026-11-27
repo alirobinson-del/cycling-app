@@ -1,11 +1,12 @@
 import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
-import { loadRides, type RideRow } from "../remote";
+import { loadRides, type RideRow, saveRpe } from "../remote";
 import { decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
 import { cue } from "../cue";
-import { type App, sessionName } from "../state";
-import { IconBolt, IconCoach, IconSound, IconTick } from "../ui/Icons";
-import { Alternatives } from "../ui/Alternatives";
+import { type App, dayLabel, sessionName } from "../state";
+import { IconBolt, IconCoach, IconSound } from "../ui/Icons";
+import { DaySheet } from "../ui/DaySheet";
+import { Sheet } from "../ui/Sheet";
 import { Wave } from "../ui/Wave";
 
 const WEEK_TYPE: Record<string, string> = { base: "base phase", build: "build phase", specialty: "race-specific phase", recovery: "easier week", taper: "taper", race: "race week" };
@@ -17,7 +18,8 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   const { derived, settings, update } = app;
   const { today, skeleton, currentWeek, horizon } = derived;
   const [msg, setMsg] = useState<string | null>(null);
-  const [showAlts, setShowAlts] = useState(false);
+  const [sheet, setSheet] = useState<{ date: string; start: "ride" | "time" } | null>(null);
+  const [rpeOpen, setRpeOpen] = useState(false);
   const [last, setLast] = useState<RideRow | null>(null);
   const [ftpSug, setFtpSug] = useState<FtpSuggestion | null>(null);
   const [ftpMsg, setFtpMsg] = useState<string | null>(null);
@@ -42,14 +44,31 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
     }
   };
   const s = horizon.find((d) => d.date === today)?.sessions[0];
-  const entry = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
-  const workout = s ? buildSession(s.libraryId, s.params) : undefined;
-  const load = workout ? summarise(workout) : undefined;
   const weekNo = currentWeek?.weekNo ?? 1;
 
   const weekDays = range(weekStart(today), 7);
   const planned = weekDays.map((d) => horizon.find((h) => h.date === d)?.sessions[0]);
   const weekMinutes = planned.reduce((t, x) => t + (x ? summarise(buildSession(x.libraryId, x.params)).minutes : 0), 0);
+
+  const tomorrow = addDays(today, 1);
+  const todayRide = last && last.date === today && !last.isCommute ? last : null;
+  const rpe = todayRide?.rpe ?? settings.done[today]?.rpe ?? null;
+  const isDone = Boolean(settings.done[today] || todayRide);
+  // An RPE given before the ride synced is attached to it once it arrives.
+  useEffect(() => {
+    const local = settings.done[today]?.rpe;
+    if (todayRide && todayRide.rpe == null && local) void saveRpe(todayRide.id, local).then((err) => !err && setLast({ ...todayRide, rpe: local }));
+  }, [todayRide, settings.done, today]);
+  const markDone = async (value: number) => {
+    cue("win");
+    update((x) => ({ ...x, done: { ...Object.fromEntries(Object.entries(x.done).filter(([d]) => d >= addDays(today, -14))), [today]: { rpe: value, at: new Date().toISOString() } } }));
+    setRpeOpen(false);
+    if (todayRide) {
+      const err = await saveRpe(todayRide.id, value);
+      if (!err) setLast({ ...todayRide, rpe: value });
+    }
+    setMsg(todayRide ? "Logged. Your debrief uses it." : "Logged. It'll match up with the ride when it syncs from your Bolt.");
+  };
 
   return (
     <main className="screen">
@@ -104,52 +123,27 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       )}
       {ftpMsg && <div className="banner arrive" role="status">{ftpMsg}</div>}
 
-      {s && entry && workout && load ? (
-        <article className="card hero">
-          <div className="section-head" style={{ alignItems: "center" }}>
-            {entry.isKey ? <span className="tag">Key session</span> : <span className="tag draft">Supporting ride</span>}
-            <span className="small">{zoneText(describeWorkout(workout, settings.ftp).zone)}</span>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <h2 className="h2">{entry.name}</h2>
-            <span style={{ color: "var(--text-2)" }}>{entry.outdoorNotes}</span>
-          </div>
-          <Wave workout={workout} />
-          <div className="grid-3">
-            <div className="stat"><span className="k">Time</span><span className="v">{fmtMin(load.minutes)}</span></div>
-            <div className="stat"><span className="k">Load (TSS)</span><span className="v">{Math.round(load.tss)}</span></div>
-            <div className="stat"><span className="k">At threshold+</span><span className="v">{Math.round(load.zones.high)} min</span></div>
-          </div>
-          <div className="inset">
-            <span className="inset-label">Why today</span>
-            <p style={{ margin: 0, fontSize: 14, color: "var(--text-2)" }}>
-              {(s as { reason?: string }).reason ?? (entry.isKey ? `One of this week's key sessions in the ${WEEK_TYPE[currentWeek?.type ?? "base"]}.` : "Supports the key sessions without adding fatigue.")}
-            </p>
-          </div>
-          <div className="row late small">
-            <IconTick />
-            <span><span style={{ color: "var(--text)" }}>Planned</span>, syncs to your Bolt overnight. Press lap to start each rep.</span>
-          </div>
-          <div className="row">
-            <button className="btn primary press" style={{ flex: 1 }} onClick={() => { cue("tick"); go("coach"); }}>
-              <IconCoach /> Ask the coach
-            </button>
-            <button className="btn press" aria-expanded={showAlts} onClick={() => { cue("tick"); setShowAlts(!showAlts); setMsg(null); }}>{showAlts ? "Close" : "Change ride"}</button>
-          </div>
-          {showAlts && <Alternatives app={app} date={today} onDone={(m) => { setShowAlts(false); setMsg(m); }} />}
-          {msg && <div className="small arrive" role="status">{msg}</div>}
-        </article>
+      {msg && <div className="banner arrive" role="status">{msg}</div>}
+      {isDone ? (
+        <>
+          <button className="done-card press arrive" style={{ width: "100%", textAlign: "left", cursor: "pointer" }} onClick={() => (todayRide ? go("debrief") : setRpeOpen(true))}>
+            <span className="done-tick"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></span>
+            <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+              <span className="small" style={{ color: "var(--ok-soft)" }}>Done today</span>
+              <span style={{ fontWeight: 700, fontSize: 17 }}>{s ? sessionName(s) : "Ride"}</span>
+              <span className="small">
+                {[rpe ? `RPE ${rpe}` : "Tap to rate how hard it felt", todayRide ? `${todayRide.minutes} min` : "", todayRide ? (todayRide.verdict ? "Debrief ready" : "Analysing") : "Waiting for the ride to sync"].filter(Boolean).join(" · ")}
+              </span>
+            </span>
+          </button>
+          {settings.done[today] && !todayRide && <button className="link-btn" style={{ alignSelf: "flex-start", marginTop: -8 }} onClick={() => { cue("tick"); update((x) => { const done = { ...x.done }; delete done[today]; return { ...x, done }; }); }}>Not done yet? Undo</button>}
+          <SessionHero app={app} date={tomorrow} label="Up next, tomorrow" onChange={(start) => setSheet({ date: tomorrow, start })} go={go} />
+        </>
       ) : (
-        <article className="card hero">
-          <span className="tag draft">Rest day</span>
-          <h2 className="h2">Rest</h2>
-          <p style={{ margin: 0, color: "var(--text-2)" }}>Recovery is where the adaptation happens. A short easy spin is fine if you're commuting.</p>
-          {horizon[1]?.sessions[0] && <span className="small">Tomorrow: {sessionName(horizon[1].sessions[0])}</span>}
-          <button className="btn press" aria-expanded={showAlts} onClick={() => { cue("tick"); setShowAlts(!showAlts); setMsg(null); }}>{showAlts ? "Close" : "Ride anyway"}</button>
-          {showAlts && <Alternatives app={app} date={today} onDone={(m) => { setShowAlts(false); setMsg(m); }} />}
-          {msg && <div className="small arrive" role="status">{msg}</div>}
-        </article>
+        <SessionHero app={app} date={today} label={null} onChange={(start) => setSheet({ date: today, start })} onDone={() => setRpeOpen(true)} go={go} />
       )}
+      {sheet && <DaySheet app={app} date={sheet.date} start={sheet.start} onClose={() => setSheet(null)} onDone={setMsg} />}
+      {rpeOpen && <RpeSheet initial={rpe ?? 0} name={s ? sessionName(s) : "Today's ride"} onClose={() => setRpeOpen(false)} onSave={markDone} />}
 
       <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div className="section-head">
@@ -165,7 +159,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
               <div key={d} className={`day${d === today ? " today" : ""}`} style={{ opacity: d < today ? 0.55 : 1 }}>
                 <span className="small" style={{ fontSize: 12 }}>{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i]}</span>
                 <div className="dot" style={{ background: e ? DOT[e.energySystem] : "var(--line)" }} />
-                <span className="mono" style={{ fontSize: 12 }}>{x ? fmtMin(m) : "Rest"}</span>
+                <span className="mono" style={{ fontSize: 12, color: settings.done[d] ? "var(--ok)" : undefined }}>{settings.done[d] ? "Done" : x ? fmtMin(m) : "Rest"}</span>
               </div>
             );
           })}
@@ -190,6 +184,107 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
         <IconBolt color="var(--accent)" />
       </button>
     </main>
+  );
+}
+
+const RPE_TEXT = ["", "Barely moving", "Very easy", "Easy, could chat", "Steady", "Comfortably hard", "Hard but in control", "Hard, short words only", "Very hard", "Close to max", "Everything"];
+
+function RpeSheet({ initial, name, onClose, onSave }: { initial: number; name: string; onClose: () => void; onSave: (n: number) => void }) {
+  const [v, setV] = useState(initial);
+  return (
+    <Sheet title="How hard did it feel?" subtitle={name} onClose={onClose} footer={<button className="btn primary block press" disabled={!v} onClick={() => onSave(v)}>{v ? `Done, RPE ${v}` : "Pick a number"}</button>}>
+      <div className="rpe-grid" role="radiogroup" aria-label="Rating of perceived exertion, 1 to 10">
+        {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
+          <button key={n} role="radio" aria-checked={v === n} className="press" onClick={() => { cue("tick"); setV(n); }}>{n}</button>
+        ))}
+      </div>
+      <div className="small" aria-live="polite" style={{ fontSize: 15, color: "var(--text-2)", minHeight: 22 }}>{v ? `${v}: ${RPE_TEXT[v]}` : "1 is barely moving, 10 is everything you had."}</div>
+      <span className="small">Whole session, warm-up to cool-down. The coach compares it with your power to spot fatigue early.</span>
+    </Sheet>
+  );
+}
+
+/** The ride for one day: what, why, and actions. Today gets "Done it"; tomorrow only "Change". */
+function SessionHero({ app, date, label, onChange, onDone, go }: { app: App; date: string; label: string | null; onChange: (start: "ride" | "time") => void; onDone?: () => void; go: (t: string) => void }) {
+  const { derived, settings } = app;
+  const s = derived.horizon.find((d) => d.date === date)?.sessions[0];
+  const entry = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
+  const workout = s ? buildSession(s.libraryId, s.params) : undefined;
+  const load = workout ? summarise(workout) : undefined;
+  const weekday = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
+  const avail = settings.dayMinutes[date] ?? settings.week[weekday] ?? 0;
+  const custom = settings.dayMinutes[date] !== undefined;
+  const ev = settings.events.find((e) => e.date === date);
+  const pill = (
+    <button className="time-pill press" onClick={() => { cue("tick"); onChange("time"); }} aria-label={`Time available ${dayLabel(date, derived.today).toLowerCase()}: ${avail} minutes. Change`}>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+      {avail === 0 ? "No time" : `${avail} min`}{custom ? " (changed)" : ""}
+    </button>
+  );
+  if (ev) {
+    return (
+      <article className="card hero">
+        {label && <span className="small">{label}</span>}
+        <span className="tag">{ev.kind === "race" ? `${ev.priority}-race` : "Group ride"}</span>
+        <h2 className="h2">{ev.name}</h2>
+        <span className="small">About {ev.expectedMinutes} min. Arrive fresh; the plan is built around it.</span>
+      </article>
+    );
+  }
+  if (!s || !entry || !workout || !load) {
+    return (
+      <article className="card hero">
+        <div className="section-head" style={{ alignItems: "center" }}>
+          <span className="tag draft">{label ?? "Rest day"}</span>
+          {pill}
+        </div>
+        <h2 className="h2">Rest</h2>
+        <p style={{ margin: 0, color: "var(--text-2)" }}>Recovery is where the adaptation happens. A short easy spin is fine if you're commuting.</p>
+        <button className="btn press" onClick={() => { cue("tick"); onChange("ride"); }}>Ride anyway</button>
+      </article>
+    );
+  }
+  const desc = describeWorkout(workout, settings.ftp);
+  return (
+    <article className="card hero">
+      <div className="section-head" style={{ alignItems: "center", gap: 8 }}>
+        <div className="row" style={{ gap: 8 }}>
+          {label ? <span className="tag draft">{label}</span> : entry.isKey ? <span className="tag">Key session</span> : <span className="tag draft">Supporting ride</span>}
+        </div>
+        {pill}
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <h2 className="h2">{entry.name}</h2>
+        <span style={{ color: "var(--text-2)" }}>{desc.headline}</span>
+      </div>
+      <Wave workout={workout} animate={!label} />
+      <div className="grid-3">
+        <div className="stat"><span className="k">Time</span><span className="v">{fmtMin(load.minutes)}</span></div>
+        <div className="stat"><span className="k">Load (TSS)</span><span className="v">{Math.round(load.tss)}</span></div>
+        <div className="stat"><span className="k">{zoneText(desc.zone).split(",")[0]}</span><span className="v" style={{ fontSize: 15, paddingTop: 3, fontFamily: "var(--font)" }}>{zoneText(desc.zone).split(", ")[1] ?? ""}</span></div>
+      </div>
+      {!label && (
+        <div className="inset">
+          <span className="inset-label">Why today</span>
+          <p style={{ margin: 0, fontSize: 14, color: "var(--text-2)" }}>{(s as { reason?: string }).reason ?? (entry.isKey ? "One of this week's key sessions." : "Supports the key sessions without adding fatigue.")}</p>
+          <span className="small">{entry.outdoorNotes}</span>
+        </div>
+      )}
+      {onDone ? (
+        <>
+          <button className="btn primary block press" onClick={() => { cue("tick"); onDone(); }}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+            Done it
+          </button>
+          <div className="grid-2">
+            <button className="btn press" onClick={() => { cue("tick"); onChange("ride"); }}>Change ride</button>
+            <button className="btn press" onClick={() => { cue("tick"); go("coach"); }}><IconCoach /> Coach</button>
+          </div>
+        </>
+      ) : (
+        <button className="btn press" onClick={() => { cue("tick"); onChange("ride"); }}>Change ride</button>
+      )}
+    </article>
   );
 }
 

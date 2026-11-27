@@ -133,3 +133,29 @@ export function profileScores(bests: Record<number, number | null | undefined>, 
   }
   return out;
 }
+
+/** How to ride each kind of session: feel (RPE) and pacing advice, for the Bolt's workout notes. */
+const COACHING: Record<string, { feel: string; pacing: string[] }> = {
+  recovery: { feel: "Very easy, RPE 2. You could chat the whole way.", pacing: ["Keep it in the small ring and spin light. If in doubt, go easier.", "This ride only works if it's easy; there's nothing to gain by pushing."] },
+  endurance: { feel: "Steady and comfortable, RPE 3-4. Full sentences, breathing through the nose most of the time.", pacing: ["Keep power smooth on rises: shift down rather than surge over them.", "Eat from the first hour on rides over 90 minutes, about 60 g of carbs an hour."] },
+  tempo: { feel: "Comfortably hard, RPE 5-6. Short sentences only.", pacing: ["Settle into the range and hold it; don't drift up as you warm up.", "Seated, steady cadence around 85-95."] },
+  threshold: { feel: "Hard but controlled, RPE 7. You can hold it, but you don't want to talk.", pacing: ["Start each rep at the bottom of the range for the first minute, then hold the middle.", "The last rep should feel like the hardest but still in range. If you can't hold the bottom of the range, stop the set there.", "Seated, cadence 85-95, relaxed shoulders."] },
+  race_pace: { feel: "Race effort for the distance, RPE 7-8.", pacing: ["Even pacing: first quarter at the bottom of the range, never above it.", "Practise your race position and drinking at speed."] },
+  vo2: { feel: "Very hard, RPE 8-9. Breathing heavily by the end of each rep.", pacing: ["Get to target quickly, in the first 15-20 seconds, then hold it; don't start with a sprint.", "Rest really easy between reps so the next one is quality.", "If power drops more than 5% below range for two reps in a row, finish the session."] },
+  anaerobic: { feel: "Close to maximal, RPE 9.", pacing: ["Hit each rep hard from the start; it's fine for power to fade in the second half.", "Full recovery between reps: soft pedalling only."] },
+  sprint: { feel: "Maximal for a few seconds, RPE 10, then fully easy.", pacing: ["Pick a safe, straight, quiet road. Roll in at moderate speed, then jump out of the saddle.", "Quality over quantity: stop if the sprints get noticeably slower."] },
+  test: { feel: "A true maximal 20 minutes, RPE 9-10 by the end.", pacing: ["Start a little below what you think you can hold, at about your FTP, for the first 5 minutes.", "Build in the middle 10 and empty the tank in the last 5.", "Choose a steady road or climb with no junctions; FTP is set at 95% of the 20-minute average."] },
+};
+
+/** A short briefing for the workout notes: what it is, how hard, and how to ride it. */
+export function briefing(w: Workout, energySystem: string, ftp: number, opts: { minutes?: number; tss?: number; outdoorNotes?: string } = {}): string {
+  const d = describeWorkout(w, ftp);
+  const c = COACHING[energySystem] ?? COACHING.endurance!;
+  const stats = [opts.minutes ? fmtDur(Math.round(opts.minutes * 60)) : "", opts.tss ? `TSS ${Math.round(opts.tss)}` : ""].filter(Boolean).join(", ");
+  return [
+    `What: ${d.headline}.${stats ? ` ${stats}.` : ""}`,
+    `How hard: ${c.feel}`,
+    `How to ride it: ${c.pacing.join(" ")}`,
+    ...(opts.outdoorNotes ? [`Where: ${opts.outdoorNotes}`] : []),
+  ].join("\n");
+}

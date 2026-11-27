@@ -92,6 +92,16 @@ export const handlers: Record<string, Handler> = {
     if (!date || date >= addDays(d.today(), -1)) await safeNotify(d, { title: "Debrief ready", body: v.summary, url: "/#debrief", tag: `debrief-${activityId}` });
   },
 
+  /** Re-send the committed days unchanged, e.g. after the workout notes format changes. */
+  async "refresh-bolt"(_job, d) {
+    const today = d.today();
+    const rider = await d.rider();
+    const to = addDays(today, 13);
+    const plan = (await d.store.sessionsBetween(today, to)).filter((s) => s.status === "planned").map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    const r = await commitPlanChange(d.store, d.writer, { plan, from: today, to, ctx: rider.ctx(today), reason: "Refreshed workout notes", approvedBy: "planner", ftp: rider.ftp, forceWrite: true });
+    if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
+  },
+
   /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */
   async "plan-horizon"(job, d) {
     const today = d.today();
@@ -132,6 +142,7 @@ export const handlers: Record<string, Handler> = {
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
     });
     const r = await commitPlanChange(d.store, d.writer, {
+      ftp: rider.ftp,
       plan: outcome.plan,
       from: today,
       to,

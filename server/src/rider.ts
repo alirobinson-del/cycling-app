@@ -21,6 +21,7 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     db.from("activities").select("*").gte("start_utc", `${addDays(today, -42)}T00:00:00Z`),
     db.from("health_flags").select("*"),
   ]);
+  const overrides = await db.from("availability_overrides").select("date, max_minutes").gte("date", addDays(today, -7));
   const keys = await db.from("planned_sessions").select("date").eq("is_key", true).neq("status", "swapped").gte("date", addDays(today, -42)).lt("date", today);
   const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
@@ -37,7 +38,8 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
   const span = range(addDays(skeleton[0]!.start, -7), skeleton.length * 7 + 28);
   const dow = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7;
-  const availability = Object.fromEntries(span.map((d) => [d, week[dow(d)] ?? 0]));
+  const availability: Record<string, number> = Object.fromEntries(span.map((d) => [d, week[dow(d)] ?? 0]));
+  for (const o of overrides.data ?? []) availability[o.date as string] = o.max_minutes as number; // one-off day changes win
   const gymDays: GymDay[] = span.flatMap((d) =>
     (gym.data ?? []).filter((g) => (g.date ? g.date === d : g.weekday === dow(d))).map((g) => ({ date: d, type: g.type, time: g.time })),
   );

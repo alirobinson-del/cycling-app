@@ -5,6 +5,7 @@
 
 import {
   addDays,
+  briefing,
   buildSession,
   compileChecked,
   durationS,
@@ -31,6 +32,10 @@ export interface CommitInput {
   reason: string;
   rule?: string;
   approvedBy: PlanChange["approvedBy"];
+  /** Rider FTP, for watts in the workout briefing. */
+  ftp?: number;
+  /** Re-send committed days even if unchanged. */
+  forceWrite?: boolean;
   /** For accepted chat proposals: the plan the proposal was made against (spec 4.6 re-validation). */
   expectedBefore?: StoredSession[];
 }
@@ -44,15 +49,18 @@ export function externalId(s: Pick<PlannedSessionInput, "date" | "slot">): strin
   return `coach-${s.date}-${s.slot}`;
 }
 
-function toEvent(s: StoredSession, ftpNote = ""): IntervalsEvent {
+function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): IntervalsEvent {
   const w = buildSession(s.libraryId, s.params);
   const text = compileChecked(w); // throws if the round trip fails; nothing is written
+  const entry = LIBRARY_BY_ID[s.libraryId];
+  // A briefing above the steps (what, how hard, how to ride it); the Bolt shows it with the workout.
+  const brief = ftp && entry ? `${briefing(w, entry.energySystem, ftp, { minutes: durationS(w) / 60, tss: estimateTss(w), outdoorNotes: entry.outdoorNotes })}\n\n` : "";
   return {
     category: "WORKOUT",
     type: "Ride",
     start_date_local: `${s.date}T00:00:00`,
     name: LIBRARY_BY_ID[s.libraryId]?.name ?? s.libraryId,
-    description: `${text}\n${s.reason}${ftpNote}`.trim(),
+    description: `${brief}${text}\n${s.reason}${ftpNote}`.trim(),
     external_id: s.externalId,
     moving_time: durationS(w),
     icu_training_load: Math.round(estimateTss(w)),
@@ -106,9 +114,9 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
   // 4. Write committed days that changed. Compile everything first so a failure writes nothing.
   const toWrite = after.filter((a) => a.date >= ctx.today && a.date <= lastCommitted).filter((a) => {
     const prev = before.find((b) => b.externalId === a.externalId);
-    return !prev || !sameSession(prev, a) || prev.intervalsEventId === undefined;
+    return input.forceWrite || !prev || !sameSession(prev, a) || prev.intervalsEventId === undefined;
   });
-  const events = toWrite.map((s) => toEvent(s));
+  const events = toWrite.map((s) => toEvent(s, input.ftp));
   if (events.length) {
     const saved = await writer.upsertEvents(events);
     for (const ev of saved) {
