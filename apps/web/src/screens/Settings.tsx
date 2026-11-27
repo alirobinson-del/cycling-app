@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { requestReplan, testPush } from "../coachApi";
 import { cue } from "../cue";
+import { layoutDebugOn, toggleLayoutDebug } from "../layoutDebug";
 import { activeHealthFlags, clearHealth, flagHealth, type HealthFlagRow, signOut } from "../remote";
 import type { App } from "../state";
 import { disablePush, enablePush, pushEnabled, pushSupported } from "../push";
@@ -100,6 +101,13 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
         <div className="list-row" style={{ cursor: "default" }}>
           <span style={{ flex: 1, fontWeight: 600 }}>Sounds</span>
           <button className="chip press" aria-pressed={settings.sound} onClick={() => update((s) => ({ ...s, sound: !s.sound }))}>{settings.sound ? "On" : "Off"}</button>
+        </div>
+        <div className="list-row" style={{ cursor: "default" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600 }}>Screen measurements</div>
+            <div className="small">For fixing layout on this phone</div>
+          </div>
+          <button className="chip press" aria-pressed={layoutDebugOn()} onClick={toggleLayoutDebug}>{layoutDebugOn() ? "On" : "Off"}</button>
         </div>
         {signedIn && <button className="btn press" onClick={async () => { await signOut(); }}>Sign out</button>}
       </section>
