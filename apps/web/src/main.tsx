@@ -3,25 +3,27 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
 
-// iOS home-screen apps report a layout height that is short by part of the safe areas, which
-// left a strip under the tab bar. Installed, the app always fills the whole screen, so size it
-// to the screen itself. In a browser tab the CSS fallback (100%) applies.
-function sizeToScreen() {
-  // iOS only (navigator.standalone exists only in Safari on iOS): desktop and Android installs
-  // have a window smaller than the screen, so screen.height would push the tab bar off it.
-  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+// Where the floating tab bar sits. Installed on iOS, WebKit only draws the app down to
+// innerHeight, which can stop short of the screen by the status-bar height; the home indicator
+// is then inside that undrawn strip. So the bar keeps clear of the home indicator only by the
+// part of it that is actually drawn, and is never placed in the undrawn strip.
+function placeTabBar() {
   const root = document.documentElement;
-  if (!standalone) {
-    root.style.removeProperty("--app-h");
-    return;
-  }
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;bottom:0;padding-bottom:env(safe-area-inset-bottom);visibility:hidden";
+  document.body.append(probe);
+  const inset = parseFloat(getComputedStyle(probe).paddingBottom) || 0;
+  probe.remove();
+  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
   const landscape = window.matchMedia?.("(orientation: landscape)").matches;
-  const h = landscape ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
-  root.style.setProperty("--app-h", `${h}px`);
+  const screenH = landscape ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+  const undrawn = standalone ? Math.max(0, screenH - window.innerHeight) : 0;
+  root.style.setProperty("--tab-gap", `${Math.max(10, inset - undrawn)}px`);
+  root.style.removeProperty("--app-h");
 }
-sizeToScreen();
-window.addEventListener("resize", sizeToScreen);
-window.addEventListener("orientationchange", () => setTimeout(sizeToScreen, 200));
+placeTabBar();
+window.addEventListener("resize", placeTabBar);
+window.addEventListener("orientationchange", () => setTimeout(placeTabBar, 200));
 
 // Layout readout for diagnosing iPhone sizing: open the app with ?debug=layout.
 if (new URLSearchParams(location.search).get("debug") === "layout") {
@@ -32,7 +34,7 @@ if (new URLSearchParams(location.search).get("debug") === "layout") {
   document.body.append(box, probe);
   const show = () => {
     const cs = getComputedStyle(probe);
-    box.textContent = `screen ${screen.width}x${screen.height}\ninner ${innerWidth}x${innerHeight}\nclient ${document.documentElement.clientHeight}\ninset top ${cs.paddingTop} bottom ${cs.paddingBottom}\n--app-h ${getComputedStyle(document.documentElement).getPropertyValue("--app-h") || "unset"}\napp ${document.querySelector(".app")?.getBoundingClientRect().height}`;
+    box.textContent = `screen ${screen.width}x${screen.height}\ninner ${innerWidth}x${innerHeight}\nclient ${document.documentElement.clientHeight}\ninset top ${cs.paddingTop} bottom ${cs.paddingBottom}\n--tab-gap ${getComputedStyle(document.documentElement).getPropertyValue("--tab-gap") || "unset"}\napp ${document.querySelector(".app")?.getBoundingClientRect().height}`;
   };
   setInterval(show, 1000);
 }
