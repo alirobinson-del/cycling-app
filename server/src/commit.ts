@@ -34,7 +34,7 @@ export interface CommitInput {
   approvedBy: PlanChange["approvedBy"];
   /** Rider FTP, for watts in the workout briefing. */
   ftp?: number;
-  /** Re-send committed days even if unchanged. */
+  /** Re-send committed days even if unchanged (the stored plan as-is; not re-validated). */
   forceWrite?: boolean;
   /** For accepted chat proposals: the plan the proposal was made against (spec 4.6 re-validation). */
   expectedBefore?: StoredSession[];
@@ -80,8 +80,9 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
   }
 
   // 1. Validate the whole window, including days the change doesn't touch.
+  // (A forced re-send of the stored plan isn't a change, so it isn't re-judged against today's rules.)
   const validation = validate(input.plan, ctx);
-  if (!validation.ok) return { ok: false, reason: "invalid", validation };
+  if (!validation.ok && !input.forceWrite) return { ok: false, reason: "invalid", validation };
 
   // 2. Build the new stored sessions.
   // A session that only moved slot on the same day keeps its event (and external id), so the
