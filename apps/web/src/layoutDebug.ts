@@ -35,6 +35,7 @@ export function showLayoutDebug() {
       `screen ${screen.width}x${screen.height}`,
       `inner ${innerWidth}x${innerHeight}  visual ${Math.round(window.visualViewport?.height ?? 0)}`,
       `inset top ${cs.paddingTop} bottom ${cs.paddingBottom}`,
+      `missing ${getComputedStyle(document.documentElement).getPropertyValue("--missing").trim() || "0"}  doc ${document.documentElement.getBoundingClientRect().height}`,
       `--tab-gap ${getComputedStyle(document.documentElement).getPropertyValue("--tab-gap").trim() || "unset"}`,
       `app ${Math.round(document.querySelector(".app")?.getBoundingClientRect().height ?? 0)}  bar ${bar ? `${Math.round(bar.top)}-${Math.round(bar.bottom)}` : "none"}`,
     ].join("\n");

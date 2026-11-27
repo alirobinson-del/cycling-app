@@ -4,10 +4,11 @@ import { App } from "./App";
 import { layoutDebugOn, showLayoutDebug } from "./layoutDebug";
 import "./styles.css";
 
-// Where the floating tab bar sits. Installed on iOS, WebKit only draws the app down to
-// innerHeight, which can stop short of the screen by the status-bar height; the home indicator
-// is then inside that undrawn strip. So the bar keeps clear of the home indicator only by the
-// part of it that is actually drawn, and is never placed in the undrawn strip.
+// iOS home-screen apps (black-translucent status bar) can report a viewport that is short of
+// the screen by the status-bar height (874 screen, 812 inner on an iPhone 16 Pro), and WebKit
+// then leaves that strip at the bottom black. Fixed elements are clipped at the short height, but
+// document content isn't, so the page itself is made taller by the missing strip (html.ios-short
+// in styles.css) and the app box is positioned in the document rather than fixed.
 function placeTabBar() {
   const root = document.documentElement;
   const probe = document.createElement("div");
@@ -18,9 +19,10 @@ function placeTabBar() {
   const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
   const landscape = window.matchMedia?.("(orientation: landscape)").matches;
   const screenH = landscape ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
-  const undrawn = standalone ? Math.max(0, screenH - window.innerHeight) : 0;
-  root.style.setProperty("--tab-gap", `${Math.max(10, inset - undrawn)}px`);
-  root.style.removeProperty("--app-h");
+  const missing = standalone ? Math.max(0, screenH - window.innerHeight) : 0;
+  root.classList.toggle("ios-short", missing > 0);
+  root.style.setProperty("--missing", `${missing}px`);
+  root.style.setProperty("--tab-gap", `${Math.max(10, inset)}px`);
 }
 placeTabBar();
 window.addEventListener("resize", placeTabBar);

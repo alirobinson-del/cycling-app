@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeWorkout, profileScores, zoneFor } from "../src/describe";
+import { describeWorkout, profileScores, PURPOSE, zoneFor } from "../src/describe";
 import { buildSession, LIBRARY } from "../src/library";
 
 const FTP = 390;
@@ -45,5 +45,15 @@ describe("profileScores", () => {
     expect(s[5]).toBeCloseTo(27.8, 0);
     expect(s[300]).toBeCloseTo(39.3, 0);
     expect(s[3600]).toBeNull();
+  });
+});
+
+describe("session purposes", () => {
+  it("every library session has a short tag and an explanation", () => {
+    for (const e of LIBRARY) {
+      expect(PURPOSE[e.id]?.short, e.id).toBeTruthy();
+      expect(PURPOSE[e.id]!.short.length, e.id).toBeLessThanOrEqual(32);
+      expect(PURPOSE[e.id]?.why, e.id).toBeTruthy();
+    }
   });
 });

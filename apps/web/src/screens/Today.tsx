@@ -1,4 +1,4 @@
-import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
+import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, planRole, PURPOSE, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
 import { decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
@@ -263,13 +263,18 @@ function SessionHero({ app, date, label, onChange, onDone, go }: { app: App; dat
         <div className="stat"><span className="k">Load (TSS)</span><span className="v">{Math.round(load.tss)}</span></div>
         <div className="stat"><span className="k">{zoneText(desc.zone).split(",")[0]}</span><span className="v" style={{ fontSize: 15, paddingTop: 3, fontFamily: "var(--font)" }}>{zoneText(desc.zone).split(", ")[1] ?? ""}</span></div>
       </div>
-      {!label && (
-        <div className="inset">
-          <span className="inset-label">Why today</span>
-          <p style={{ margin: 0, fontSize: 14, color: "var(--text-2)" }}>{(s as { reason?: string }).reason ?? (entry.isKey ? "One of this week's key sessions." : "Supports the key sessions without adding fatigue.")}</p>
-          <span className="small">{entry.outdoorNotes}</span>
-        </div>
-      )}
+      <div className="inset">
+        <span className="inset-label">What it's for</span>
+        <p style={{ margin: 0, fontSize: 14, color: "var(--text-2)" }}>{PURPOSE[s.libraryId]?.why ?? entry.outdoorNotes}</p>
+        <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>{planRole(derived.skeleton.find((w) => w.start === weekStart(date))?.type ?? "base", entry.isKey)}</p>
+        {!label && (s as { reason?: string }).reason && (
+          <>
+            <span className="inset-label" style={{ marginTop: 6 }}>Why today</span>
+            <p style={{ margin: 0, fontSize: 14, color: "var(--text-2)" }}>{(s as { reason?: string }).reason}</p>
+          </>
+        )}
+        {!label && <span className="small">{entry.outdoorNotes}</span>}
+      </div>
       {onDone ? (
         <>
           <button className="btn primary block press" onClick={() => { cue("tick"); onDone(); }}>

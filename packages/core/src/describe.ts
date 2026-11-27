@@ -159,3 +159,38 @@ export function briefing(w: Workout, energySystem: string, ftp: number, opts: { 
     ...(opts.outdoorNotes ? [`Where: ${opts.outdoorNotes}`] : []),
   ].join("\n");
 }
+
+/** What each session is for: a short tag for lists, and a plain explanation of why it works. */
+export const PURPOSE: Record<string, { short: string; why: string }> = {
+  "recovery-spin": { short: "Flush the legs, absorb training", why: "Light pedalling moves blood through tired muscles without adding fatigue, so you absorb the hard days and arrive fresher for the next key session." },
+  "z2-endurance": { short: "Aerobic base, low fatigue", why: "Steady zone 2 builds the aerobic engine (more mitochondria, better fat use, stronger heart) that every harder effort sits on, at a cost you recover from overnight." },
+  "long-ride": { short: "Endurance and durability", why: "Long steady hours build aerobic capacity and durability, your ability to still produce power late in a ride when most riders fade." },
+  "long-ride-late-efforts": { short: "Power when already tired", why: "Hard efforts after two hours train durability directly: holding threshold-type power on tired legs, which is what decides long races and TTs." },
+  tempo: { short: "Muscular endurance", why: "Sustained tempo raises the power you can hold for long periods with moderate strain, a bridge between endurance riding and threshold work." },
+  "sweet-spot": { short: "Threshold at lower cost", why: "Just under threshold gives a strong stimulus for FTP with less fatigue than full threshold work, so it fits weeks with plenty else going on." },
+  "threshold-2x20": { short: "Raise FTP, hold it longer", why: "Long blocks at FTP push the power you can sustain for an hour and train you to hold it steadily, the core of TT and climbing performance." },
+  "threshold-3x12": { short: "Raise FTP", why: "Medium-length threshold reps are the classic FTP builder: enough time at intensity to drive adaptation, broken up so you can hold quality." },
+  "race-pace-1x40": { short: "Race-pace rehearsal", why: "One long effort at target race power teaches pacing and position at speed, and builds the specific endurance for your event." },
+  "threshold-4x8": { short: "Raise FTP, slightly above", why: "Shorter reps at or just over FTP give a high-quality threshold stimulus and touch VO2, lifting the ceiling FTP can rise into." },
+  "over-unders": { short: "Clear lactate, handle surges", why: "Alternating just above and below FTP trains your body to clear lactate while still working hard, which is what surges in a race demand." },
+  "vo2-30-15": { short: "Raise VO2max", why: "Short on-off reps keep oxygen uptake near its maximum for many minutes, the most time-efficient way to raise your aerobic ceiling." },
+  "vo2-5x4": { short: "Raise VO2max", why: "Four-minute efforts at 105-120% of FTP push maximal oxygen uptake, lifting the ceiling that FTP and climbing power can rise into." },
+  "anaerobic-reps": { short: "Punch above threshold", why: "Hard 1-2 minute efforts build anaerobic capacity: the punch for short climbs, attacks and closing gaps." },
+  "sprints-short": { short: "Peak power and snap", why: "Short maximal sprints train neuromuscular power, the top-end snap that wins sprints, with little fatigue." },
+  "sprints-30s": { short: "Sprint and anaerobic power", why: "Thirty-second sprints build peak power and anaerobic capacity, and keep your top end sharp during aerobic blocks." },
+  openers: { short: "Wake the legs before an event", why: "A few short efforts the day before an event prime the legs so race pace feels normal, without tiring you." },
+  "ftp-test-20": { short: "Re-set your training zones", why: "A 20-minute maximal effort re-calibrates FTP so every target in the plan matches your current fitness." },
+};
+
+/** One line on where a session fits in the block, from the week type. */
+export function planRole(weekType: string, isKey: boolean): string {
+  const phase: Record<string, string> = {
+    base: "In the base phase the aim is aerobic volume with controlled intensity, laying the foundation for harder work.",
+    build: "In the build phase intensity rises to push FTP and VO2max up from the base you've laid.",
+    specialty: "In the race-specific phase the work matches the demands of your goal as closely as possible.",
+    recovery: "This is an easier week: load drops so your body adapts to the last three weeks and comes back stronger.",
+    taper: "This is the taper: volume drops and some intensity stays, so you arrive fresh but sharp.",
+    race: "Race week: stay sharp, stay fresh.",
+  };
+  return `${phase[weekType] ?? ""} ${isKey ? "This is one of the week's key sessions, so it's the one to protect." : "It supports the key sessions without eating into recovery."}`.trim();
+}

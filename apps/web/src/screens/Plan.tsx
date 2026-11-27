@@ -1,4 +1,4 @@
-import { buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { buildSession, buildSkeleton, describeWorkout, type GoalType, PURPOSE, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { DaySheet } from "../ui/DaySheet";
 import { Wave } from "../ui/Wave";
 import { useEffect, useMemo, useState } from "react";
@@ -104,6 +104,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
                       {done ? <span className="small day-tick" style={{ marginLeft: "auto" }}>Done</span> : w && <span className="small mono" style={{ marginLeft: "auto" }}>{Math.round(m)}m</span>}
                     </div>
                     <div className="small" style={{ marginTop: 2 }}>{sub}</div>
+                    {s && !ev && PURPOSE[s.libraryId] && <div style={{ marginTop: 3, fontSize: 12, color: "var(--info)" }}>{PURPOSE[s.libraryId]!.short}</div>}
                   </div>
                 </div>
                 {w && <div style={{ paddingLeft: 88 }}><Wave workout={w} height={28} animate={false} /></div>}

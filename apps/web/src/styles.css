@@ -48,7 +48,11 @@ body {
 button, input, select { font: inherit; color: inherit; }
 a { color: var(--accent); }
 
-/* The app fills the drawn area (100%); main.tsx sets --tab-gap for the floating bar. */
+/* The app fills the screen; main.tsx sets --tab-gap for the floating bar, and html.ios-short
+   when an installed iPhone app reports a viewport short of the screen (see main.tsx). */
+html.ios-short { height: calc(100% + var(--missing)); }
+html.ios-short body, html.ios-short #root { position: relative; }
+html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 :root { --tab-gap: max(10px, env(safe-area-inset-bottom)); }
 .app { position: fixed; top: 0; left: 0; right: 0; height: 100%; display: flex; flex-direction: column; max-width: 520px; margin: 0 auto; background: var(--bg); }
 .screen { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; padding: calc(var(--safe-top) + 8px) 16px 24px; display: flex; flex-direction: column; gap: 16px; scrollbar-width: none; }
