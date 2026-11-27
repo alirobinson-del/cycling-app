@@ -20,7 +20,9 @@ export function Coach({ app }: { app: App }) {
     void loadConversation().then(setItems);
     void pendingProposals().then((p) => setCards((c) => (c.length ? c : p)));
   }, [online]);
-  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth", block: "end" }), [items, cards, busy]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [items, cards, busy]);
 
   const send = async (text: string) => {
     const t = text.trim();
@@ -65,7 +67,7 @@ export function Coach({ app }: { app: App }) {
   };
 
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, paddingBottom: "var(--tab-space)" }}>
       <header style={{ padding: "calc(var(--safe-top) + 8px) 16px 12px", borderBottom: "1px solid #1f2630" }}>
         <h1 className="title" style={{ fontSize: 26 }}>Coach</h1>
         <div className="small">Reads your rides, fitness and plan. Changes need your Accept.</div>
@@ -111,9 +113,9 @@ export function Coach({ app }: { app: App }) {
         {error && <div className="warn-text" role="alert">{error}</div>}
         <div ref={end} />
       </main>
-      <div className="row" style={{ padding: "8px 16px 4px", overflowX: "auto", flexShrink: 0 }}>
+      <div className="row" style={{ padding: "8px 16px 4px", flexWrap: "wrap", flexShrink: 0 }}>
         {CHIPS.map((c) => (
-          <button key={c} className="chip press" disabled={!online || busy} onClick={() => setDraft(c)}>{c}</button>
+          <button key={c} className="chip press" style={{ minHeight: 36, padding: "0 12px", fontSize: 13 }} disabled={!online || busy} onClick={() => setDraft(c)}>{c}</button>
         ))}
       </div>
       <form className="row" style={{ padding: "8px 16px 12px", flexShrink: 0 }} onSubmit={(e) => { e.preventDefault(); void send(draft); }}>

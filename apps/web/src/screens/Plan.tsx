@@ -171,7 +171,7 @@ function Setup({ app, goal, onBack, onDone }: { app: App; goal: GoalType; onBack
   };
   const colour = (t: string) => (t === "recovery" || t === "taper" || t === "race" ? "var(--line-2)" : t === "base" ? "var(--z2)" : t === "build" ? "var(--z4)" : "var(--z5)");
   return (
-    <main className="screen" style={{ paddingBottom: 100 }}>
+    <main className="screen">
       <Back onBack={onBack} label="Plans" />
       <h1 className="title">{goalName(goal)}</h1>
       {isEvent && (
@@ -212,7 +212,7 @@ function Setup({ app, goal, onBack, onDone }: { app: App; goal: GoalType; onBack
           </div>
         </div>
       )}
-      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "12px 16px calc(var(--safe-bottom) + 8px)", background: "#0b0e12", borderTop: "1px solid #1f2630", maxWidth: 520, margin: "0 auto" }}>
+      <div style={{ position: "sticky", bottom: 0, marginTop: "auto", paddingTop: 8 }}>
         {phase === "done" ? (
           <button className="btn primary block press arrive" onClick={onDone}>Plan built. See the next 14 days</button>
         ) : (
