@@ -55,6 +55,7 @@ export function App() {
   return (
     <div className="app">
       {app.syncError && <div className="banner" role="status" style={{ margin: "8px 16px 0" }}>Not saved to your account: {app.syncError}</div>}
+      {app.replanning && <div className="banner arrive replan-banner" role="status"><span className="typing-dot" /> Re-planning your fortnight around the change…</div>}
       {tab === "today" && <Today app={app} go={go} />}
       {tab === "plan" && <Plan app={app} />}
       {tab === "coach" && <Coach app={app} />}

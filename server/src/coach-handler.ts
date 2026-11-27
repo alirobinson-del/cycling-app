@@ -3,12 +3,12 @@
 
 import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { AnthropicChatLlm, costGbp } from "./anthropic";
+import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
-import { RIDER_SWAP_REASON } from "./jobs";
+import { type Deps, type RebalancePayload, rebalanceAfterSwap, RIDER_SWAP_REASON } from "./jobs";
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider } from "./rider";
@@ -154,6 +154,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       }
     }
     await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Math.floor(Date.now() / 60_000)}` });
+    kickWorker(env);
     return json({ ok: true, ...(message ? { message } : {}) });
   }
 
@@ -191,10 +192,21 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const plan = body.libraryId ? [...kept, { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: RIDER_SWAP_REASON }] : kept;
     const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider", ftp: rider.ftp });
     if (r.ok) {
+      // Rebalance the following days now, while the rider waits, so the plan updates instantly.
+      // If Claude is slow or fails, the background job finishes it and notifies.
       const was = current.find((x) => x.date === body.date);
-      await store.enqueue("rebalance", { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : null }, { dedupeKey: `rebalance:${body.date}:${Math.floor(Date.now() / 60_000)}` });
+      const payload: RebalancePayload = { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : null };
+      const jobDeps: Deps = { store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+      try {
+        const done = await Promise.race([rebalanceAfterSwap(jobDeps, payload, { notify: false }), new Promise<null>((res) => setTimeout(() => res(null), 75_000))]);
+        if (done) return json({ ok: true, rebalanced: done.moved, summary: done.summary });
+      } catch {
+        // fall through to the background job
+      }
+      await store.enqueue("rebalance", payload as unknown as Record<string, unknown>, { dedupeKey: `rebalance:${body.date}:${Math.floor(Date.now() / 60_000)}` });
+      return json({ ok: true, rebalancing: true });
     }
-    return json(r.ok ? { ok: true, rebalancing: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
+    return json(r.ok ? { ok: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
   }
   if (body.action === "keep" && body.proposalId) {
     await deps.coachStore.setProposalStatus(body.proposalId, "kept");
@@ -241,4 +253,11 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     if (p) cards.push(proposalCard(p, r0.ftp));
   }
   return json({ text: turn.text, proposals: cards, unmatched: turn.unmatched, horizonEnd: addDays(today(), 13), ...(saved.error ? { warning: "This reply couldn't be saved, so the coach won't remember it next time." } : {}) });
+}
+
+/** Start the job worker now instead of waiting for the next minute's cron tick. */
+function kickWorker(env: Env) {
+  if (!env.SUPABASE_URL || !env.CRON_SECRET) return;
+  const p = fetch(`${env.SUPABASE_URL}/functions/v1/job-worker`, { method: "POST", headers: { "x-cron-secret": env.CRON_SECRET } }).catch(() => undefined);
+  (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime?.waitUntil?.(p);
 }

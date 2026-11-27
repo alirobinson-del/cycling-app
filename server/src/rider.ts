@@ -53,6 +53,17 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   }
   // A day counts as a key day if a planned key session was ridden, or the riding was hard enough
   // to be one anyway (over ~75 TSS an hour, about 0.87 IF), so keys never land back to back.
+  // Riding Intervals.icu never saw (Wahoo sync gaps): the rider says roughly how many hours a
+  // week, mostly easy. Fill empty days in the last 4 weeks with that average (about 45 TSS an
+  // hour, endurance-dominant), and use it as a floor for fitness, so the plan isn't built for
+  // someone who has stopped riding.
+  const untrackedHours = Number(profile.data.untracked_hours ?? 0);
+  const untrackedOn = untrackedHours > 0 && (!profile.data.untracked_until || profile.data.untracked_until >= today);
+  if (untrackedOn) {
+    const perDay = (untrackedHours * 60) / 7;
+    for (const d of range(addDays(today, -28), 28)) if (!byDay.has(d)) byDay.set(d, { minutes: perDay, tss: (perDay / 60) * 45 });
+  }
+  const floorCtl = untrackedOn ? (untrackedHours * 45) / 7 : 0;
   const hadKey = (d: string) => {
     const x = byDay.get(d);
     return Boolean(x && x.minutes >= 20 && (keyDates.has(d) || x.tss / (x.minutes / 60) >= 75));
@@ -75,8 +86,8 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
       events: evs,
       healthFlags: (flags.data ?? []).map((f) => ({ kind: f.kind, startedAt: f.started_at, ...(f.cleared_at ? { clearedAt: f.cleared_at } : {}) })),
       history,
-      ctl: w?.ctl ?? 0,
-      atl: w?.atl ?? 0,
+      ctl: Math.max(w?.ctl ?? 0, floorCtl),
+      atl: Math.max(w?.atl ?? 0, floorCtl),
     }),
   };
 }

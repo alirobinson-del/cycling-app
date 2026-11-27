@@ -77,6 +77,8 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     weightKg: Number(profile.data.weight_kg),
     maxHr: profile.data.max_hr ?? base.maxHr,
     sound: profile.data.sound_on,
+    untrackedHours: Number(profile.data.untracked_hours ?? 0),
+    ...(profile.data.untracked_until ? { untrackedUntil: profile.data.untracked_until } : {}),
     week,
     dayMinutes: Object.fromEntries((overrides.data ?? []).map((o) => [o.date, o.max_minutes])),
     gym: (gym.data ?? []).map((g) => ({ weekday: g.weekday, time: g.time })),
@@ -94,7 +96,7 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
   const uid = u.user?.id;
   if (!uid) return "Not signed in";
   const fail = (e: { message: string } | null) => (e ? e.message : null);
-  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, sound_on: s.sound, updated_at: new Date().toISOString() })).error);
+  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, sound_on: s.sound, untracked_hours: s.untrackedHours || null, untracked_until: s.untrackedHours ? (s.untrackedUntil ?? null) : null, updated_at: new Date().toISOString() })).error);
   if (err) return err;
   if (!prev || JSON.stringify(prev.week) !== JSON.stringify(s.week)) {
     err = fail((await supabase.from("availability_template").upsert(s.week.map((m, weekday) => ({ user_id: uid, weekday, max_minutes: m })))).error);

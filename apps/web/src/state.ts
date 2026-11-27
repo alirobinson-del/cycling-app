@@ -36,6 +36,9 @@ export interface Settings {
   week: number[];
   /** One-off time available on a specific date (minutes), overriding the week. */
   dayMinutes: Record<string, number>;
+  /** Riding Intervals.icu hasn't seen (hours a week, mostly easy) and until when it counts. */
+  untrackedHours: number;
+  untrackedUntil?: string;
   /** Rides the rider has marked done, with RPE, until the ride syncs (by date). */
   done: Record<string, { rpe: number; at: string }>;
   /** Heavy-legs gym days by weekday (0 = Monday) with time. */
@@ -66,6 +69,7 @@ function defaults(): Settings {
     swaps: {},
     dayMinutes: {},
     done: {},
+    untrackedHours: 0,
   };
 }
 
@@ -197,10 +201,10 @@ export function useApp() {
       saved.current = settings;
       // Plan-shaping changes re-plan the fortnight on the server straight away.
       const changed = (k: keyof Settings) => JSON.stringify(prev?.[k]) !== JSON.stringify(settings[k]);
-      if (prev && (changed("ftp") || changed("dayMinutes") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
+      if (prev && (changed("ftp") || changed("untrackedHours") || changed("dayMinutes") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
         try {
           await requestReplan();
-          setTimeout(refreshPlanRef.current, 90_000);
+          watchPlanRef.current();
         } catch {
           // The nightly run will pick the change up.
         }
@@ -213,42 +217,61 @@ export function useApp() {
     if (auth === "signed_in") void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
   }, [auth]);
   refreshPlanRef.current = refreshPlan;
+  // After a re-plan request: poll until the server's plan changes (or two minutes pass).
+  const [replanning, setReplanning] = useState(false);
+  const serverRef = useRef<string>("");
+  const watchPlan = useCallback(() => {
+    if (auth !== "signed_in") return;
+    setReplanning(true);
+    const before = serverRef.current;
+    let n = 0;
+    const tick = async () => {
+      const plan = await loadPlanned(todayLocal(), addDays(todayLocal(), 13));
+      setServer(plan);
+      if (JSON.stringify(plan) !== before || ++n >= 24) setReplanning(false);
+      else setTimeout(tick, 5000);
+    };
+    setTimeout(tick, 4000);
+  }, [auth]);
+  const watchPlanRef = useRef(watchPlan);
+  watchPlanRef.current = watchPlan;
   useEffect(() => {
     if (auth !== "signed_in") return;
     refreshPlan();
     window.addEventListener("focus", refreshPlan);
     return () => window.removeEventListener("focus", refreshPlan);
   }, [auth, refreshPlan]);
+  serverRef.current = JSON.stringify(server);
   const derived = useMemo(() => derive(settings, server), [settings, server]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
   /** Swap a day's ride (or make it rest). Validated locally first; on the live plan it goes through the server's commit path. */
   const trySwap = useCallback(
-    async (date: string, libraryId: string | null, params: Record<string, number> = {}): Promise<string | null> => {
+    async (date: string, libraryId: string | null, params: Record<string, number> = {}): Promise<{ error: string | null; note?: string }> => {
       const existing = derived.horizon.find((d) => d.date === date)?.sessions[0];
       const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
       const trial = libraryId ? [...others, { date, slot: existing?.slot ?? ("morning" as const), libraryId, params }] : others;
       const r = validate(trial, derived.ctx);
-      if (!r.ok) return r.findings.find((f) => f.severity === "fail")?.message ?? "That change breaks a training rule.";
+      if (!r.ok) return { error: r.findings.find((f) => f.severity === "fail")?.message ?? "That change breaks a training rule." };
       if (derived.fromServer) {
         try {
           const res = await swapRide(date, libraryId, params);
-          if (!res.ok) return res.message ?? "The server refused that change.";
+          if (!res.ok) return { error: res.message ?? "The server refused that change." };
           refreshPlan();
-          // The rest of the week is rebalanced in the background; pick it up when it lands.
-          if (res.rebalancing) for (const ms of [75_000, 150_000]) setTimeout(() => refreshPlanRef.current(), ms);
-          return null;
+          if (res.rebalancing) watchPlan(); // finished in the background
+          const note = res.rebalanced?.length ? `Rest of the week rebalanced: ${res.rebalanced.join("; ")}.` : res.rebalanced ? "The rest of the week still fits, so nothing else changed." : "Rebalancing the rest of the week; it'll appear here shortly.";
+          return { error: null, note };
         } catch (e) {
-          return e instanceof Error ? e.message : "Couldn't reach the server.";
+          return { error: e instanceof Error ? e.message : "Couldn't reach the server." };
         }
       }
       update((s) => ({ ...s, swaps: { ...s.swaps, [date]: { date, slot: existing?.slot ?? "morning", libraryId: libraryId ?? "rest", params } } }));
-      return null;
+      return { error: null };
     },
-    [derived, update, refreshPlan],
+    [derived, update, refreshPlan, watchPlan],
   );
 
-  return { settings, update, derived, trySwap, auth, setAuth, syncError, refreshPlan };
+  return { settings, update, derived, trySwap, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
 }
 
 export type App = ReturnType<typeof useApp>;

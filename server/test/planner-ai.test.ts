@@ -221,3 +221,26 @@ describe("rebalance after a swap", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("pinned days", () => {
+  it("a full re-plan keeps the rider's pinned session and plans the rest around it", async () => {
+    const store = new MemoryStore();
+    const sat = addDays(TODAY, 5);
+    const llm = new FakeLlm([json(goodDays())]);
+    const d: Deps = {
+      store,
+      intervals: {} as IntervalsClient,
+      writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"],
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: () => ctx() }),
+      today: () => TODAY,
+      now: () => 0,
+      llm,
+    };
+    await store.enqueue("plan-horizon", { full: true, pins: [{ date: sat, libraryId: "z2-endurance", params: { minutes: 150 } }] });
+    await runOne(d);
+    const msg = JSON.parse(llm.calls[0]![0]!.content as string);
+    expect(msg.dates_to_plan).not.toContain(sat);
+    expect(msg.fixed_days).toEqual([expect.objectContaining({ date: sat, session: "z2-endurance" })]);
+    expect((await store.sessionsBetween(sat, sat))[0]).toMatchObject({ libraryId: "z2-endurance", params: { minutes: 150 } });
+  });
+});

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { requestReplan, testPush } from "../coachApi";
+import { addDays } from "@coach/core";
 import { cue } from "../cue";
+import { todayLocal } from "../state";
 import { layoutDebugOn, toggleLayoutDebug } from "../layoutDebug";
 import { activeHealthFlags, clearHealth, flagHealth, type HealthFlagRow, signOut } from "../remote";
 import type { App } from "../state";
@@ -70,6 +72,15 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
         <Stepper label="Weight" value={settings.weightKg} unit="kg" step={0.5} min={45} max={140} onChange={(v) => update((s) => ({ ...s, weightKg: v }))} />
         <Stepper label="Max heart rate" value={settings.maxHr} unit="bpm" step={1} min={140} max={220} onChange={(v) => update((s) => ({ ...s, maxHr: v }))} />
         <span className="small">FTP normally updates itself from tests and hard efforts, with your OK. Change it here only to correct it.</span>
+      </section>
+
+      <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <span className="section-title">Riding not on Intervals.icu</span>
+        <Stepper label="Hours a week" value={settings.untrackedHours} unit="h" step={1} min={0} max={20} onChange={(v) => update((s) => ({ ...s, untrackedHours: v, untrackedUntil: addDays(todayLocal(), 28) }))} />
+        <span className="small">
+          If rides haven't been syncing, tell the planner roughly how much you've been riding (mostly easy). It fills the gaps in your history and sets a fitness floor, so the plan isn't built for someone coming back from a break.
+          {settings.untrackedHours > 0 && settings.untrackedUntil ? ` Counts until ${new Date(`${settings.untrackedUntil}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}, by when your synced rides take over.` : ""}
+        </span>
       </section>
 
       <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>

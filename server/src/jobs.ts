@@ -110,43 +110,7 @@ export const handlers: Record<string, Handler> = {
    * key-session count and load, puts a dropped key session back where spacing allows, and never
    * touches days the rider chose themselves. Commits automatically and notifies what moved. */
   async rebalance(job, d) {
-    const { date, from, to: toSession } = job.payload as { date: string; from: { libraryId: string; params: Record<string, number> } | null; to: { libraryId: string; params: Record<string, number> } | null };
-    const today = d.today();
-    const rider = await d.rider();
-    const ctx = rider.ctx(today);
-    const end = addDays(today, 13);
-    const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
-    const eventDays = new Set(ctx.events.map((e) => e.date));
-    const riderChosen = new Set(stored.filter((s) => s.reason === RIDER_SWAP_REASON).map((s) => s.date));
-    const open = range(addDays(date, 1), 6).filter((x) => x >= today && x <= end && !eventDays.has(x) && !riderChosen.has(x));
-    if (open.length === 0) return;
-    const isKey = (id?: string | null) => Boolean(id && LIBRARY_BY_ID[id]?.isKey);
-    const name = (x: { libraryId: string } | null) => (x ? (LIBRARY_BY_ID[x.libraryId]?.name ?? x.libraryId) : "rest");
-    const required = from && isKey(from.libraryId) && !isKey(toSession?.libraryId) ? [{ libraryId: from.libraryId, reason: `The rider swapped this out on ${date}. Put it back this week where the spacing rules allow.` }] : [];
-    const tss = (x: { libraryId: string; params: Record<string, number> } | null) => (x ? Math.round(estimateTss(buildSession(x.libraryId, x.params))) : 0);
-    const situation = `The rider swapped ${date} from ${name(from)} (TSS ${tss(from)}${isKey(from?.libraryId) ? ", key" : ""}) to ${name(toSession)} (TSS ${tss(toSession)}${isKey(toSession?.libraryId) ? ", key" : ""}). Rebalance only the dates to plan.`;
-    const fixed = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
-    const monthStart = `${today.slice(0, 7)}-01`;
-    const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
-    const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
-    const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent }, {
-      effort: "medium",
-      logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
-    });
-    // Without Claude the standard week would ignore the swap entirely; keep the plan as it is then.
-    if (outcome.source !== "claude") return;
-    const before = new Map(stored.filter((s) => open.includes(s.date)).map((s) => [s.date, s]));
-    const moved = open.flatMap((x) => {
-      const a = before.get(x);
-      const b = outcome.plan.find((s) => s.date === x);
-      const same = a && b ? a.libraryId === b.libraryId && JSON.stringify(a.params) === JSON.stringify(b.params) : !a && !b;
-      return same ? [] : [`${shortDay(x)}: ${a ? name(a) : "rest"} to ${b ? name(b) : "rest"}`];
-    });
-    if (moved.length === 0) return;
-    const r = await commitPlanChange(d.store, d.writer, { plan: outcome.plan, from: today, to: end, ctx, reason: outcome.summary, rule: "rebalance after swap", approvedBy: "auto_rule", ftp: rider.ftp });
-    if (!r.ok) throw new Error(r.reason === "invalid" ? `Rebalance failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
-    await safeNotify(d, { title: "Week rebalanced", body: `${moved.join("; ")}. ${outcome.summary}`, url: "/#plan", tag: "plan" });
+    await rebalanceAfterSwap(d, job.payload as unknown as RebalancePayload, { notify: true });
   },
 
   /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */
@@ -177,7 +141,9 @@ export const handlers: Record<string, Handler> = {
     const monthStart = `${today.slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
-    const fixed = full ? [] : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    // Pinned days (the rider's own choice, e.g. "endurance tomorrow") are kept even on a full re-plan.
+    const pins = ((job.payload as { pins?: { date: string; libraryId: string; params: Record<string, number> }[] }).pins ?? []).filter((p) => p.date >= today && p.date <= to).map((p) => ({ date: p.date, slot: "morning" as const, libraryId: p.libraryId, params: p.params, reason: RIDER_SWAP_REASON }));
+    const fixed = full ? pins : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
     // The last date already designed (rest days included), so the nightly fill only plans new days.
     // (Before the cursor existed, fall back to the last stored session.)
     const planned = (await d.store.getCursor("horizon_end")) ?? stored.map((s) => s.date).sort().at(-1);
@@ -231,4 +197,54 @@ export async function runOne(d: Deps, hs: Record<string, Handler> = handlers): P
     await d.store.finishJob(job.id, false, msg, retry);
   }
   return job;
+}
+
+export interface RebalancePayload {
+  date: string;
+  from: { libraryId: string; params: Record<string, number> } | null;
+  to: { libraryId: string; params: Record<string, number> } | null;
+}
+
+/** Re-plan the six days after a swap. Returns what moved (empty if nothing needed to change). */
+export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opts: { notify: boolean }): Promise<{ moved: string[]; summary: string }> {
+  {
+    const { date, from, to: toSession } = payload;
+    const today = d.today();
+    const rider = await d.rider();
+    const ctx = rider.ctx(today);
+    const end = addDays(today, 13);
+    const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
+    const eventDays = new Set(ctx.events.map((e) => e.date));
+    const riderChosen = new Set(stored.filter((s) => s.reason === RIDER_SWAP_REASON).map((s) => s.date));
+    const open = range(addDays(date, 1), 6).filter((x) => x >= today && x <= end && !eventDays.has(x) && !riderChosen.has(x));
+    if (open.length === 0) return { moved: [], summary: "" };
+    const isKey = (id?: string | null) => Boolean(id && LIBRARY_BY_ID[id]?.isKey);
+    const name = (x: { libraryId: string } | null) => (x ? (LIBRARY_BY_ID[x.libraryId]?.name ?? x.libraryId) : "rest");
+    const required = from && isKey(from.libraryId) && !isKey(toSession?.libraryId) ? [{ libraryId: from.libraryId, reason: `The rider swapped this out on ${date}. Put it back this week where the spacing rules allow.` }] : [];
+    const tss = (x: { libraryId: string; params: Record<string, number> } | null) => (x ? Math.round(estimateTss(buildSession(x.libraryId, x.params))) : 0);
+    const situation = `The rider swapped ${date} from ${name(from)} (TSS ${tss(from)}${isKey(from?.libraryId) ? ", key" : ""}) to ${name(toSession)} (TSS ${tss(toSession)}${isKey(toSession?.libraryId) ? ", key" : ""}). Rebalance only the dates to plan.`;
+    const fixed = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
+    const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
+    const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent }, {
+      effort: "medium",
+      logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
+    });
+    // Without Claude the standard week would ignore the swap entirely; keep the plan as it is then.
+    if (outcome.source !== "claude") return { moved: [], summary: "" };
+    const before = new Map(stored.filter((s) => open.includes(s.date)).map((s) => [s.date, s]));
+    const moved = open.flatMap((x) => {
+      const a = before.get(x);
+      const b = outcome.plan.find((s) => s.date === x);
+      const same = a && b ? a.libraryId === b.libraryId && JSON.stringify(a.params) === JSON.stringify(b.params) : !a && !b;
+      return same ? [] : [`${shortDay(x)}: ${a ? name(a) : "rest"} to ${b ? name(b) : "rest"}`];
+    });
+    if (moved.length === 0) return { moved: [], summary: outcome.summary };
+    const r = await commitPlanChange(d.store, d.writer, { plan: outcome.plan, from: today, to: end, ctx, reason: outcome.summary, rule: "rebalance after swap", approvedBy: "auto_rule", ftp: rider.ftp });
+    if (!r.ok) throw new Error(r.reason === "invalid" ? `Rebalance failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
+    if (opts.notify) await safeNotify(d, { title: "Week rebalanced", body: `${moved.join("; ")}. ${outcome.summary}`, url: "/#plan", tag: "plan" });
+    return { moved, summary: outcome.summary };
+  }
 }

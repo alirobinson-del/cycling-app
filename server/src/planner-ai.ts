@@ -214,12 +214,15 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
   // Fallback keeps the days that are already fixed (e.g. on the Bolt) and only fills the open
   // dates from the standard week; if that combination breaks a rule, use the standard week whole.
   const fallback = (why: string, attempts: number): PlannerOutcome => {
+    // Fixed days (the rider's choices, days already on the Bolt) are pinned, and the standard
+    // week is built around them; only if that can't pass the rules is the plain standard week used.
+    const kept = r.fixed.filter((s) => !open.includes(s.date));
+    const around = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx, pinned: kept });
+    const keptKeys = new Set(kept.map((s) => `${s.date}|${s.libraryId}`));
+    const tag = (s: PlannedSessionInput) => ({ ...s, reason: kept.find((k) => keptKeys.has(`${s.date}|${s.libraryId}`) && k.date === s.date)?.reason ?? "Standard week from your plan." });
+    if (kept.length && around.result.ok) return { source: "default", plan: around.days.flatMap((x) => x.sessions).map(tag), summary: "Standard sessions around the days you've set, while the coach is unavailable.", validation: around.result, attempts, why };
     const d = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx });
     const standard = d.days.flatMap((x) => x.sessions).map((s) => ({ ...s, reason: "Standard week from your plan." }));
-    const kept = r.fixed.filter((s) => !open.includes(s.date));
-    const merged = [...kept, ...standard.filter((s) => open.includes(s.date))];
-    const mergedCheck = validate(merged, r.ctx);
-    if (kept.length && mergedCheck.ok) return { source: "default", plan: merged, summary: "Standard sessions for the new days while the coach is unavailable.", validation: mergedCheck, attempts, why };
     return { source: "default", plan: standard, summary: "Standard week while the coach is unavailable.", validation: d.result, attempts, why };
   };
   if (!llm) return fallback("no AI planner configured", 0);

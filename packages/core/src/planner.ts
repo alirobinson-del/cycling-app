@@ -68,6 +68,9 @@ export interface WeekPlanInput {
   neighbourKeyDays?: string[];
   /** Don't place anything before this date (mid-week starts). */
   fromDate?: string;
+  /** Sessions already decided (rider's choice, already on the Bolt): kept as they are, and the
+   * rest of the week is built around them. */
+  pinned?: PlannedSessionInput[];
 }
 
 const minutesOf = (id: string, params?: Params) => summarise(buildSession(id, params)).minutes;
@@ -86,13 +89,15 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   const days = range(week.start, 7).filter((d) => !input.fromDate || d >= input.fromDate);
   const avail = (d: string) => availability[d] ?? 0;
   const out = new Map<string, PlannedSessionInput>();
-  const keyDays = new Set<string>([...events.filter((e) => e.kind === "race" || e.priority === "key").map((e) => e.date), ...(input.neighbourKeyDays ?? [])]);
+  const pinnedDays = new Set<string>();
+  for (const pn of input.pinned ?? []) if (days.includes(pn.date)) { out.set(pn.date, pn); pinnedDays.add(pn.date); }
+  const keyDays = new Set<string>([...events.filter((e) => e.kind === "race" || e.priority === "key").map((e) => e.date), ...(input.neighbourKeyDays ?? []), ...[...out.values()].filter((x) => LIBRARY_BY_ID[x.libraryId]?.isKey).map((x) => x.date)]);
   const eventDays = new Set(events.map((e) => e.date));
   const fraction = days.length / 7;
   const target = Math.min(week.targetHours * 60 * fraction, input.referenceMinutes ? input.referenceMinutes * (week.type === "recovery" ? 0.68 : week.type === "taper" ? 0.58 : 1.08) : Infinity);
 
   // Rest day: the lowest-availability day without an event (Monday on ties).
-  const restDay = [...days].filter((d) => !eventDays.has(d)).sort((a, b) => avail(a) - avail(b))[0];
+  const restDay = [...days].filter((d) => !eventDays.has(d) && !pinnedDays.has(d)).sort((a, b) => avail(a) - avail(b))[0];
 
   // Key sessions.
   let keys: KeyChoice[];
@@ -169,6 +174,8 @@ export interface HorizonInput {
   goal: GoalType;
   skeleton: SkeletonWeek[];
   ctx: ValidationContext;
+  /** Sessions to keep as they are (see WeekPlanInput.pinned). */
+  pinned?: PlannedSessionInput[];
 }
 
 export interface HorizonDay {
@@ -188,7 +195,10 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
     const week = h.skeleton.find((w) => w.start === ws);
     if (!week) continue;
     const ref = [...h.skeleton].filter((w) => w.start < ws && ["base", "build", "specialty"].includes(w.type)).pop();
-    const refMinutes = ref ? histMinutes(ref.start) || ref.targetHours * 60 : undefined;
+    // The reference week the validator will use: ridden history if any, else what this horizon
+    // already planned for it, else the block target.
+    const plannedIn = (start: string) => (weeks.includes(start) ? sessions.filter((x) => weekStart(x.date) === start).reduce((t, x) => t + minutesOf(x.libraryId, x.params), 0) : 0);
+    const refMinutes = ref ? histMinutes(ref.start) || plannedIn(ref.start) || ref.targetHours * 60 : undefined;
     const prevKeys = sessions.filter((x) => LIBRARY_BY_ID[x.libraryId]?.isKey).map((x) => x.date);
     const weekSessions = planWeek({
       fromDate: h.today,
@@ -198,6 +208,7 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
       availability: h.ctx.availability,
       gymDays: h.ctx.gymDays,
       events: h.ctx.events.filter((e) => weekStart(e.date) === ws),
+      ...(h.pinned ? { pinned: h.pinned.filter((x) => weekStart(x.date) === ws) } : {}),
       ...(refMinutes ? { referenceMinutes: refMinutes } : {}),
     });
     sessions.push(...weekSessions.filter((s) => s.date >= h.today && s.date <= last));

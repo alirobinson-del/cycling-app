@@ -47,7 +47,7 @@ export function DaySheet({ app, date, onClose, onDone, start = "ride" }: { app: 
   const swap = async () => {
     if (!picked) return;
     setBusy(true);
-    const err = await app.trySwap(date, picked.libraryId, picked.params);
+    const { error: err, note } = await app.trySwap(date, picked.libraryId, picked.params);
     setBusy(false);
     if (err) {
       setError(err);
@@ -55,7 +55,7 @@ export function DaySheet({ app, date, onClose, onDone, start = "ride" }: { app: 
       return;
     }
     cue("confirm");
-    onDone?.(`${picked.libraryId ? `Swapped to ${picked.name}.` : "Made it a rest day."}${derived.fromServer ? " The rest of the week rebalances around it in a minute or two, and your Bolt updates." : ""}`);
+    onDone?.(`${picked.libraryId ? `Swapped to ${picked.name}.` : "Made it a rest day."}${note ? ` ${note}` : ""}`);
     onClose();
   };
 
@@ -63,7 +63,7 @@ export function DaySheet({ app, date, onClose, onDone, start = "ride" }: { app: 
     tab === "time" ? (
       <button className="btn primary block press" disabled={minutes === current} onClick={saveTime}>{minutes === current ? "No change" : "Update plan"}</button>
     ) : (
-      <button className="btn primary block press" disabled={!picked || busy} onClick={swap}>{busy ? "Swapping…" : picked ? (picked.libraryId ? `Swap to ${picked.name}` : "Make it a rest day") : "Pick a ride"}</button>
+      <button className="btn primary block press" disabled={!picked || busy} onClick={swap}>{busy ? (derived.fromServer ? "Swapping and rebalancing your week…" : "Swapping…") : picked ? (picked.libraryId ? `Swap to ${picked.name}` : "Make it a rest day") : "Pick a ride"}</button>
     );
 
   return (
