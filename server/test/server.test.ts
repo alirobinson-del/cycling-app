@@ -1,8 +1,8 @@
-import { addDays, buildSkeleton, range, type ValidationContext } from "@coach/core";
+import { addDays, buildSkeleton, range, validate, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
 import { commitPlanChange, externalId } from "../src/commit";
 import { IntervalsClient, IntervalsError, type IntervalsEvent } from "../src/intervals";
-import { type Deps, handlers, runOne } from "../src/jobs";
+import { type Deps, handlers, RIDER_SWAP_REASON, runOne } from "../src/jobs";
 import { MemoryStore } from "../src/store";
 import type { PlannedSessionInput } from "@coach/core";
 
@@ -310,5 +310,32 @@ describe("workout notes on the Bolt", () => {
     expect(w.upserts).toHaveLength(1);
     await commitPlanChange(store, w, { ...input, forceWrite: true });
     expect(w.upserts[1]).toHaveLength(3);
+  });
+});
+
+describe("regression: 28 Nov, today's ride replaced by a 30-minute spin", () => {
+  it("an automatic re-plan never changes today's workout", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    const today: P = { date: TODAY, slot: "morning", libraryId: "z2-endurance", params: { minutes: 60 }, reason: RIDER_SWAP_REASON };
+    await commitPlanChange(store, w, { plan: [today, ...plan()], from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "swap", approvedBy: "rider" });
+    // A planner run that leaves today empty (e.g. a standard-week fallback picking it as rest).
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "nightly", approvedBy: "planner" });
+    const t = await store.sessionsBetween(TODAY, TODAY);
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ libraryId: "z2-endurance", params: { minutes: 60 }, status: "planned" });
+    // The rider can still change it.
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "rest", approvedBy: "rider" });
+    expect((await store.sessionsBetween(TODAY, TODAY))[0]!.status).toBe("swapped");
+  });
+
+  it("estimated (unsynced) riding doesn't trigger the rest-day rule", () => {
+    const sat = addDays(TODAY, 5); // plan from Saturday, Mon-Fri only estimated
+    const history = range(TODAY, 5).map((d) => ({ date: d, minutes: 110, tss: 80, hadKey: false, estimated: true }));
+    const c = { ...ctx(sat), history };
+    const p: P[] = [{ date: sat, slot: "morning", libraryId: "z2-endurance", params: { minutes: 150 }, reason: "" }, { date: addDays(sat, 1), slot: "morning", libraryId: "z2-endurance", params: { minutes: 120 }, reason: "" }];
+    expect(validate(p, c).findings.filter((f) => f.rule === 5)).toEqual([]);
+    const recorded = { ...c, history: history.map((h) => ({ ...h, estimated: false })) };
+    expect(validate(p, recorded).findings.filter((f) => f.rule === 5 && f.severity === "fail")).toHaveLength(1);
   });
 });

@@ -220,7 +220,9 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
     const around = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx, pinned: kept });
     const keptKeys = new Set(kept.map((s) => `${s.date}|${s.libraryId}`));
     const tag = (s: PlannedSessionInput) => ({ ...s, reason: kept.find((k) => keptKeys.has(`${s.date}|${s.libraryId}`) && k.date === s.date)?.reason ?? "Standard week from your plan." });
-    if (kept.length && around.result.ok) return { source: "default", plan: around.days.flatMap((x) => x.sessions).map(tag), summary: "Standard sessions around the days you've set, while the coach is unavailable.", validation: around.result, attempts, why };
+    // Days already set are never thrown away: if no valid plan can be built around them, return
+    // the plan around them anyway; the commit then refuses it and the existing plan stays.
+    if (kept.length) return { source: "default", plan: around.days.flatMap((x) => x.sessions).map(tag), summary: "Standard sessions around the days you've set, while the coach is unavailable.", validation: around.result, attempts, why };
     const d = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx });
     const standard = d.days.flatMap((x) => x.sessions).map((s) => ({ ...s, reason: "Standard week from your plan." }));
     return { source: "default", plan: standard, summary: "Standard week while the coach is unavailable.", validation: d.result, attempts, why };

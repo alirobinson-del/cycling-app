@@ -59,16 +59,24 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   // someone who has stopped riding.
   const untrackedHours = Number(profile.data.untracked_hours ?? 0);
   const untrackedOn = untrackedHours > 0 && (!profile.data.untracked_until || profile.data.untracked_until >= today);
+  // Estimated days are flagged so day-by-day rules (rest days, consecutive keys) ignore them, and
+  // the weekly hours are spread over six days, leaving the lowest-availability day as rest.
+  const estimatedDays = new Set<string>();
   if (untrackedOn) {
-    const perDay = (untrackedHours * 60) / 7;
-    for (const d of range(addDays(today, -28), 28)) if (!byDay.has(d)) byDay.set(d, { minutes: perDay, tss: (perDay / 60) * 45 });
+    const restDow = week.indexOf(Math.min(...week));
+    const perDay = (untrackedHours * 60) / 6;
+    for (const d of range(addDays(today, -28), 28)) {
+      if (byDay.has(d) || dow(d) === restDow) continue;
+      byDay.set(d, { minutes: perDay, tss: (perDay / 60) * 45 });
+      estimatedDays.add(d);
+    }
   }
   const floorCtl = untrackedOn ? (untrackedHours * 45) / 7 : 0;
   const hadKey = (d: string) => {
     const x = byDay.get(d);
     return Boolean(x && x.minutes >= 20 && (keyDates.has(d) || x.tss / (x.minutes / 60) >= 75));
   };
-  const history = range(addDays(today, -42), 42).map((d) => ({ date: d, minutes: byDay.get(d)?.minutes ?? 0, tss: byDay.get(d)?.tss ?? 0, hadKey: hadKey(d) }));
+  const history = range(addDays(today, -42), 42).map((d) => ({ date: d, minutes: byDay.get(d)?.minutes ?? 0, tss: byDay.get(d)?.tss ?? 0, hadKey: !estimatedDays.has(d) && hadKey(d), ...(estimatedDays.has(d) ? { estimated: true } : {}) }));
 
   const wellness = await intervals.wellness(addDays(today, -1), today);
   const w = wellness.at(-1);

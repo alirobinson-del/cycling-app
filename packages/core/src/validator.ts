@@ -20,6 +20,9 @@ export interface ActualDay {
   minutes: number;
   tss: number;
   hadKey: boolean;
+  /** Estimated from the rider's own report (rides that never synced), not recorded. Counts for
+   * volume and fitness, but day-by-day rules treat the day as unknown. */
+  estimated?: boolean;
 }
 
 export interface ValidationContext {
@@ -144,6 +147,7 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
   const hist = new Map(ctx.history.map((h) => [h.date, h]));
   const minutesOn = (d: string) => days.get(d)?.load.minutes ?? hist.get(d)?.minutes ?? 0;
   const keysOn = (d: string) => days.get(d)?.keys ?? (hist.get(d)?.hadKey ? 1 : 0);
+  const estimated = (d: string) => !days.has(d) && Boolean(hist.get(d)?.estimated);
 
   // Rule 6b: each day fits its available minutes.
   for (const d of span) {
@@ -243,6 +247,7 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     // Rule 5: one rest or very easy day per week.
     if (fullyKnown) {
       const easy = weekDays.some((d) => {
+        if (estimated(d)) return true; // an unrecorded day may well have been easy
         const m = minutesOn(d);
         const dl = days.get(d);
         return m === 0 || (m <= 45 && keysOn(d) === 0 && (!dl || [...dl.energy].every((e) => e === "recovery")));

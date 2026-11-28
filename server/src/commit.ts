@@ -69,7 +69,8 @@ function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): Inter
 
 const sameSession = (a: StoredSession, b: StoredSession) => a.libraryId === b.libraryId && JSON.stringify(a.params) === JSON.stringify(b.params) && a.reason === b.reason;
 
-export async function commitPlanChange(store: Store, writer: Pick<IntervalsWriter, "upsertEvents" | "deleteEvent">, input: CommitInput): Promise<CommitResult> {
+export async function commitPlanChange(store: Store, writer: Pick<IntervalsWriter, "upsertEvents" | "deleteEvent">, inputIn: CommitInput): Promise<CommitResult> {
+  let input = inputIn;
   const { ctx, from, to } = input;
   const lastCommitted = addDays(ctx.today, COMMITTED_DAYS - 1);
   const before = await store.sessionsBetween(from, to);
@@ -77,6 +78,14 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
   if (input.expectedBefore) {
     const key = (xs: StoredSession[]) => JSON.stringify(xs.map((s) => [s.externalId, s.libraryId, s.params]).sort());
     if (key(input.expectedBefore) !== key(before)) return { ok: false, reason: "stale", message: "The plan has changed since this was proposed. Ask the coach to re-propose." };
+  }
+
+  // 0. Today's workout may already be on the Bolt or being ridden: only the rider's own changes
+  // (or an active health flag) can change it. Automatic re-plans keep it exactly as it was.
+  const todayLocked = input.approvedBy !== "rider" && !ctx.healthFlags.some((f) => !f.clearedAt);
+  if (todayLocked) {
+    const keepToday = before.filter((b) => b.date === ctx.today && b.status === "planned").map((b) => ({ date: b.date, slot: b.slot, libraryId: b.libraryId, params: b.params, reason: b.reason }));
+    if (keepToday.length) input = { ...input, plan: [...input.plan.filter((s) => s.date !== ctx.today), ...keepToday] };
   }
 
   // 1. Validate the whole window, including days the change doesn't touch.

@@ -244,3 +244,16 @@ describe("pinned days", () => {
     expect((await store.sessionsBetween(sat, sat))[0]).toMatchObject({ libraryId: "z2-endurance", params: { minutes: 150 } });
   });
 });
+
+describe("regression: fallback with days already set", () => {
+  it("never swaps set days for a standard week, even when no valid plan exists around them", async () => {
+    // Two key sessions back to back on fixed days: nothing around them can make the plan valid.
+    const fixed = [
+      { date: addDays(TODAY, 1), slot: "morning" as const, libraryId: "threshold-4x8", params: {}, reason: "kept" },
+      { date: addDays(TODAY, 2), slot: "morning" as const, libraryId: "vo2-5x4", params: {}, reason: "kept" },
+    ];
+    const out = await planWithClaude(null, req({ fixed, open: [addDays(TODAY, 13)] }));
+    expect(out.source).toBe("default");
+    expect(out.plan.filter((p) => p.reason === "kept").map((p) => p.libraryId)).toEqual(["threshold-4x8", "vo2-5x4"]);
+  });
+});
