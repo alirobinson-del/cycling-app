@@ -66,6 +66,8 @@ export async function pendingFtp(): Promise<FtpSuggestion | null> {
 export const decideFtp = (suggestionId: number, accept: boolean) => call<{ ok: boolean; ftp?: number; message?: string }>({ action: "ftp", suggestionId, accept });
 
 /** Ask the server to re-plan the fortnight now (after plan, week, gym or event changes). */
+export const reportRideApi = (date: string, kind: string, minutes: number, rpe: number) => call<{ ok: boolean; message?: string; rebalancing?: boolean; rebalanced?: string[] }>({ action: "report", date, kind, minutes, rpe });
+export const boltStatus = () => call<{ ok: boolean | null; issues?: string[]; checkedAt?: string; days?: number }>({ action: "bolt-status" });
 export const requestReplan = () => call<{ ok: boolean; message?: string }>({ action: "replan" });
 
 export interface ProgressData {

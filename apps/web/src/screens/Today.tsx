@@ -1,13 +1,13 @@
-import { addDays, blockOf, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
+import { addDays, blockOf, buildSession, describeWorkout, REPORTED_KINDS, type ReportedKind, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
-import { decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
+import { boltStatus, decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
 import { cue } from "../cue";
 import { type App, sessionName } from "../state";
 import { IconBolt } from "../ui/Icons";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
-import { Sheet } from "../ui/Sheet";
+import { MinutesStepper, Segmented, Sheet } from "../ui/Sheet";
 import { Wave } from "../ui/Wave";
 
 const WEEK_TYPE: Record<string, string> = { base: "base phase", build: "build phase", specialty: "race-specific phase", recovery: "easier week", taper: "taper", race: "race week" };
@@ -23,8 +23,10 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   const [rpeOpen, setRpeOpen] = useState(false);
   const [last, setLast] = useState<RideRow | null>(null);
   const [ftpSug, setFtpSug] = useState<FtpSuggestion | null>(null);
+  const [bolt, setBolt] = useState<{ ok: boolean | null; issues?: string[]; checkedAt?: string } | null>(null);
   useEffect(() => {
     if (app.auth !== "signed_in") return;
+    void boltStatus().then(setBolt).catch(() => setBolt(null));
     void loadRides(1).then((r) => setLast(r[0] ?? null));
     void pendingFtp().then(setFtpSug);
   }, [app.auth]);
@@ -61,6 +63,18 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
     const local = settings.done[today]?.rpe;
     if (todayRide && todayRide.rpe == null && local) void saveRpe(todayRide.id, local).then((err) => !err && setLast({ ...todayRide, rpe: local }));
   }, [todayRide, settings.done, today]);
+  const report = async (kind: ReportedKind, minutes: number, value: number) => {
+    const r = await app.reportRide(today, kind, minutes, value);
+    if (r.error) {
+      setMsg(r.error);
+      cue("tick");
+      return;
+    }
+    cue("win");
+    update((x) => ({ ...x, done: { ...x.done, [today]: { rpe: value, at: new Date().toISOString() } } }));
+    setRpeOpen(false);
+    setMsg(`Logged what you did.${r.note ? ` ${r.note}` : ""}`);
+  };
   const markDone = async (value: number) => {
     cue("win");
     update((x) => ({ ...x, done: { ...Object.fromEntries(Object.entries(x.done).filter(([d]) => d >= addDays(today, -14))), [today]: { rpe: value, at: new Date().toISOString() } } }));
@@ -141,14 +155,15 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
               </span>
             </span>
           </button>
+          <button className="link-btn" style={{ alignSelf: "flex-start", marginTop: -8 }} onClick={() => { cue("tick"); setRpeOpen(true); }}>Did something else? Tell the plan what you rode</button>
           {settings.done[today] && !todayRide && <button className="link-btn" style={{ alignSelf: "flex-start", marginTop: -8 }} onClick={() => { cue("tick"); update((x) => { const done = { ...x.done }; delete done[today]; return { ...x, done }; }); }}>Not done yet? Undo</button>}
-          <SessionHero app={app} date={tomorrow} label="Up next, tomorrow" onEdit={() => setEditing(tomorrow)} />
+          <SessionHero app={app} date={tomorrow} label="Up next, tomorrow" onEdit={() => setEditing(tomorrow)} bolt={bolt} />
         </>
       ) : (
-        <SessionHero app={app} date={today} label={null} onEdit={() => setEditing(today)} onDone={() => setRpeOpen(true)} />
+        <SessionHero app={app} date={today} label={null} onEdit={() => setEditing(today)} onDone={() => setRpeOpen(true)} bolt={bolt} />
       )}
       {editing && <EditDay app={app} date={editing} onClose={() => setEditing(null)} onDone={setMsg} />}
-      {rpeOpen && <RpeSheet initial={rpe ?? 0} name={s ? sessionName(s) : "Today's ride"} onClose={() => setRpeOpen(false)} onSave={markDone} />}
+      {rpeOpen && <RpeSheet initial={rpe ?? 0} name={s ? sessionName(s) : "today's plan"} onClose={() => setRpeOpen(false)} onSave={markDone} onReport={report} />}
 
       <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div className="section-head">
@@ -194,23 +209,49 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
 
 const RPE_TEXT = ["", "Barely moving", "Very easy", "Easy, could chat", "Steady", "Comfortably hard", "Hard but in control", "Hard, short words only", "Very hard", "Close to max", "Everything"];
 
-function RpeSheet({ initial, name, onClose, onSave }: { initial: number; name: string; onClose: () => void; onSave: (n: number) => void }) {
+function RpeSheet({ initial, name, onClose, onSave, onReport }: { initial: number; name: string; onClose: () => void; onSave: (n: number) => void; onReport: (kind: ReportedKind, minutes: number, rpe: number) => Promise<void> }) {
   const [v, setV] = useState(initial);
+  const [mode, setMode] = useState<"planned" | "other">("planned");
+  const [kind, setKind] = useState<ReportedKind | null>(null);
+  const [minutes, setMinutes] = useState(60);
+  const [busy, setBusy] = useState(false);
+  const footer =
+    mode === "planned" ? (
+      <button className="btn primary block press" disabled={!v} onClick={() => onSave(v)}>{v ? `Done, RPE ${v}` : "Pick a number"}</button>
+    ) : (
+      <button className="btn primary block press" disabled={!v || !kind || !minutes || busy} onClick={async () => { setBusy(true); await onReport(kind!, minutes, v); setBusy(false); }}>
+        {busy ? "Saving and rebalancing your week…" : !kind ? "Pick what you did" : !v ? "Pick how hard it felt" : "Save what I did"}
+      </button>
+    );
   return (
-    <Sheet title="How hard did it feel?" subtitle={name} onClose={onClose} footer={<button className="btn primary block press" disabled={!v} onClick={() => onSave(v)}>{v ? `Done, RPE ${v}` : "Pick a number"}</button>}>
+    <Sheet title={mode === "planned" ? "How hard did it feel?" : "What did you do?"} subtitle={mode === "planned" ? name : `Instead of ${name}`} onClose={onClose} footer={footer}>
+      <Segmented label="What you rode" value={mode} onChange={(m) => { cue("tick"); setMode(m); }} options={[{ value: "planned", label: "The planned ride" }, { value: "other", label: "Something else" }]} />
+      {mode === "other" && (
+        <>
+          <div className="option-list" role="radiogroup" aria-label="Kind of ride">
+            {REPORTED_KINDS.map((k) => (
+              <button key={k.kind} role="radio" aria-checked={kind === k.kind} className="option press" style={{ padding: "10px 14px" }} onClick={() => { cue("tick"); setKind(k.kind); }}>
+                <span className="radio" aria-hidden="true" />
+                <span style={{ fontWeight: 600 }}>{k.label}</span>
+              </button>
+            ))}
+          </div>
+          <MinutesStepper label="How long" value={minutes} onChange={(m) => { cue("tick"); setMinutes(Math.max(15, m)); }} />
+        </>
+      )}
       <div className="rpe-grid" role="radiogroup" aria-label="Rating of perceived exertion, 1 to 10">
         {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
           <button key={n} role="radio" aria-checked={v === n} className="press" onClick={() => { cue("tick"); setV(n); }}>{n}</button>
         ))}
       </div>
       <div className="small" aria-live="polite" style={{ fontSize: 15, color: "var(--text-2)", minHeight: 22 }}>{v ? `${v}: ${RPE_TEXT[v]}` : "1 is barely moving, 10 is everything you had."}</div>
-      <span className="small">Whole session, warm-up to cool-down. The coach compares it with your power to spot fatigue early.</span>
+      <span className="small">{mode === "planned" ? "Whole session, warm-up to cool-down. The coach compares it with your power to spot fatigue early." : "The plan records what you really did, won't score it against the planned workout, and rebalances the next days around the fatigue it leaves."}</span>
     </Sheet>
   );
 }
 
 /** The ride for one day. Tap "Workout details" for the full breakdown; Today gets "Done it". */
-function SessionHero({ app, date, label, onEdit, onDone }: { app: App; date: string; label: string | null; onEdit: () => void; onDone?: () => void }) {
+function SessionHero({ app, date, label, onEdit, onDone, bolt }: { app: App; date: string; label: string | null; onEdit: () => void; onDone?: () => void; bolt?: { ok: boolean | null; issues?: string[]; checkedAt?: string } | null }) {
   const { derived, settings } = app;
   const [open, setOpen] = useState(false);
   const s = derived.horizon.find((d) => d.date === date)?.sessions[0];
@@ -262,6 +303,11 @@ function SessionHero({ app, date, label, onEdit, onDone }: { app: App; date: str
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
       {open && <WorkoutDetail libraryId={s.libraryId} params={s.params} {...((s as { reason?: string }).reason ? { reason: (s as { reason?: string }).reason! } : {})} ftp={settings.ftp} weekType={weekType} />}
+      {bolt && bolt.ok !== null && app.derived.fromServer && (
+        <span className="small" role="status" style={{ color: bolt.ok ? "var(--ok-soft)" : "var(--warn)" }}>
+          {bolt.ok ? `✓ On your Bolt via Intervals.icu · checked ${bolt.checkedAt ? new Date(bolt.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : ""}` : `⚠ ${bolt.issues?.[0] ?? "Bolt check failed"}. Sync the Wahoo app before riding.`}
+        </span>
+      )}
       {onDone ? (
         <div className="grid-2">
           <button className="btn primary press" onClick={() => { cue("tick"); onDone(); }}>

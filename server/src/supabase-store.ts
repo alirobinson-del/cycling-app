@@ -184,8 +184,8 @@ export class SupabaseStore implements Store {
   }
 
   async rideMarks(from: string, to: string) {
-    const rows = this.check(await this.db.from("ride_marks").select("date, rpe, marked_at, alerted").gte("date", from).lte("date", to)) as Row[];
-    return rows.map((r) => ({ date: r.date as string, rpe: (r.rpe as number | null) ?? null, markedAt: r.marked_at as string, alerted: Boolean(r.alerted) }));
+    const rows = this.check(await this.db.from("ride_marks").select("date, rpe, marked_at, alerted, kind, minutes").gte("date", from).lte("date", to)) as Row[];
+    return rows.map((r) => ({ date: r.date as string, rpe: (r.rpe as number | null) ?? null, markedAt: r.marked_at as string, alerted: Boolean(r.alerted), kind: (r.kind as string | null) ?? null, minutes: (r.minutes as number | null) ?? null }));
   }
 
   async markAlerted(date: string) {
@@ -206,6 +206,15 @@ export class SupabaseStore implements Store {
     const r = this.check(await this.db.from("progression_log").select("*").eq("date", date).eq("system", system).maybeSingle()) as Row | null;
     if (!r) return null;
     return { date, system, activityId: r.activity_id as string, session: r.session as string, sessionLevel: Number(r.session_level), before: Number(r.before), after: Number(r.after), ...(r.score != null ? { score: r.score as number } : {}), ...(r.rpe != null ? { rpe: r.rpe as number } : {}) };
+  }
+
+  async undoLevels(date: string) {
+    const rows = this.check(await this.db.from("progression_log").select("system, before").eq("date", date)) as Row[];
+    if (!rows.length) return;
+    const levels = await this.levels();
+    for (const r of rows) levels[r.system as System] = Number(r.before);
+    this.check(await this.db.from("progression").upsert({ user_id: this.userId, levels, updated_at: new Date().toISOString() }));
+    this.check(await this.db.from("progression_log").delete().eq("date", date));
   }
 
   async saveLevel(e: LevelEntry, levels: Levels) {

@@ -1,14 +1,14 @@
 // coach-chat Edge Function logic: authenticates the rider, runs a chat turn or accepts/keeps a
 // proposal, and stores the conversation. Chat history is kept verbatim (tool turns included).
 
-import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID } from "@coach/core";
+import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
-import { type Deps, type RebalancePayload, rebalanceAfterSwap, RIDER_SWAP_REASON } from "./jobs";
+import { type Deps, type RebalancePayload, rebalanceAfterSwap, REPORTED_REASON, RIDER_SWAP_REASON } from "./jobs";
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider } from "./rider";
@@ -90,7 +90,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -180,6 +180,47 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     }
     await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:ftp:${sug.id}` });
     return json({ ok: true, ftp: sug.ftp_w, message: `FTP set to ${sug.ftp_w} W. Re-planning your fortnight now.${intervalsNote}` });
+  }
+
+  // "I did something else": record what was really ridden, so it's never scored against the
+  // planned session or moves a level; then rebalance the coming days around it.
+  if (body.action === "report" && body.date && body.kind && body.minutes) {
+    const t = today();
+    if (body.date > t || body.date < addDays(t, -3)) return json({ ok: false, message: "You can report rides from the last three days." });
+    const label = REPORTED_KINDS.find((k) => k.kind === body.kind)?.label ?? body.kind;
+    const rep = reportedSession(body.kind, body.minutes);
+    const rpe = body.rpe && body.rpe >= 1 && body.rpe <= 10 ? Math.round(body.rpe) : null;
+    const { data: u } = await db.from("profile").select("user_id").limit(1).single();
+    await db.from("ride_marks").upsert({ user_id: u!.user_id, date: body.date, rpe, kind: body.kind, minutes: Math.round(body.minutes), marked_at: new Date().toISOString() }, { onConflict: "user_id,date" });
+    await store.undoLevels(body.date); // any level change from scoring against the wrong session
+    const rider = await deps.rider();
+    const to = addDays(t, 13);
+    const was = (await store.sessionsBetween(body.date, body.date)).find((x) => x.status !== "swapped");
+    const reason = `${REPORTED_REASON}: ${label.toLowerCase()}, ${Math.round(body.minutes)} min${rpe ? `, RPE ${rpe}` : ""}.`;
+    if (body.date === t) {
+      const current = (await store.sessionsBetween(t, to)).filter((x) => x.status !== "swapped");
+      const plan = [...current.filter((x) => x.date !== t).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason })), { date: t, slot: was?.slot ?? ("morning" as const), libraryId: rep.libraryId, params: rep.params, reason }];
+      const ctx = rider.ctx(t);
+      // What was ridden is a fact, not a plan: record it even if it breaks a rule (e.g. too long for the day).
+      await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: { ...ctx, availability: { ...ctx.availability, [t]: Math.max(ctx.availability[t] ?? 0, body.minutes + 15) } }, reason: `Reported ride on ${t}`, rule: "reported", approvedBy: "rider", ftp: rider.ftp, forceWrite: true });
+    }
+    for (const r of await store.dayRides(body.date)) await store.enqueue("analyse", { activityId: r.id, date: body.date }, { dedupeKey: `analyse:${r.id}:report:${Date.now()}` });
+    const payload: RebalancePayload = { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: rep, note: `The rider reported riding ${label.toLowerCase()} for ${Math.round(body.minutes)} min${rpe ? ` at RPE ${rpe}` : ""} instead of the plan; adjust the next days for the fatigue that leaves (a hard day means an easier day next).` };
+    const jobDeps: Deps = { store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+    try {
+      const done = await Promise.race([rebalanceAfterSwap(jobDeps, payload, { notify: false }), new Promise<null>((res) => setTimeout(() => res(null), 75_000))]);
+      if (done) return json({ ok: true, rebalanced: done.moved, summary: done.summary });
+    } catch {
+      // background job below
+    }
+    await store.enqueue("rebalance", payload as unknown as Record<string, unknown>, { dedupeKey: `rebalance:report:${body.date}:${Math.floor(Date.now() / 60_000)}` });
+    return json({ ok: true, rebalancing: true });
+  }
+
+  // Delivery to the Bolt: the last hourly check of Intervals.icu (and its Wahoo upload).
+  if (body.action === "bolt-status") {
+    const raw = await store.getCursor("bolt_status");
+    return json(raw ? JSON.parse(raw) : { ok: null });
   }
 
   // One-tap swap from the ride carousel: validated and committed like any other change.

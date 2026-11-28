@@ -35,6 +35,16 @@ export interface Job {
   dedupeKey?: string;
 }
 
+export interface RideMark {
+  date: string;
+  rpe: number | null;
+  markedAt: string;
+  alerted: boolean;
+  /** Set when the rider did something other than the planned session. */
+  kind?: string | null;
+  minutes?: number | null;
+}
+
 export interface LevelEntry {
   date: string;
   system: System;
@@ -82,7 +92,7 @@ export interface Store {
   /** Rides on a date with their execution score, if analysed. */
   ridesOn(date: string): Promise<{ id: string; executionScore?: number }[]>;
   /** "Done it" marks from the app between two dates. */
-  rideMarks(from: string, to: string): Promise<{ date: string; rpe: number | null; markedAt: string; alerted: boolean }[]>;
+  rideMarks(from: string, to: string): Promise<RideMark[]>;
   markAlerted(date: string): Promise<void>;
   /** Progression levels per energy system (defaults until a session has been recorded). */
   /** With `today`, levels ease off after a break (decayLevels). */
@@ -90,6 +100,8 @@ export interface Store {
   /** The level change already recorded for a date and system (a re-analysed day replaces it). */
   levelEntry(date: string, system: System): Promise<LevelEntry | null>;
   saveLevel(entry: LevelEntry, levels: Levels): Promise<void>;
+  /** Undo the level changes recorded for a date (e.g. the session wasn't what was ridden). */
+  undoLevels(date: string): Promise<void>;
   /** All rides on a date, in start order. */
   dayRides(date: string): Promise<{ id: string; minutes: number; isCommute: boolean; startLocal: string }[]>;
   rpeFor(activityId: string): Promise<number | undefined>;
@@ -207,7 +219,7 @@ export class MemoryStore implements Store {
       return score === undefined ? { id: a.intervalsId } : { id: a.intervalsId, executionScore: score };
     });
   }
-  marks: { date: string; rpe: number | null; markedAt: string; alerted: boolean }[] = [];
+  marks: RideMark[] = [];
   levelState: Levels = { ...DEFAULT_LEVELS };
   levelLog: LevelEntry[] = [];
   async levels(today?: string) {
@@ -218,6 +230,10 @@ export class MemoryStore implements Store {
   }
   async levelEntry(date: string, system: System) {
     return this.levelLog.find((e) => e.date === date && e.system === system) ?? null;
+  }
+  async undoLevels(date: string) {
+    for (const e of this.levelLog.filter((x) => x.date === date)) this.levelState[e.system] = e.before;
+    this.levelLog = this.levelLog.filter((x) => x.date !== date);
   }
   async saveLevel(entry: LevelEntry, levels: Levels) {
     this.levelLog = [...this.levelLog.filter((e) => !(e.date === entry.date && e.system === entry.system)), entry];

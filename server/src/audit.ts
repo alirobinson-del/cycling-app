@@ -6,6 +6,17 @@ import type { StoredSession } from "./store";
 
 export type AuditEvent = IntervalsEvent & { workout_doc?: { duration?: number } | null };
 
+/** Intervals.icu's link to Wahoo: planned workouts must be set to upload, and none may have failed. */
+export function auditWahoo(athlete: Record<string, unknown>, events: AuditEvent[], from: string, to: string): string[] {
+  const issues: string[] = [];
+  if (athlete.wahoo_upload_workouts !== true) issues.push("Intervals.icu isn't set to send planned workouts to Wahoo (Settings, Wahoo, upload planned workouts)");
+  for (const e of events.filter((x) => x.external_id?.startsWith("coach-") && x.start_date_local.slice(0, 10) >= from && x.start_date_local.slice(0, 10) <= to)) {
+    const errs = e.push_errors;
+    if (errs && (!Array.isArray(errs) || errs.length > 0)) issues.push(`${e.start_date_local.slice(0, 10)} ${e.name}: Wahoo upload failed (${JSON.stringify(errs).slice(0, 80)})`);
+  }
+  return issues;
+}
+
 export function auditBolt(sessions: StoredSession[], events: AuditEvent[], from: string, to: string): string[] {
   const issues: string[] = [];
   const committed = sessions.filter((s) => s.horizonState === "committed" && s.date >= from && s.date <= to && s.intervalsEventId !== undefined);

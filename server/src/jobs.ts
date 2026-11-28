@@ -4,7 +4,7 @@
 import { addDays, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
-import { type AuditEvent, auditBolt } from "./audit";
+import { type AuditEvent, auditBolt, auditWahoo } from "./audit";
 import { writeVerdict } from "./debrief";
 import type { Notifier } from "./notify";
 import { planWithClaude, type PlannerLlm } from "./planner-ai";
@@ -33,6 +33,8 @@ export const PLAN_SPEND_STOP_GBP = 18;
 
 /** Reason stored on a session the rider picked themselves; the rebalance never overwrites these. */
 export const RIDER_SWAP_REASON = "You swapped this in from the alternatives.";
+/** Reason prefix on a day the rider reported doing something other than the plan. */
+export const REPORTED_REASON = "You did this instead";
 const shortDay = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short" });
 
 export type Handler = (job: Job, d: Deps) => Promise<void>;
@@ -76,7 +78,9 @@ export const handlers: Record<string, Handler> = {
   async analyse(job, d) {
     const { activityId, date } = job.payload as { activityId: string; date: string };
     const rider = await d.rider();
-    const planned = (await d.store.sessionsBetween(date, date)).find((s) => s.status === "planned" || s.status === "done");
+    // A ride the rider reported as "something else" is never judged against the planned session.
+    const reported = (await d.store.rideMarks(date, date)).some((m) => m.kind);
+    const planned = reported ? undefined : (await d.store.sessionsBetween(date, date)).find((s) => s.status === "planned" || s.status === "done");
     const plan = planned ? buildSession(planned.libraryId, planned.params) : null;
     const limits = { ftp: rider.ftp, maxHr: rider.maxHr };
     const day = await d.store.dayRides(date);
@@ -206,15 +210,23 @@ export const handlers: Record<string, Handler> = {
     const to = addDays(today, 6);
     const sessions = await d.store.sessionsBetween(today, to);
     const events = (await d.intervals.events(today, to)) as AuditEvent[];
-    const issues = auditBolt(sessions, events, today, to);
+    const athlete = (await d.intervals.athlete?.().catch(() => null)) ?? null;
+    const issues = [...auditBolt(sessions, events, today, to), ...(athlete ? auditWahoo(athlete, events, today, to) : [])];
     const second = Boolean((job.payload as { second?: boolean }).second);
+    const at = new Date((d.now ?? Date.now)()).toISOString();
+    await d.store.setCursor("bolt_status", JSON.stringify({ ok: issues.length === 0, issues, checkedAt: at, days: sessions.filter((s) => s.horizonState === "committed").length }));
     if (issues.length === 0) return;
     if (!second) {
       await d.store.enqueue("refresh-bolt", {}, { dedupeKey: `refresh-bolt:audit:${today}:${(d.now ?? Date.now)()}` });
       await d.store.enqueue("audit", { second: true }, { dedupeKey: `audit2:${today}:${(d.now ?? Date.now)()}`, runAfter: (d.now ?? Date.now)() + 3 * 60_000 });
       return;
     }
-    await safeNotify(d, { title: "Bolt check failed", body: `${issues.slice(0, 2).join("; ")}${issues.length > 2 ? ` (+${issues.length - 2} more)` : ""}. Check the workout before you ride.`, url: "/#plan", tag: "audit" });
+    // Still wrong after a re-send: tell the rider (at most once a day for the same problem).
+    const key = `${today}:${issues.join("|")}`;
+    if ((await d.store.getCursor("bolt_alerted")) !== key) {
+      await d.store.setCursor("bolt_alerted", key);
+      await safeNotify(d, { title: "Bolt check failed", body: `${issues.slice(0, 2).join("; ")}${issues.length > 2 ? ` (+${issues.length - 2} more)` : ""}. Check the workout before you ride.`, url: "/#today", tag: "audit" });
+    }
     throw new Error(`Bolt audit: ${issues.join("; ")}`);
   },
 
@@ -318,6 +330,8 @@ export async function runOne(d: Deps, hs: Record<string, Handler> = handlers): P
 }
 
 export interface RebalancePayload {
+  /** Extra context for the planner, e.g. what the rider reported doing instead. */
+  note?: string;
   date: string;
   from: { libraryId: string; params: Record<string, number> } | null;
   to: { libraryId: string; params: Record<string, number> } | null;
@@ -333,14 +347,14 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
     const end = addDays(today, 13);
     const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
     const eventDays = new Set(ctx.events.map((e) => e.date));
-    const riderChosen = new Set(stored.filter((s) => s.reason === RIDER_SWAP_REASON).map((s) => s.date));
+    const riderChosen = new Set(stored.filter((s) => s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)).map((s) => s.date));
     const open = range(addDays(date, 1), 6).filter((x) => x >= today && x <= end && !eventDays.has(x) && !riderChosen.has(x));
     if (open.length === 0) return { moved: [], summary: "" };
     const isKey = (id?: string | null) => Boolean(id && LIBRARY_BY_ID[id]?.isKey);
     const name = (x: { libraryId: string } | null) => (x ? (LIBRARY_BY_ID[x.libraryId]?.name ?? x.libraryId) : "rest");
     const required = from && isKey(from.libraryId) && !isKey(toSession?.libraryId) ? [{ libraryId: from.libraryId, reason: `The rider swapped this out on ${date}. Put it back this week where the spacing rules allow.` }] : [];
     const tss = (x: { libraryId: string; params: Record<string, number> } | null) => (x ? Math.round(estimateTss(buildSession(x.libraryId, x.params))) : 0);
-    const situation = `The rider swapped ${date} from ${name(from)} (TSS ${tss(from)}${isKey(from?.libraryId) ? ", key" : ""}) to ${name(toSession)} (TSS ${tss(toSession)}${isKey(toSession?.libraryId) ? ", key" : ""}). Rebalance only the dates to plan.`;
+    const situation = `The rider swapped ${date} from ${name(from)} (TSS ${tss(from)}${isKey(from?.libraryId) ? ", key" : ""}) to ${name(toSession)} (TSS ${tss(toSession)}${isKey(toSession?.libraryId) ? ", key" : ""}). Rebalance only the dates to plan.${payload.note ? ` ${payload.note}` : ""}`;
     const fixed = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
     const monthStart = `${today.slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);

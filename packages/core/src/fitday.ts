@@ -84,3 +84,34 @@ export function fitDay(input: FitInput): Fit {
   if (easy && ok(easy, input)) return { ...easy, minutes: Math.round(minutesOf(easy.libraryId, easy.params)), note: cur ? "Same easy ride, fitted to your time." : "An easy ride that fits your time." };
   return rest;
 }
+
+export type ReportedKind = "easy" | "tempo" | "threshold" | "vo2" | "sprints" | "race";
+export const REPORTED_KINDS: { kind: ReportedKind; label: string }[] = [
+  { kind: "easy", label: "Easy or endurance" },
+  { kind: "tempo", label: "Tempo or sweet spot" },
+  { kind: "threshold", label: "Threshold efforts" },
+  { kind: "vo2", label: "VO2 or hard intervals" },
+  { kind: "sprints", label: "Sprints" },
+  { kind: "race", label: "Race or fast group ride" },
+];
+
+/** The library session that best stands for a ride the rider reports, so the plan's record, the
+ * key-session spacing and the rebalance treat it like what was really ridden. */
+export function reportedSession(kind: ReportedKind, minutes: number): { libraryId: string; params: Params } {
+  const m = Math.round(minutes / 15) * 15;
+  const clamp = (lo: number, hi: number) => Math.min(hi, Math.max(lo, m));
+  switch (kind) {
+    case "easy":
+      return m <= 45 ? { libraryId: "recovery-spin", params: { minutes: clamp(30, 75) } } : m <= 180 ? { libraryId: "z2-endurance", params: { minutes: clamp(45, 180) } } : { libraryId: "long-ride", params: { minutes: clamp(150, 300) } };
+    case "tempo":
+      return { libraryId: "tempo-long", params: { reps: minutes >= 75 ? 2 : 1, rep_min: minutes >= 75 ? 30 : 25 } };
+    case "threshold":
+      return { libraryId: "threshold-2x20", params: {} };
+    case "vo2":
+      return { libraryId: "vo2-5x4", params: {} };
+    case "sprints":
+      return { libraryId: "sprints-short", params: {} };
+    case "race":
+      return { libraryId: "road-race-simulation", params: { minutes: clamp(75, 180) } };
+  }
+}

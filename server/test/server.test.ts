@@ -1,6 +1,6 @@
-import { addDays, blockOf, buildSkeleton, decayLevels, DEFAULT_LEVELS, withRollingBlocks, LIBRARY_BY_ID, planHorizon, range, sessionLevel, validate, type ValidationContext } from "@coach/core";
+import { addDays, blockOf, buildSession, buildSkeleton, reportedSession, decayLevels, DEFAULT_LEVELS, withRollingBlocks, LIBRARY_BY_ID, planHorizon, range, sessionLevel, validate, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
-import { type AuditEvent, auditBolt } from "../src/audit";
+import { type AuditEvent, auditBolt, auditWahoo } from "../src/audit";
 import { commitPlanChange, externalId } from "../src/commit";
 import { IntervalsClient, IntervalsError, type IntervalsEvent } from "../src/intervals";
 import { type Deps, handlers, RIDER_SWAP_REASON, runOne } from "../src/jobs";
@@ -602,5 +602,39 @@ describe("long-term use", () => {
     await handlers["poll-activities"]!(job("poll-activities"), d);
     expect((await store.jobs()).filter((j) => j.kind === "analyse")).toHaveLength(2);
     expect(store.activities.get("c9")!.isCommute).toBe(true);
+  });
+});
+
+describe("regression 28 Nov: rode the old plan, app had swapped in a ladder", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+  it("a reported ride isn't scored against the plan and its level change is undone", async () => {
+    const store = new MemoryStore();
+    await store.replaceSessions(TODAY, TODAY, [{ date: TODAY, slot: "morning", libraryId: "threshold-ladder", params: {}, reason: "", externalId: `coach-${TODAY}-morning`, horizonState: "committed", isKey: true, status: "planned" }]);
+    store.levelState.threshold = 5.5;
+    await store.saveActivity({ intervalsId: "e1", date: TODAY, minutes: 150, tss: null, isCommute: false, hasPower: true, startLocal: `${TODAY}T09:00:00` });
+    const d: Deps = { store, intervals: { streams: async () => ({ watts: new Array(150 * 60).fill(240), heartrate: [] }) } as unknown as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => 0 };
+    // Before: the endurance ride is scored against the ladder and the level drops.
+    await handlers.analyse!(job("analyse", { activityId: "e1", date: TODAY }), d);
+    expect((await store.levels()).threshold).toBeLessThan(5.5);
+    // The rider reports what they did: the level is restored and re-analysis doesn't touch it.
+    store.marks.push({ date: TODAY, rpe: 4, markedAt: `${TODAY}T18:00:00Z`, alerted: false, kind: "easy", minutes: 150 });
+    await store.undoLevels(TODAY);
+    await handlers.analyse!(job("analyse", { activityId: "e1", date: TODAY }), d);
+    expect((await store.levels()).threshold).toBe(5.5);
+    expect((await store.analysis("e1"))!.plannedExternalId).toBeNull();
+  });
+
+  it("reported kinds map to sessions that stand for them", () => {
+    expect(reportedSession("easy", 150)).toEqual({ libraryId: "z2-endurance", params: { minutes: 150 } });
+    expect(reportedSession("easy", 240).libraryId).toBe("long-ride");
+    expect(LIBRARY_BY_ID[reportedSession("vo2", 60).libraryId]!.isKey).toBe(true);
+    for (const k of ["easy", "tempo", "threshold", "vo2", "sprints", "race"] as const) expect(() => buildSession(reportedSession(k, 90).libraryId, reportedSession(k, 90).params)).not.toThrow();
+  });
+
+  it("the Bolt check catches Wahoo upload switched off and failed uploads", () => {
+    const ev = { start_date_local: `${TODAY}T00:00:00`, name: "Endurance", category: "WORKOUT" as const, external_id: `coach-${TODAY}-morning` };
+    expect(auditWahoo({ wahoo_upload_workouts: true }, [ev], TODAY, TODAY)).toEqual([]);
+    expect(auditWahoo({ wahoo_upload_workouts: false }, [ev], TODAY, TODAY)[0]).toMatch(/isn't set to send/);
+    expect(auditWahoo({ wahoo_upload_workouts: true }, [{ ...ev, push_errors: [{ msg: "token expired" }] }], TODAY, TODAY)[0]).toMatch(/Wahoo upload failed/);
   });
 });

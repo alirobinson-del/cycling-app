@@ -21,7 +21,7 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { requestReplan, swapRide } from "./coachApi";
+import { reportRideApi, requestReplan, swapRide } from "./coachApi";
 import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
 
 export interface PlanSettings {
@@ -316,7 +316,24 @@ export function useApp() {
     [derived, update, refreshPlan, watchPlan],
   );
 
-  return { settings, update, derived, trySwap, editDay, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
+  /** "I did something else": record what was ridden; the server rebalances the next days. */
+  const reportRide = useCallback(
+    async (date: string, kind: string, minutes: number, rpe: number): Promise<{ error: string | null; note?: string }> => {
+      if (!derived.fromServer) return { error: null, note: "Saved on this device." };
+      try {
+        const res = await reportRideApi(date, kind, minutes, rpe);
+        if (!res.ok) return { error: res.message ?? "Couldn't save that." };
+        refreshPlan();
+        if (res.rebalancing) watchPlan();
+        return { error: null, note: res.rebalanced?.length ? `Next days adjusted: ${res.rebalanced.join("; ")}.` : res.rebalanced ? "The next days still fit." : "Adjusting the next days." };
+      } catch (e) {
+        return { error: e instanceof Error ? e.message : "Couldn't reach the server." };
+      }
+    },
+    [derived, refreshPlan, watchPlan],
+  );
+
+  return { settings, update, derived, trySwap, editDay, reportRide, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
 }
 
 export type App = ReturnType<typeof useApp>;
