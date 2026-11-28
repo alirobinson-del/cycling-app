@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, analyseRide, buildSession, durationS, joinRides, nextLevel, type RideFacts, sessionLevel, daysBetween, estimateTss, type GoalType, LIBRARY_BY_ID, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
+import { addDays, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { type AuditEvent, auditBolt } from "./audit";
@@ -165,6 +165,38 @@ export const handlers: Record<string, Handler> = {
     await rebalanceAfterSwap(d, job.payload as unknown as RebalancePayload, { notify: true });
   },
 
+  /** Progressive overload: re-size coming key sessions to the rider's current level. Never
+   * today's session, never a day the rider set themselves, and only when the dose is half a
+   * level or more off (so the plan doesn't churn). */
+  async redose(job, d) {
+    const { systems, reason } = job.payload as { systems?: System[]; reason?: string };
+    const today = d.today();
+    const end = addDays(today, 13);
+    const rider = await d.rider();
+    const ctx = rider.ctx(today);
+    const levels = await d.store.levels();
+    const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
+    const moved: string[] = [];
+    const plan = stored.map((s) => {
+      const base = { date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason };
+      const e = LIBRARY_BY_ID[s.libraryId];
+      const sys = e ? systemOf(e.energySystem) : null;
+      if (!e?.isKey || !sys || s.date <= today || s.reason === RIDER_SWAP_REASON || (systems && !systems.includes(sys))) return base;
+      const weekType = rider.skeleton.find((w) => w.start === weekStart(s.date))?.type ?? "base";
+      const target = targetLevel(levels[sys], weekType);
+      const now = sessionLevel(s.libraryId, s.params)?.level ?? target;
+      if (Math.abs(now - target) < 0.5) return base;
+      const p = paramsForLevel(s.libraryId, target, ctx.availability[s.date] ?? Infinity);
+      if (!p || JSON.stringify(p) === JSON.stringify(s.params)) return base;
+      moved.push(`${shortDay(s.date)}: ${sessionTitle(s.libraryId, s.params)} to ${sessionTitle(s.libraryId, p)}`);
+      return { ...base, params: p };
+    });
+    if (moved.length === 0) return;
+    const r = await commitPlanChange(d.store, d.writer, { plan, from: today, to: end, ctx, reason: `Sessions sized to your level${reason ? ` (${reason})` : ""}: ${moved.join("; ")}`, rule: "progression", approvedBy: "auto_rule", ftp: rider.ftp });
+    if (!r.ok) return; // a dose change that breaks a rule is simply not made
+    await safeNotify(d, { title: reason ? `${reason}` : "Plan sized to your level", body: moved.join("; "), url: "/#plan", tag: "redose" });
+  },
+
   /** Nightly Bolt check: compare the committed week on Intervals.icu with the plan. On a
    * mismatch, re-send the week once and check again; alert only if it's still wrong. */
   async audit(job, d) {
@@ -240,7 +272,8 @@ export const handlers: Record<string, Handler> = {
     });
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
     await d.store.setCursor("horizon_end", to);
-    await d.store.enqueue("audit", {}, { dedupeKey: `audit:${today}`, runAfter: (d.now ?? Date.now)() + 2 * 60_000 });
+    await d.store.enqueue("redose", {}, { dedupeKey: `redose:nightly:${today}` });
+    await d.store.enqueue("audit", {}, { dedupeKey: `audit:${today}`, runAfter: (d.now ?? Date.now)() + 3 * 60_000 });
     // Only automatic rule changes notify: the rider already knows about changes they asked for,
     // and the nightly roll-forward adds a new day every night.
     if (trigger && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });
@@ -344,4 +377,5 @@ async function updateLevel(d: Deps, date: string, planned: StoredSession, activi
     { date, system: lvl.system, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },
     { ...levels, [lvl.system]: after },
   );
+  if (Math.abs(after - levels[lvl.system]) >= 0.1) await d.store.enqueue("redose", { systems: [lvl.system], reason: `${SYSTEM_NAMES[lvl.system]} level ${after > levels[lvl.system] ? "up" : "down"} to ${after.toFixed(1)}` }, { dedupeKey: `redose:${date}:${lvl.system}:${after}` });
 }

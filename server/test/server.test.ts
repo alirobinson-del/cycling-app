@@ -4,7 +4,7 @@ import { type AuditEvent, auditBolt } from "../src/audit";
 import { commitPlanChange, externalId } from "../src/commit";
 import { IntervalsClient, IntervalsError, type IntervalsEvent } from "../src/intervals";
 import { type Deps, handlers, RIDER_SWAP_REASON, runOne } from "../src/jobs";
-import { MemoryStore } from "../src/store";
+import { MemoryStore, type StoredSession } from "../src/store";
 import type { PlannedSessionInput } from "@coach/core";
 
 type P = PlannedSessionInput & { reason: string };
@@ -533,5 +533,31 @@ describe("progression levels in the jobs", () => {
     expect(avg(keyLevel(high))).toBeGreaterThan(avg(keyLevel(low)) + 1.5);
     expect(low.result.ok).toBe(true);
     expect(high.result.ok).toBe(true);
+  });
+});
+
+describe("automatic progressive overload", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+  const sess = (date: string, libraryId: string, params: Record<string, number>, reason = ""): StoredSession => ({ date, slot: "morning", libraryId, params, reason, externalId: `coach-${date}-morning`, horizonState: "committed", isKey: Boolean(LIBRARY_BY_ID[libraryId]!.isKey), status: "planned" });
+  it("re-sizes coming key sessions to the level, but not today or days the rider set", async () => {
+    const store = new MemoryStore();
+    const sent: string[] = [];
+    store.levelState.vo2 = 6;
+    const thu = addDays(TODAY, 3);
+    const sat = addDays(TODAY, 5);
+    await store.replaceSessions(TODAY, addDays(TODAY, 13), [
+      sess(TODAY, "vo2-30-30", { sets: 2, reps: 8, on_pct: 120 }),
+      sess(thu, "vo2-30-30", { sets: 2, reps: 8, on_pct: 120 }),
+      sess(sat, "vo2-6x3", { reps: 5, work_pct: 110 }, RIDER_SWAP_REASON),
+    ]);
+    const d: Deps = { store, intervals: {} as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => 0, notify: { send: async (n) => void sent.push(n.body) } };
+    await handlers.redose!(job("redose"), d);
+    const at = async (date: string) => (await store.sessionsBetween(date, date))[0]!;
+    expect((await at(TODAY)).params).toEqual({ sets: 2, reps: 8, on_pct: 120 }); // today untouched
+    expect((await at(sat)).params).toEqual({ reps: 5, work_pct: 110 }); // rider's choice untouched
+    const thuLevel = sessionLevel("vo2-30-30", (await at(thu)).params)!.level;
+    expect(thuLevel).toBeGreaterThan(sessionLevel("vo2-30-30", { sets: 2, reps: 8, on_pct: 120 })!.level + 1);
+    expect((await store.changes()).at(-1)!.rule).toBe("progression");
+    expect(sent).toHaveLength(1);
   });
 });

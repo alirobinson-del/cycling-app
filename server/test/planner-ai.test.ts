@@ -194,8 +194,8 @@ describe("rebalance after a swap", () => {
     const llm = new FakeLlm(answer ? [json(answer)] : [{ stop: "refusal" }]);
     d.llm = llm;
     await store.enqueue("rebalance", { date: tue, from: { libraryId: "threshold-3x12", params: { reps: 2 } }, to: { libraryId: "z2-endurance", params: { minutes: 75 } } });
-    await runOne(d);
-    return { store, llm, sent, job: (await store.jobs()).at(-1)! };
+    while (await runOne(d));
+    return { store, llm, sent, job: (await store.jobs()).filter((j) => j.kind === "rebalance").at(-1)! };
   }
 
   it("puts a dropped key session back later in the week, commits it automatically and says what moved", async () => {

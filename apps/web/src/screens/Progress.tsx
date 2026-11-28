@@ -66,6 +66,44 @@ export function Progress({ app }: { app: App }) {
         <div className="eyebrow">{goalName(plan.goal)}, ends week of {new Date(`${end.start}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}</div>
         <h1 className="title">Progress</h1>
       </header>
+      {live?.levels && (
+        <div className="card">
+          <div className="section-head">
+            <span className="section-title">Progression levels</span>
+            <span className="small">1 to 10, per type of training</span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {SYSTEMS.map((sys) => {
+              const lvl = live.levels[sys] ?? 0;
+              const last = live.levelLog.find((l) => l.system === sys);
+              const delta = last ? Math.round((Number(last.after) - Number(last.before)) * 10) / 10 : 0;
+              return (
+                <div key={sys} style={{ display: "grid", gridTemplateColumns: "84px 1fr 64px", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontSize: 14, fontWeight: 600 }}>{SYSTEM_NAMES[sys]}</span>
+                  <div style={{ height: 10, borderRadius: 5, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`${SYSTEM_NAMES[sys]} level ${lvl.toFixed(1)} of 10`}>
+                    <div className="arrive" style={{ width: `${(lvl / 10) * 100}%`, height: "100%", borderRadius: 5, background: LEVEL_COLOUR[sys] }} />
+                  </div>
+                  <span className="mono" style={{ textAlign: "right", fontSize: 14 }}>
+                    {lvl.toFixed(1)}
+                    {delta !== 0 && <span style={{ fontSize: 11, marginLeft: 4, color: delta > 0 ? "var(--ok)" : "var(--warn)" }}>{delta > 0 ? "▲" : "▼"}{Math.abs(delta).toFixed(1)}</span>}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          {live.levelLog.length > 0 ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
+              {live.levelLog.slice(0, 4).map((l) => (
+                <span key={`${l.date}-${l.system}`} className="small">
+                  {new Date(`${l.date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}: {sessionTitle(l.session)} (level {Number(l.session_level).toFixed(1)}){l.score != null ? `, scored ${l.score}` : ""}{l.rpe ? `, RPE ${l.rpe}` : ""} → {SYSTEM_NAMES[l.system as keyof typeof SYSTEM_NAMES]} {Number(l.before).toFixed(1)} to {Number(l.after).toFixed(1)}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span className="small">Levels start at a standard dose for a trained rider and move with each key session: up when you nail it, down when it's too much. The plan sets each session's reps and durations from them.</span>
+          )}
+        </div>
+      )}
       <div className="card">
         <div className="section-head" style={{ alignItems: "flex-end" }}>
           <div className="stat"><span className="k">FTP now</span><span className="v" style={{ fontSize: 36 }}>{ftp}<span className="small"> W</span></span><span style={{ fontSize: 13, color: "var(--ok-soft)" }}>{(ftp / weightKg).toFixed(2)} W/kg</span></div>
@@ -128,55 +166,17 @@ export function Progress({ app }: { app: App }) {
           <span className="small">Your power profile appears once your rides sync from Intervals.icu.</span>
         )}
       </div>
-      {live?.levels && (
-        <div className="card">
-          <div className="section-head">
-            <span className="section-title">Progression levels</span>
-            <span className="small">1 to 10, per type of training</span>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {SYSTEMS.map((sys) => {
-              const lvl = live.levels[sys] ?? 0;
-              const last = live.levelLog.find((l) => l.system === sys);
-              const delta = last ? Math.round((Number(last.after) - Number(last.before)) * 10) / 10 : 0;
-              return (
-                <div key={sys} style={{ display: "grid", gridTemplateColumns: "84px 1fr 64px", alignItems: "center", gap: 10 }}>
-                  <span style={{ fontSize: 14, fontWeight: 600 }}>{SYSTEM_NAMES[sys]}</span>
-                  <div style={{ height: 10, borderRadius: 5, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`${SYSTEM_NAMES[sys]} level ${lvl.toFixed(1)} of 10`}>
-                    <div className="arrive" style={{ width: `${(lvl / 10) * 100}%`, height: "100%", borderRadius: 5, background: LEVEL_COLOUR[sys] }} />
-                  </div>
-                  <span className="mono" style={{ textAlign: "right", fontSize: 14 }}>
-                    {lvl.toFixed(1)}
-                    {delta !== 0 && <span style={{ fontSize: 11, marginLeft: 4, color: delta > 0 ? "var(--ok)" : "var(--warn)" }}>{delta > 0 ? "▲" : "▼"}{Math.abs(delta).toFixed(1)}</span>}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-          {live.levelLog.length > 0 ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
-              {live.levelLog.slice(0, 4).map((l) => (
-                <span key={`${l.date}-${l.system}`} className="small">
-                  {new Date(`${l.date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}: {sessionTitle(l.session)} (level {Number(l.session_level).toFixed(1)}){l.score != null ? `, scored ${l.score}` : ""}{l.rpe ? `, RPE ${l.rpe}` : ""} → {SYSTEM_NAMES[l.system as keyof typeof SYSTEM_NAMES]} {Number(l.before).toFixed(1)} to {Number(l.after).toFixed(1)}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <span className="small">Levels start at a standard dose for a trained rider and move with each key session: up when you nail it, down when it's too much. The plan sets each session's reps and durations from them.</span>
-          )}
-        </div>
-      )}
       {live ? (
         <div className="card">
           <div className="section-head">
             <span className="section-title">Badges</span>
             <span className="small">Key-session streak: {live.streak} {live.streak === 1 ? "week" : "weeks"}</span>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0,1fr))", gap: 10 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", gap: 8 }}>
             {live.badges.map((b) => (
-              <button key={b.id} className="press" aria-pressed={badge === b.id} onClick={() => { cue(b.earned ? "win" : "tick"); setBadge(badge === b.id ? null : b.id); }} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, background: "none", border: 0, color: "var(--text-2)", cursor: "pointer", font: "500 12px var(--font)", textAlign: "center" }}>
-                <div style={{ width: 56, height: 56, borderRadius: 18, display: "flex", alignItems: "center", justifyContent: "center", background: b.earned ? "var(--accent)" : `conic-gradient(var(--accent) 0 ${Math.round((b.progress ?? 0) * 100)}%, var(--line) 0)`, color: b.earned ? "var(--accent-ink)" : "var(--muted)" }}>
-                  <div style={{ width: b.earned ? 56 : 44, height: b.earned ? 56 : 44, borderRadius: b.earned ? 18 : 14, background: b.earned ? "transparent" : "var(--surface)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>{b.earned ? "✓" : `${Math.round((b.progress ?? 0) * 100)}%`}</div>
+              <button key={b.id} className="press" aria-pressed={badge === b.id} onClick={() => { cue(b.earned ? "win" : "tick"); setBadge(badge === b.id ? null : b.id); }} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, background: "none", border: 0, color: "var(--text-2)", cursor: "pointer", font: "500 11px var(--font)", textAlign: "center" }}>
+                <div style={{ width: 44, height: 44, borderRadius: 14, display: "flex", alignItems: "center", justifyContent: "center", background: b.earned ? "var(--accent)" : `conic-gradient(var(--accent) 0 ${Math.round((b.progress ?? 0) * 100)}%, var(--line) 0)`, color: b.earned ? "var(--accent-ink)" : "var(--muted)" }}>
+                  <div style={{ width: b.earned ? 44 : 34, height: b.earned ? 44 : 34, borderRadius: b.earned ? 14 : 11, background: b.earned ? "transparent" : "var(--surface)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>{b.earned ? "✓" : `${Math.round((b.progress ?? 0) * 100)}%`}</div>
                 </div>
                 {b.name}
               </button>

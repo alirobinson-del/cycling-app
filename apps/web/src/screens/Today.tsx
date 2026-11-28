@@ -23,7 +23,6 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   const [rpeOpen, setRpeOpen] = useState(false);
   const [last, setLast] = useState<RideRow | null>(null);
   const [ftpSug, setFtpSug] = useState<FtpSuggestion | null>(null);
-  const [ftpMsg, setFtpMsg] = useState<string | null>(null);
   useEffect(() => {
     if (app.auth !== "signed_in") return;
     void loadRides(1).then((r) => setLast(r[0] ?? null));
@@ -38,10 +37,10 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
         cue("win");
         setTimeout(() => app.refreshPlan(), 90_000); // the re-plan runs on the server within a couple of minutes
       } else cue("tick");
-      setFtpMsg(r.message ?? (accept ? null : "Kept your current FTP."));
+      setMsg(r.message ?? (accept ? null : "Kept your current FTP."));
       setFtpSug(null);
     } catch (e) {
-      setFtpMsg(e instanceof Error ? e.message : "Couldn't reach the server.");
+      setMsg(e instanceof Error ? e.message : "Couldn't reach the server.");
     }
   };
   const s = horizon.find((d) => d.date === today)?.sessions[0];
@@ -113,7 +112,6 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
           </div>
         </article>
       )}
-      {ftpMsg && <div className="banner arrive" role="status">{ftpMsg}</div>}
 
       {app.auth === "signed_in" && !settings.weightConfirmed && (
         <div className="banner arrive" role="status" style={{ display: "flex", alignItems: "center", gap: 10 }}>
