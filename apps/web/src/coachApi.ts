@@ -66,7 +66,6 @@ export async function pendingFtp(): Promise<FtpSuggestion | null> {
 export const decideFtp = (suggestionId: number, accept: boolean) => call<{ ok: boolean; ftp?: number; message?: string }>({ action: "ftp", suggestionId, accept });
 
 /** Ask the server to re-plan the fortnight now (after plan, week, gym or event changes). */
-export const setDoses = (changes: { date: string; params: Record<string, number> }[]) => call<{ ok: boolean; message?: string }>({ action: "dose", changes });
 export const requestReplan = () => call<{ ok: boolean; message?: string }>({ action: "replan" });
 
 export interface ProgressData {

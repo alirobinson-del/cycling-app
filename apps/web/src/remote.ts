@@ -238,3 +238,13 @@ export async function loadLevels(): Promise<import("@coach/core").Levels | null>
   const { DEFAULT_LEVELS } = await import("@coach/core");
   return { ...DEFAULT_LEVELS, ...((data?.levels as Partial<import("@coach/core").Levels>) ?? {}) };
 }
+
+/** Time available on one date (null = back to the usual), saved straight away so the server's
+ * checks see it before the day's workout is changed. */
+export async function setDayMinutes(date: string, minutes: number | null): Promise<string | null> {
+  if (!supabase) return null;
+  const { data: u } = await supabase.auth.getUser();
+  if (!u.user) return "Not signed in";
+  const r = minutes === null ? await supabase.from("availability_overrides").delete().eq("date", date) : await supabase.from("availability_overrides").upsert({ user_id: u.user.id, date, max_minutes: minutes });
+  return r.error ? r.error.message : null;
+}

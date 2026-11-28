@@ -183,3 +183,26 @@ html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 .time-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: 999px; background: var(--inset); border: 1px solid var(--line); color: var(--text-2); font-size: 13px; font-weight: 600; cursor: pointer; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .replan-banner { position: absolute; top: calc(var(--safe-top) + 4px); left: 16px; right: 16px; z-index: 30; display: flex; align-items: center; gap: 10px; background: rgba(14, 26, 34, 0.92); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+
+/* Workout detail: one layout for Today and Plan. */
+.detail { display: flex; flex-direction: column; gap: 18px; padding-top: 4px; }
+.detail section { display: flex; flex-direction: column; gap: 8px; }
+.detail p { margin: 0; font-size: 14px; color: var(--text-2); line-height: 1.5; }
+.detail ul { margin: 0; padding-left: 18px; font-size: 14px; color: var(--text-2); display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }
+.detail-h { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--info); }
+.structure { width: 100%; border-collapse: collapse; }
+.structure th { text-align: left; vertical-align: top; font-size: 13px; font-weight: 600; color: var(--text-2); padding: 8px 10px 8px 0; width: 30%; border-top: 1px solid var(--line); }
+.structure td { padding: 6px 0; border-top: 1px solid var(--line); }
+.structure tr:first-child th, .structure tr:first-child td { border-top: 0; }
+.rep-badge { display: inline-block; margin-left: 6px; font: 700 11px var(--mono); color: var(--accent-ink); background: var(--accent); padding: 1px 5px; border-radius: 5px; }
+.step { display: grid; grid-template-columns: 10px 52px auto 1fr; align-items: center; gap: 8px; font-size: 13px; padding: 2px 0; }
+.step .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zdot { width: 10px; height: 10px; border-radius: 3px; }
+.evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.grade { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; border: 1px solid; }
+.expand-btn { background: none; border: 0; padding: 6px 0; color: var(--accent); font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; }
+.expand-btn svg { transition: transform 0.2s; }
+.expand-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.quick-times { display: flex; flex-wrap: wrap; gap: 6px; }
+.quick-times .chip { min-height: 38px; padding: 0 12px; }
+.clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

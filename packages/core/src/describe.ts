@@ -233,3 +233,30 @@ export function planRole(weekType: string, isKey: boolean): string {
   };
   return `${phase[weekType] ?? ""} ${isKey ? "This is one of the week's key sessions, so it's the one to protect." : "It supports the key sessions without eating into recovery."}`.trim();
 }
+
+/** Feel and pacing advice for a session's energy system. */
+export function coaching(energySystem: string): { feel: string; pacing: string[] } {
+  return COACHING[energySystem] ?? COACHING.endurance!;
+}
+
+export interface StructureRow {
+  title: string;
+  repeat: number;
+  steps: { durationS: number; lowW: number; highW: number; zone: number; cue?: string; hard: boolean }[];
+}
+
+/** The workout as a table: each block with its repeats and steps in watts and zones. */
+export function structure(w: Workout, ftp: number): StructureRow[] {
+  return w.blocks.map((b) => ({
+    title: b.title ?? "",
+    repeat: b.repeat,
+    steps: b.steps.map((st) => ({
+      durationS: st.durationS,
+      lowW: Math.round((st.lowPct / 100) * ftp),
+      highW: Math.round((st.highPct / 100) * ftp),
+      zone: zoneFor((st.lowPct + st.highPct) / 2).z,
+      ...(st.cue ? { cue: st.cue } : {}),
+      hard: (st.lowPct + st.highPct) / 2 >= 76,
+    })),
+  }));
+}

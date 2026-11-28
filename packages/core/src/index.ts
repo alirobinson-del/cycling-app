@@ -10,3 +10,4 @@ export * from "./planner";
 export * from "./describe";
 export * from "./alternatives";
 export * from "./progression";
+export * from "./fitday";

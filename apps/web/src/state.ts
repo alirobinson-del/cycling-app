@@ -20,8 +20,8 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { requestReplan, setDoses, swapRide } from "./coachApi";
-import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, supabase } from "./remote";
+import { requestReplan, swapRide } from "./coachApi";
+import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -206,7 +206,7 @@ export function useApp() {
       saved.current = settings;
       // Plan-shaping changes re-plan the fortnight on the server straight away.
       const changed = (k: keyof Settings) => JSON.stringify(prev?.[k]) !== JSON.stringify(settings[k]);
-      if (prev && (changed("ftp") || changed("untrackedHours") || changed("dayMinutes") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
+      if (prev && (changed("ftp") || changed("untrackedHours") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
         try {
           await requestReplan();
           watchPlanRef.current();
@@ -279,30 +279,42 @@ export function useApp() {
     [derived, update, refreshPlan, watchPlan],
   );
 
-  /** Change the dose (reps, durations) of sessions on these dates, keeping the sessions. */
-  const trySetDoses = useCallback(
-    async (changes: { date: string; params: Record<string, number> }[]): Promise<string | null> => {
-      const all = derived.horizon.flatMap((d) => d.sessions);
-      const trial = all.map((x) => ({ ...x, params: changes.find((c) => c.date === x.date)?.params ?? x.params }));
-      const r = validate(trial, derived.ctx);
-      if (!r.ok) return r.findings.find((f) => f.severity === "fail")?.message ?? "That change breaks a training rule.";
+  /** Edit day: save the day's time, then set its workout (the rest of the week rebalances). */
+  const editDay = useCallback(
+    async (date: string, minutes: number | null, libraryId: string | null, params: Record<string, number>): Promise<{ error: string | null; note?: string }> => {
+      const err = await setDayMinutes(date, minutes);
+      if (err) return { error: err };
+      update((s) => {
+        const dayMinutes = { ...s.dayMinutes };
+        if (minutes === null) delete dayMinutes[date];
+        else dayMinutes[date] = minutes;
+        return { ...s, dayMinutes };
+      });
+      const cur = derived.horizon.find((d) => d.date === date)?.sessions[0];
+      if ((cur?.libraryId ?? null) === libraryId && JSON.stringify(cur?.params ?? {}) === JSON.stringify(params)) return { error: null };
+      const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
+      const ctx = { ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes ?? derived.ctx.availability[date] ?? 0 } };
+      const trial = libraryId ? [...others, { date, slot: cur?.slot ?? ("morning" as const), libraryId, params }] : others;
+      const r = validate(trial, ctx);
+      if (!r.ok) return { error: r.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule." };
       if (derived.fromServer) {
         try {
-          const res = await setDoses(changes);
-          if (!res.ok) return res.message ?? "The server refused that change.";
+          const res = await swapRide(date, libraryId, params);
+          if (!res.ok) return { error: res.message ?? "The server refused that change." };
           refreshPlan();
-          return null;
+          if (res.rebalancing) watchPlan();
+          return { error: null, note: res.rebalanced?.length ? `Rest of the week rebalanced: ${res.rebalanced.join("; ")}.` : res.rebalanced ? "The rest of the week still fits." : "Rebalancing the rest of the week." };
         } catch (e) {
-          return e instanceof Error ? e.message : "Couldn't reach the server.";
+          return { error: e instanceof Error ? e.message : "Couldn't reach the server." };
         }
       }
-      update((s) => ({ ...s, swaps: { ...s.swaps, ...Object.fromEntries(changes.map((c) => { const x = all.find((y) => y.date === c.date)!; return [c.date, { ...x, params: c.params }]; })) } }));
-      return null;
+      update((s) => ({ ...s, swaps: { ...s.swaps, [date]: { date, slot: cur?.slot ?? "morning", libraryId: libraryId ?? "rest", params } } }));
+      return { error: null };
     },
-    [derived, update, refreshPlan],
+    [derived, update, refreshPlan, watchPlan],
   );
 
-  return { settings, update, derived, trySwap, trySetDoses, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
+  return { settings, update, derived, trySwap, editDay, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
 }
 
 export type App = ReturnType<typeof useApp>;

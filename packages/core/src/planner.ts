@@ -211,7 +211,9 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
     const ref = [...h.skeleton].filter((w) => w.start < ws && ["base", "build", "specialty"].includes(w.type)).pop();
     // The reference week the validator will use: ridden history if any, else what this horizon
     // already planned for it, else the block target.
-    const plannedIn = (start: string) => (weeks.includes(start) ? sessions.filter((x) => weekStart(x.date) === start).reduce((t, x) => t + minutesOf(x.libraryId, x.params), 0) : 0);
+    // Only a whole week planned inside this horizon is a fair reference; a part-week (horizon
+    // starting mid-week) would squeeze the next week to almost nothing.
+    const plannedIn = (start: string) => (weeks.includes(start) && start >= h.today ? sessions.filter((x) => weekStart(x.date) === start).reduce((t, x) => t + minutesOf(x.libraryId, x.params), 0) : 0);
     const refMinutes = ref ? histMinutes(ref.start) || plannedIn(ref.start) || ref.targetHours * 60 : undefined;
     const prevKeys = sessions.filter((x) => LIBRARY_BY_ID[x.libraryId]?.isKey).map((x) => x.date);
     const weekSessions = planWeek({

@@ -118,3 +118,14 @@ describe("health flag", () => {
     expect(result.ok).toBe(true);
   });
 });
+
+describe("regression: horizon starting mid-week", () => {
+  it("a Saturday start doesn't squeeze the next week to rest days", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const sat = addDays(START, 5);
+    const { days, result } = planHorizon({ today: sat, goal: "ftp", skeleton: sk, ctx: ctx(sat, sk) });
+    const nextWeek = days.filter((d) => d.date >= addDays(START, 7) && d.date < addDays(START, 14));
+    expect(nextWeek.filter((d) => d.sessions.length > 0).length).toBeGreaterThanOrEqual(5);
+    expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+  });
+});

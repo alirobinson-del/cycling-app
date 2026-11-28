@@ -1,9 +1,9 @@
-import { buildSession, buildSkeleton, describeWorkout, type GoalType, PURPOSE, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
-import { DaySheet } from "../ui/DaySheet";
+import { buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { EditDay } from "../ui/EditDay";
+import { WorkoutDetail } from "../ui/WorkoutDetail";
 import { Wave } from "../ui/Wave";
 import { useEffect, useMemo, useState } from "react";
 import { cue } from "../cue";
-import { outOfStep } from "../levels";
 import { latestAutoChange } from "../remote";
 import { type App, dayLabel, sessionName } from "../state";
 import { IconBack, IconChevron } from "../ui/Icons";
@@ -22,89 +22,41 @@ const COLOURS = ["var(--z5)", "#ff8a3d", "var(--z4)", "var(--z3)", "var(--z2)"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export function Plan({ app }: { app: App }) {
-  const [view, setView] = useState<"horizon" | "catalogue" | "setup" | "week" | "event">("horizon");
+  const [view, setView] = useState<"horizon" | "setup-menu" | "catalogue" | "setup" | "week" | "event">("horizon");
   const [goal, setGoal] = useState<GoalType>(app.settings.plan.goal);
-  if (view === "catalogue") return <Catalogue onBack={() => setView("horizon")} onPick={(g) => { setGoal(g); setView("setup"); }} current={app.settings.plan.goal} />;
+  if (view === "setup-menu") return <SetupMenu app={app} onBack={() => setView("horizon")} open={setView} />;
+  if (view === "catalogue") return <Catalogue onBack={() => setView("setup-menu")} onPick={(g) => { setGoal(g); setView("setup"); }} current={app.settings.plan.goal} />;
   if (view === "setup") return <Setup app={app} goal={goal} onBack={() => setView("catalogue")} onDone={() => setView("horizon")} />;
-  if (view === "week") return <WeekEditor app={app} onBack={() => setView("horizon")} />;
-  if (view === "event") return <AddEvent app={app} onBack={() => setView("horizon")} />;
+  if (view === "week") return <WeekEditor app={app} onBack={() => setView("setup-menu")} />;
+  if (view === "event") return <AddEvent app={app} onBack={() => setView("setup-menu")} />;
   return <Horizon app={app} open={setView} />;
 }
 
 const ZONE_COLOURS = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "var(--z5)", "var(--z5)", "var(--z5)"];
 
-const Ic = {
-  plan: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2" /></svg>,
-  week: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M3 10h18M8 3v4M16 3v4" /></svg>,
-  event: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5" /></svg>,
-};
-
-function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "event") => void }) {
+function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "event" | "setup-menu") => void }) {
   const { derived, settings } = app;
-  const [day, setDay] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [dismissed, setDismissed] = useState<string>("");
-  const [matching, setMatching] = useState(false);
-  const allSteps = outOfStep(app);
-  const steps = allSteps.map((x) => x.date).join() === dismissed ? [] : allSteps;
-  const matchAll = async () => {
-    setMatching(true);
-    const err = await app.trySetDoses(steps.map((x) => ({ date: x.date, params: x.check.matched! })));
-    setMatching(false);
-    cue(err ? "tick" : "confirm");
-    setMsg(err ?? `Updated ${steps.length} ${steps.length === 1 ? "session" : "sessions"} to your level.${derived.fromServer ? " Your Bolt updates in a moment." : ""}`);
-  };
   const [auto, setAuto] = useState<{ reason: string; rule: string; at: string } | null>(null);
   useEffect(() => {
     if (app.auth === "signed_in") void latestAutoChange().then(setAuto);
   }, [app.auth, derived.horizon]);
-  const weekly = settings.week.reduce((t, m) => t + m, 0) / 60;
-  const upcoming = settings.events.filter((e) => e.date >= derived.today).length;
   return (
     <main className="screen">
-      <header>
-        <div className="eyebrow">{goalName(settings.plan.goal)}, {settings.plan.hours} h a week</div>
-        <h1 className="title">Next 14 days</h1>
+      <header className="section-head" style={{ alignItems: "center" }}>
+        <div>
+          <div className="eyebrow">{goalName(settings.plan.goal)}, {settings.plan.hours} h a week</div>
+          <h1 className="title">Next 14 days</h1>
+        </div>
+        <button className="btn press" style={{ minHeight: 44, padding: "0 14px", borderRadius: 14 }} onClick={() => { cue("tick"); open("setup-menu"); }}>Plan setup</button>
       </header>
-      {derived.fails.length > 0 && <div className="banner" role="status">Some days use a standard week because: {derived.fails[0]}</div>}
-      <nav className="actions" aria-label="Plan settings">
-        <button className="action press" onClick={() => { cue("tick"); open("catalogue"); }}>
-          <span className="ic"><Ic.plan /></span><span className="lbl">Plan</span><span className="sub">{goalName(settings.plan.goal)}</span>
-        </button>
-        <button className="action press" onClick={() => { cue("tick"); open("week"); }}>
-          <span className="ic"><Ic.week /></span><span className="lbl">My week</span><span className="sub">{weekly.toFixed(1)} h available</span>
-        </button>
-        <button className="action press" onClick={() => { cue("tick"); open("event"); }}>
-          <span className="ic"><Ic.event /></span><span className="lbl">Events</span><span className="sub">{upcoming ? `${upcoming} coming up` : "Add one"}</span>
-        </button>
-      </nav>
-      {msg && <div className="banner arrive" role="status">{msg}</div>}
-      {auto && !msg && (
+      {(msg || auto) && (
         <div className="banner arrive" role="status">
-          <span style={{ color: "var(--info)", fontWeight: 600 }}>{auto.rule === "rebalance after swap" ? "Rebalanced after your swap" : `Adjusted: ${auto.rule}`}</span>
-          {" · "}{auto.reason}
+          {msg ?? <><span style={{ color: "var(--info)", fontWeight: 600 }}>{auto!.rule === "rebalance after swap" ? "Rebalanced after your change" : `Adjusted: ${auto!.rule}`}</span> · {auto!.reason}</>}
         </div>
       )}
-      {steps.length > 0 && (
-        <div className="card arrive" style={{ borderColor: "var(--info)", gap: 10 }}>
-          <span className="inset-label">Out of step with your level</span>
-          {steps.map(({ date, check }) => {
-            const ss = derived.horizon.find((d) => d.date === date)!.sessions[0]!;
-            return (
-              <div key={date} className="row small" style={{ justifyContent: "space-between", gap: 10 }}>
-                <span><strong style={{ color: "var(--text)" }}>{dayLabel(date, derived.today)}</strong> {sessionName(ss)}</span>
-                <span className="mono" style={{ flexShrink: 0 }}>{check.level.toFixed(1)} → {check.target.toFixed(1)}</span>
-              </div>
-            );
-          })}
-          <span className="small">{steps.every((x) => x.check.level < x.check.target) ? "Lighter than your level calls for." : steps.every((x) => x.check.level > x.check.target) ? "Harder than your level calls for." : "Some are lighter and some harder than your level calls for."} Updating keeps each session and changes its reps and durations.</span>
-          <div className="grid-2">
-            <button className="btn primary press" disabled={matching} onClick={matchAll}>{matching ? "Updating…" : "Match my level"}</button>
-            <button className="btn press" onClick={() => { cue("tick"); setDismissed(steps.map((x) => x.date).join()); }}>Keep as is</button>
-          </div>
-        </div>
-      )}
-      <span className="small">Tap a day to change its ride, its difficulty or how long you've got.</span>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {derived.horizon.map((d, i) => {
           const s = d.sessions[0];
@@ -114,6 +66,8 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           const desc = w ? describeWorkout(w, settings.ftp) : undefined;
           const done = settings.done[d.date];
           const custom = settings.dayMinutes[d.date];
+          const isOpen = expanded === d.date;
+          const weekType = derived.skeleton.find((x) => x.start === weekStart(d.date))?.type ?? "base";
           const sub = ev
             ? `${ev.kind === "race" ? `${ev.priority}-race` : ev.priority === "key" ? "Key group ride" : "Group ride"}, ${ev.expectedMinutes} min`
             : desc
@@ -122,29 +76,64 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           return (
             <div key={d.date}>
               {i === 7 && <div className="small" style={{ margin: "8px 0" }}>Draft: may change as your rides come in</div>}
-              <button className={`list-row press${d.state === "draft" ? " draft" : ""}`} style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }} aria-haspopup="dialog" onClick={() => { cue("tick"); setMsg(null); setDay(d.date); }}>
-                <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
-                  <div style={{ width: 76, flexShrink: 0, paddingTop: 2 }} className="small">
-                    {dayLabel(d.date, derived.today)}
-                    {custom !== undefined && <div className="mono" style={{ fontSize: 11, color: "var(--info)", marginTop: 2 }}>{custom} min</div>}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="row" style={{ gap: 8 }}>
-                      {desc && <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: ZONE_COLOURS[desc.zone], flexShrink: 0 }} />}
-                      <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ev ? ev.name : sessionName(s)}</span>
-                      {done ? <span className="small day-tick" style={{ marginLeft: "auto" }}>Done</span> : w && <span className="small mono" style={{ marginLeft: "auto" }}>{Math.round(m)}m</span>}
+              <div className={`list-row${d.state === "draft" ? " draft" : ""}`} style={{ flexDirection: "column", alignItems: "stretch", gap: 8, cursor: "default" }}>
+                <button className="press" style={{ all: "unset", display: "flex", flexDirection: "column", gap: 8, cursor: "pointer" }} aria-expanded={isOpen} onClick={() => { cue("tick"); setExpanded(isOpen ? null : d.date); }}>
+                  <div className="row" style={{ gap: 12, alignItems: "flex-start" }}>
+                    <div style={{ width: 76, flexShrink: 0, paddingTop: 2 }} className="small">
+                      {dayLabel(d.date, derived.today)}
+                      {custom !== undefined && <div className="mono" style={{ fontSize: 11, color: "var(--info)", marginTop: 2 }}>{custom} min</div>}
                     </div>
-                    <div className="small" style={{ marginTop: 2 }}>{sub}</div>
-                    {s && !ev && PURPOSE[s.libraryId] && <div style={{ marginTop: 3, fontSize: 12, color: "var(--info)" }}>{PURPOSE[s.libraryId]!.short}</div>}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="row" style={{ gap: 8 }}>
+                        {desc && <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: ZONE_COLOURS[desc.zone], flexShrink: 0 }} />}
+                        <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ev ? ev.name : sessionName(s)}</span>
+                        {done ? <span className="small day-tick" style={{ marginLeft: "auto" }}>Done</span> : w && <span className="small mono" style={{ marginLeft: "auto" }}>{Math.round(m)}m</span>}
+                      </div>
+                      <div className="small clamp-2" style={{ marginTop: 2 }}>{sub}</div>
+                    </div>
                   </div>
-                </div>
-                {w && <div style={{ paddingLeft: 88 }}><Wave workout={w} height={28} animate={false} /></div>}
-              </button>
+                  {w && <div style={{ paddingLeft: 88 }}><Wave workout={w} height={28} animate={false} /></div>}
+                </button>
+                {isOpen && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12, borderTop: "1px solid var(--line)", paddingTop: 12 }}>
+                    {s && <WorkoutDetail libraryId={s.libraryId} params={s.params} {...((s as { reason?: string }).reason ? { reason: (s as { reason?: string }).reason! } : {})} ftp={settings.ftp} weekType={weekType} />}
+                    {!ev && <button className="btn press" onClick={() => { cue("tick"); setMsg(null); setEditing(d.date); }}>Edit day</button>}
+                  </div>
+                )}
+              </div>
             </div>
           );
         })}
       </div>
-      {day && <DaySheet app={app} date={day} onClose={() => setDay(null)} onDone={setMsg} />}
+      {editing && <EditDay app={app} date={editing} onClose={() => setEditing(null)} onDone={setMsg} />}
+    </main>
+  );
+}
+
+/** Plan setup: everything that shapes the block, in one place. */
+function SetupMenu({ app, onBack, open }: { app: App; onBack: () => void; open: (v: "catalogue" | "week" | "event") => void }) {
+  const { settings } = app;
+  const weekly = settings.week.reduce((t, m) => t + m, 0) / 60;
+  const upcoming = settings.events.filter((e) => e.date >= app.derived.today).length;
+  const row = (title: string, sub: string, v: "catalogue" | "week" | "event") => (
+    <button className="list-row press" onClick={() => { cue("tick"); open(v); }}>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontWeight: 600 }}>{title}</span>
+        <span className="small">{sub}</span>
+      </span>
+      <IconChevron />
+    </button>
+  );
+  return (
+    <main className="screen">
+      <Back onBack={onBack} label="Plan" />
+      <h1 className="title">Plan setup</h1>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {row("Goal and block", `${goalName(settings.plan.goal)}, ${settings.plan.hours} h a week`, "catalogue")}
+        {row("My usual week", `${weekly.toFixed(1)} h available, ${settings.gym.length ? `${settings.gym.length} gym ${settings.gym.length === 1 ? "day" : "days"}` : "no gym days"}`, "week")}
+        {row("Races and group rides", upcoming ? `${upcoming} coming up` : "None booked", "event")}
+      </div>
+      <span className="small">Changing any of these re-plans the fortnight. For a one-off day, use Edit day on that day instead.</span>
     </main>
   );
 }

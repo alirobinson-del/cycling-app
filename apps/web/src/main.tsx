@@ -1,7 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { layoutDebugOn, showLayoutDebug } from "./layoutDebug";
 import "./styles.css";
 
 // iOS home-screen apps (black-translucent status bar) can report a viewport that is short of
@@ -27,9 +26,6 @@ function placeTabBar() {
 placeTabBar();
 window.addEventListener("resize", placeTabBar);
 window.addEventListener("orientationchange", () => setTimeout(placeTabBar, 200));
-
-// Layout readout for diagnosing iPhone sizing: ?debug=layout, or Settings > Screen measurements.
-if (new URLSearchParams(location.search).get("debug") === "layout" || layoutDebugOn()) showLayoutDebug();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
