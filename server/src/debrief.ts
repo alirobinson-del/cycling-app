@@ -39,14 +39,24 @@ export function debriefFacts(f: RideFacts, plannedId: string | null, rpe?: numbe
   if (f.decouplingPct !== undefined) out.hr_drift = `${f.decouplingPct}%`;
   for (const [d, w] of Object.entries(f.bests)) out[`best_${d}s_w`] = `${w} W`;
   if (rpe) out.rpe = String(rpe);
+  if (f.combinedFrom && f.combinedFrom.length > 1) out.uploads = String(f.combinedFrom.length);
+  if (f.extraTo !== undefined) out.ride_type = "extra ride that day (commute or easy spin), not the planned session";
   return out;
 }
 
 export function rulesVerdict(f: RideFacts): Verdict {
   if (!f.hasPower) return { summary: "No power data, so no execution score for this ride.", insight: "Heart rate only.", nextTime: "Check the power meter battery and zero-offset before your next key session.", source: "rules" };
+  if (f.extraTo !== undefined) {
+    return {
+      summary: `Extra ride: ${Math.round(f.durationS / 60)} minutes at an average of ${f.avgW} W.`,
+      insight: "Counted for time and load, not scored against the planned session.",
+      nextTime: "Keep commutes easy so they don't take anything from the session.",
+      source: "rules",
+    };
+  }
   if (!f.plannedReps) {
     return {
-      summary: `${Math.round(f.durationS / 60)} minutes at an average of ${f.avgW} W.`,
+      summary: `${Math.round(f.durationS / 60)} minutes at an average of ${f.avgW} W${f.combinedFrom && f.combinedFrom.length > 1 ? `, across ${f.combinedFrom.length} uploads` : ""}.`,
       insight: f.decouplingPct !== undefined ? `Heart rate drifted ${f.decouplingPct}% against power across the ride.` : "Credited for the time and load it added.",
       nextTime: "Keep easy days genuinely easy so the key sessions land.",
       source: "rules",
@@ -70,6 +80,7 @@ You get a JSON object of facts. Write three fields:
 - summary: one sentence on how the ride went against its purpose.
 - insight: one sentence with the single most useful observation from the facts.
 - next_time: one concrete action for the next similar session.
+If ride_type is present, this was an extra ride (a commute or easy spin), not the planned session: say so and judge it only as easy riding. If uploads is present, the session was ridden across several uploads (e.g. the head unit stopped); treat them as one ride and don't call it short.
 Numbers: never type a number yourself. Insert facts by writing their key in braces, e.g. {rep4_w} or {score}. Only use keys that are present. Words like "two" or "first" are fine.`;
 
 const SCHEMA = {

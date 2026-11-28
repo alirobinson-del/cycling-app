@@ -339,3 +339,74 @@ describe("regression: 28 Nov, today's ride replaced by a 30-minute spin", () => 
     expect(validate(p, recorded).findings.filter((f) => f.rule === 5 && f.severity === "fail")).toHaveLength(1);
   });
 });
+
+describe("several rides in a day", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+  const easy = (min: number) => new Array(min * 60).fill(220);
+  function deps(store: MemoryStore, streams: Record<string, number[]>, sent: string[] = []): Deps {
+    return {
+      store,
+      intervals: { streams: async (id: string) => ({ watts: streams[id]!, heartrate: [] }) } as unknown as IntervalsClient,
+      writer: new FakeWriter(),
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }),
+      today: () => TODAY,
+      now: () => 0,
+      notify: { send: async (n) => void sent.push(n.title) },
+    };
+  }
+  const save = (store: MemoryStore, id: string, minutes: number, start: string, isCommute = false) =>
+    store.saveActivity({ intervalsId: id, date: TODAY, minutes, tss: null, isCommute, hasPower: true, startLocal: `${TODAY}T${start}` });
+
+  it("a split upload is scored as one session, linked to the ride with the work", async () => {
+    const store = new MemoryStore();
+    await store.replaceSessions(TODAY, TODAY, [{ date: TODAY, slot: "morning", libraryId: "threshold-4x8", params: { reps: 4 }, reason: "", externalId: `coach-${TODAY}-morning`, horizonState: "committed", isKey: true, status: "planned" }]);
+    // Head unit stopped after two reps; the rider restarted and did the other two.
+    const reps = (n: number) => Array.from({ length: n }, () => [...new Array(480).fill(392), ...new Array(240).fill(200)]).flat();
+    const a = [...easy(20), ...reps(2)];
+    const b = [...reps(2), ...easy(15)];
+    await save(store, "a", 44, "08:00:00");
+    await save(store, "b", 39, "08:50:00");
+    const d = deps(store, { a, b });
+    await handlers.analyse!(job("analyse", { activityId: "a", date: TODAY }), d);
+    await handlers.analyse!(job("analyse", { activityId: "b", date: TODAY }), d);
+    const fa = (await store.analysis("a"))!;
+    const fb = (await store.analysis("b"))!;
+    const primary = fa.plannedExternalId ? fa : fb;
+    expect(primary.facts.reps).toHaveLength(4); // all four reps found across the two files
+    expect(primary.facts.executionScore).toBeGreaterThanOrEqual(80);
+    expect(primary.facts.combinedFrom).toEqual(["a", "b"]);
+    expect([fa.plannedExternalId, fb.plannedExternalId].filter(Boolean)).toHaveLength(1);
+    // The nightly check sees one good score, not two failed halves.
+    const scores = (await store.ridesOn(TODAY)).map((r) => r.executionScore).filter((x) => x !== undefined);
+    expect(Math.max(...(scores as number[]))).toBeGreaterThanOrEqual(80);
+  });
+
+  it("a morning commute plus the evening intervals: the commute is an extra ride", async () => {
+    const store = new MemoryStore();
+    await store.replaceSessions(TODAY, TODAY, [{ date: TODAY, slot: "evening", libraryId: "threshold-4x8", params: { reps: 4 }, reason: "", externalId: `coach-${TODAY}-evening`, horizonState: "committed", isKey: true, status: "planned" }]);
+    const reps = Array.from({ length: 4 }, () => [...new Array(480).fill(392), ...new Array(240).fill(200)]).flat();
+    await save(store, "commute", 30, "07:30:00");
+    await save(store, "pm", 80, "17:45:00");
+    const sent: string[] = [];
+    const d = deps(store, { commute: easy(30), pm: [...easy(20), ...reps, ...easy(12)] }, sent);
+    await handlers.analyse!(job("analyse", { activityId: "commute", date: TODAY }), d);
+    await handlers.analyse!(job("analyse", { activityId: "pm", date: TODAY }), d);
+    expect((await store.analysis("pm"))!.plannedExternalId).toBe(`coach-${TODAY}-evening`);
+    const c = (await store.analysis("commute"))!;
+    expect(c.plannedExternalId).toBeNull();
+    expect(c.facts.extraTo).toBe("pm");
+    expect(c.facts.executionScore).toBeUndefined(); // never scored against the intervals
+    // Debriefs: the extra ride's is quiet; one notification for the day.
+    while (await runOne(d));
+    expect(sent.filter((t) => t === "Debrief ready")).toHaveLength(1);
+  });
+
+  it("rides marked as commutes in Intervals.icu are always extras", async () => {
+    const store = new MemoryStore();
+    await store.replaceSessions(TODAY, TODAY, [{ date: TODAY, slot: "morning", libraryId: "z2-endurance", params: { minutes: 90 }, reason: "", externalId: `coach-${TODAY}-morning`, horizonState: "committed", isKey: false, status: "planned" }]);
+    await save(store, "c1", 30, "07:30:00", true);
+    const d = deps(store, { c1: easy(30) });
+    await handlers.analyse!(job("analyse", { activityId: "c1", date: TODAY }), d);
+    expect((await store.analysis("c1"))!.plannedExternalId).toBeNull();
+  });
+});

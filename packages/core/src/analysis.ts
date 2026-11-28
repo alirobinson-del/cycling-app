@@ -43,6 +43,30 @@ export interface RideFacts {
   decouplingPct?: number;
   bests: Record<number, number>;
   flags: Flag[];
+  /** Set when the planned session was ridden across several uploads: how many, and their ids. */
+  combinedFrom?: string[];
+  /** Set on an extra ride that day (commute, easy spin, the other half of a split ride). */
+  extraTo?: string | null;
+}
+
+/** Join several rides from one day into one stream, in time order, with a short zero gap
+ * between files, so a session split across uploads is matched as one. Returns each part's
+ * offset into the joined stream. */
+export function joinRides(parts: RideStreams[], gapS = 60): { streams: RideStreams; offsets: number[] } {
+  const watts: number[] = [];
+  const heartrate: number[] = [];
+  const laps: { startS: number; endS: number }[] = [];
+  const offsets: number[] = [];
+  parts.forEach((pt, i) => {
+    if (i > 0) for (let k = 0; k < gapS; k++) { watts.push(0); heartrate.push(0); }
+    const off = watts.length;
+    offsets.push(off);
+    for (const w of pt.watts) watts.push(w);
+    const hr = pt.heartrate ?? [];
+    for (let k = 0; k < pt.watts.length; k++) heartrate.push(hr[k] ?? 0);
+    for (const l of pt.laps ?? []) laps.push({ startS: l.startS + off, endS: l.endS + off });
+  });
+  return { streams: { watts, heartrate, laps }, offsets };
 }
 
 export const BEST_DURATIONS = [5, 60, 300, 480, 1200, 3600];

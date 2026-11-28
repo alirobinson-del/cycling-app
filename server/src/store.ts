@@ -41,6 +41,8 @@ export interface StoredActivity {
   tss: number | null;
   isCommute: boolean;
   hasPower: boolean;
+  /** Local start time, e.g. 2026-11-28T09:12:00 (orders rides within a day). */
+  startLocal?: string;
 }
 
 export interface Store {
@@ -64,6 +66,8 @@ export interface Store {
   suggestFtp(s: FtpSuggestion): Promise<void>;
   /** Rides on a date with their execution score, if analysed. */
   ridesOn(date: string): Promise<{ id: string; executionScore?: number }[]>;
+  /** All rides on a date, in start order. */
+  dayRides(date: string): Promise<{ id: string; minutes: number; isCommute: boolean; startLocal: string }[]>;
   rpeFor(activityId: string): Promise<number | undefined>;
   usageSince(isoDate: string): Promise<UsageRow[]>;
 }
@@ -172,6 +176,12 @@ export class MemoryStore implements Store {
       const score = this.analyses.get(a.intervalsId)?.facts.executionScore;
       return score === undefined ? { id: a.intervalsId } : { id: a.intervalsId, executionScore: score };
     });
+  }
+  async dayRides(date: string) {
+    return [...this.activities.values()]
+      .filter((a) => a.date === date)
+      .map((a) => ({ id: a.intervalsId, minutes: a.minutes, isCommute: a.isCommute, startLocal: a.startLocal ?? `${a.date}T00:00:00` }))
+      .sort((a, b) => a.startLocal.localeCompare(b.startLocal));
   }
   async usageSince(isoDate: string) {
     return this.usage.filter((u) => u.at >= isoDate);

@@ -127,7 +127,7 @@ export class SupabaseStore implements Store {
     const r = await this.db.from("activities").insert({
       intervals_id: a.intervalsId,
       user_id: this.userId,
-      start_utc: `${a.date}T00:00:00Z`,
+      start_utc: `${a.startLocal ?? `${a.date}T00:00:00`}Z`, // local time, stored as-is for ordering
       duration_s: a.minutes * 60,
       tss: a.tss,
       is_commute: a.isCommute,
@@ -180,6 +180,11 @@ export class SupabaseStore implements Store {
       const score = (Array.isArray(an) ? an[0] : an)?.execution_score;
       return score == null ? { id: r.intervals_id as string } : { id: r.intervals_id as string, executionScore: score };
     });
+  }
+
+  async dayRides(date: string) {
+    const rows = this.check(await this.db.from("activities").select("intervals_id, duration_s, is_commute, start_utc").gte("start_utc", `${date}T00:00:00Z`).lte("start_utc", `${date}T23:59:59Z`).order("start_utc")) as Row[];
+    return rows.map((r) => ({ id: r.intervals_id as string, minutes: Math.round((r.duration_s as number) / 60), isCommute: Boolean(r.is_commute), startLocal: String(r.start_utc).slice(0, 19) }));
   }
 
   async rpeFor(activityId: string) {

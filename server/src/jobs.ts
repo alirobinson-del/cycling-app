@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, analyseRide, buildSession, daysBetween, estimateTss, type GoalType, LIBRARY_BY_ID, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
+import { addDays, analyseRide, buildSession, joinRides, daysBetween, estimateTss, type GoalType, LIBRARY_BY_ID, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { writeVerdict } from "./debrief";
@@ -52,25 +52,59 @@ export const handlers: Record<string, Handler> = {
         tss: a.icu_training_load ?? null,
         isCommute: Boolean(a.commute),
         hasPower: Boolean(a.icu_weighted_avg_watts),
+        startLocal: a.start_date_local.slice(0, 19),
       });
       if (isNew) await d.store.enqueue("analyse", { activityId: a.id, date: a.start_date_local.slice(0, 10) }, { dedupeKey: `analyse:${a.id}` });
     }
   },
 
-  /** Analyse one ride against the session planned for that day. */
+  /** Analyse a ride. A day can hold several rides (a split upload, a commute plus the session):
+   * the day's rides are joined and matched to the planned session together, the ride holding
+   * the work is linked to the session, and the others are logged as extra rides. */
   async analyse(job, d) {
     const { activityId, date } = job.payload as { activityId: string; date: string };
     const rider = await d.rider();
     const planned = (await d.store.sessionsBetween(date, date)).find((s) => s.status === "planned" || s.status === "done");
-    const streams = await d.intervals.streams(activityId);
     const plan = planned ? buildSession(planned.libraryId, planned.params) : null;
-    const facts = analyseRide({ watts: streams.watts, heartrate: streams.heartrate }, plan, { ftp: rider.ftp, maxHr: rider.maxHr });
-    await d.store.saveAnalysis(activityId, planned?.externalId ?? null, facts);
+    const limits = { ftp: rider.ftp, maxHr: rider.maxHr };
+    const day = await d.store.dayRides(date);
+    const me = day.find((r) => r.id === activityId);
+    const parts = day.filter((r) => !r.isCommute);
+    const streams = new Map<string, Awaited<ReturnType<IntervalsClient["streams"]>>>();
+    const get = async (id: string) => {
+      if (!streams.has(id)) streams.set(id, await d.intervals.streams(id));
+      return streams.get(id)!;
+    };
+    const own = analyseRide(await get(activityId), null, limits); // this ride on its own (bests, FTP)
+
+    if (!plan || !me || me.isCommute || parts.length <= 1) {
+      // One ride (or a commute): as before, the commute is never judged against the session.
+      const facts = me?.isCommute || !plan ? own : analyseRide(await get(activityId), plan, limits);
+      await d.store.saveAnalysis(activityId, me?.isCommute ? null : (planned?.externalId ?? null), me?.isCommute ? { ...own, extraTo: planned?.externalId ?? null } : facts);
+      await d.store.enqueue("debrief", { activityId, date, ...(me?.isCommute && planned ? { quiet: true } : {}) }, { dedupeKey: `debrief:${activityId}` });
+    } else {
+      // Several rides: match the plan across all of them, in time order.
+      const joined = joinRides(await Promise.all(parts.map((p) => get(p.id))));
+      const dayFacts = analyseRide(joined.streams, plan, limits);
+      const lengths = await Promise.all(parts.map(async (p) => (await get(p.id)).watts.length));
+      const workIn = parts.map((_, i) => dayFacts.reps.filter((r) => r.startS >= joined.offsets[i]! && r.startS < joined.offsets[i]! + lengths[i]!).reduce((t, r) => t + r.durationS, 0));
+      const longest = lengths.indexOf(Math.max(...lengths));
+      const primaryIdx = workIn.some((x) => x > 0) ? workIn.indexOf(Math.max(...workIn)) : longest;
+      const primary = parts[primaryIdx]!.id;
+      for (const [i, p] of parts.entries()) {
+        const solo = analyseRide(await get(p.id), null, limits);
+        if (i === primaryIdx) await d.store.saveAnalysis(p.id, planned!.externalId, { ...dayFacts, durationS: lengths.reduce((t, x) => t + x, 0), bests: solo.bests, combinedFrom: parts.map((x) => x.id) });
+        else await d.store.saveAnalysis(p.id, null, { ...solo, extraTo: primary });
+        // Re-debrief every ride of the day, since the split may have changed (quietly for extras).
+        await d.store.enqueue("debrief", { activityId: p.id, date, ...(i === primaryIdx ? {} : { quiet: true }) }, { dedupeKey: `debrief:${p.id}:${parts.length}` });
+      }
+    }
+
     // FTP (spec 4.9): a planned 20-min test proposes 95% of its best 20 min, up or down; any other
     // ride proposes an increase only if its 20-min best implies an FTP at least 2% higher.
-    const best20 = facts.bests[1200];
+    const best20 = own.bests[1200];
     const recent = date >= addDays(d.today(), -2); // backfilled old rides don't raise FTP cards or pushes
-    if (recent && best20 && facts.hasPower && !facts.flags.includes("power_spike")) {
+    if (recent && best20 && own.hasPower && !own.flags.includes("power_spike")) {
       const implied = Math.round(best20 * 0.95);
       const isTest = planned?.libraryId === "ftp-test-20";
       if ((isTest && Math.abs(implied - rider.ftp) >= 3) || (!isTest && implied >= rider.ftp * 1.02)) {
@@ -78,12 +112,11 @@ export const handlers: Record<string, Handler> = {
         await safeNotify(d, { title: isTest ? "FTP test result" : "Your FTP looks higher", body: `${implied} W (was ${rider.ftp} W). Open Coach to accept or keep it.`, url: "/#today", tag: "ftp" });
       }
     }
-    await d.store.enqueue("debrief", { activityId, date }, { dedupeKey: `debrief:${activityId}` });
   },
 
   /** Debrief verdict (spec 4.8): Haiku writes it from the facts, numbers filled by the app. */
   async debrief(job, d) {
-    const { activityId, date } = job.payload as { activityId: string; date?: string };
+    const { activityId, date, quiet } = job.payload as { activityId: string; date?: string; quiet?: boolean };
     const a = await d.store.analysis(activityId);
     if (!a) throw new Error(`No analysis for ${activityId} yet`);
     const plannedId = a.plannedExternalId ? ((await d.store.sessionsBetween(a.plannedExternalId.slice(6, 16), a.plannedExternalId.slice(6, 16))).find((s) => s.externalId === a.plannedExternalId)?.libraryId ?? null) : null;
@@ -93,7 +126,7 @@ export const handlers: Record<string, Handler> = {
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.debriefLlm ?? null);
     const v = await writeVerdict(llm, a.facts, plannedId, rpe, (u) => d.store.logUsage({ route: "debrief", ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }));
     await d.store.saveDebrief(activityId, v, v.source === "claude" ? "claude-haiku-5-5" : "rules");
-    if (!date || date >= addDays(d.today(), -1)) await safeNotify(d, { title: "Debrief ready", body: v.summary, url: "/#debrief", tag: `debrief-${activityId}` });
+    if (!quiet && (!date || date >= addDays(d.today(), -1))) await safeNotify(d, { title: "Debrief ready", body: v.summary, url: "/#debrief", tag: `debrief-${activityId}` });
   },
 
   /** Re-send the committed days unchanged, e.g. after the workout notes format changes. */
