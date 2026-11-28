@@ -12,6 +12,7 @@ import {
   estimateTss,
   LIBRARY_BY_ID,
   type PlannedSessionInput,
+  sessionTitle,
   validate,
   type ValidationContext,
   type ValidationResult,
@@ -59,7 +60,8 @@ function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): Inter
     category: "WORKOUT",
     type: "Ride",
     start_date_local: `${s.date}T00:00:00`,
-    name: LIBRARY_BY_ID[s.libraryId]?.name ?? s.libraryId,
+    // A day that became rest is named as such, so it's never mistaken for a planned session.
+    name: s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params),
     description: `${brief}${text}\n${s.reason}${ftpNote}`.trim(),
     external_id: s.externalId,
     moving_time: durationS(w),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSession, LIBRARY, LIBRARY_BY_ID, ParamError, resolveParams } from "../src/library";
+import { buildSession, LIBRARY, LIBRARY_BY_ID, ParamError, resolveParams, sessionTitle } from "../src/library";
 import { compileChecked, durationS, estimateTss } from "../src/workout";
 
 describe("session library", () => {
@@ -39,5 +39,15 @@ describe("session library", () => {
     const w = buildSession("threshold-4x8");
     expect(durationS(w) / 60).toBeCloseTo(15 + 5 + 4 * 12 + 10, 0);
     expect(estimateTss(w)).toBeGreaterThan(80);
+  });
+});
+
+describe("session titles", () => {
+  it("names match the actual sets and reps", () => {
+    expect(sessionTitle("threshold-5x6", { reps: 4 })).toBe("Threshold 4 × 6");
+    expect(sessionTitle("threshold-3x12", { reps: 2, rep_min: 10 })).toBe("Threshold 2 × 10");
+    expect(sessionTitle("vo2-6x3", { reps: 5 })).toBe("VO2 5 × 3");
+    expect(sessionTitle("threshold-4x8")).toBe("Threshold 4 × 8");
+    expect(sessionTitle("z2-endurance", { minutes: 150 })).toBe("Endurance");
   });
 });

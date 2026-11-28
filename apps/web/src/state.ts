@@ -10,6 +10,7 @@ import {
   planHorizon,
   type PlannedSessionInput,
   range,
+  sessionTitle,
   type SkeletonWeek,
   type TrainingEvent,
   validate,
@@ -277,7 +278,7 @@ export function useApp() {
 export type App = ReturnType<typeof useApp>;
 
 export function sessionName(s?: PlannedSessionInput): string {
-  return s ? (LIBRARY_BY_ID[s.libraryId]?.name ?? s.libraryId) : "Rest day";
+  return s ? (LIBRARY_BY_ID[s.libraryId] ? sessionTitle(s.libraryId, s.params) : s.libraryId) : "Rest day";
 }
 
 export function dayLabel(d: string, today: string): string {

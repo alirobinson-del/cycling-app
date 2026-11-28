@@ -2,7 +2,7 @@
 // available time and keeps the whole plan valid, so picking one can go straight to commit.
 
 import { describeWorkout } from "./describe";
-import { buildSession, LIBRARY, resolveParams } from "./library";
+import { buildSession, LIBRARY, resolveParams, sessionTitle } from "./library";
 import { summarise } from "./metrics";
 import type { Params } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
@@ -80,7 +80,7 @@ export function alternativesFor(
       else if (!e.isKey && currentKey) group = "easier";
       else group = ratio > 1.15 ? "harder" : ratio < 0.85 ? "easier" : "similar";
       const d = describeWorkout(w, ftp);
-      groups[group].push({ libraryId: e.id, params, name: e.name, headline: d.headline, minutes: Math.round(load.minutes), tss: Math.round(load.tss), zone: d.zone, group, isKey: e.isKey });
+      groups[group].push({ libraryId: e.id, params, name: sessionTitle(e.id, params), headline: d.headline, minutes: Math.round(load.minutes), tss: Math.round(load.tss), zone: d.zone, group, isKey: e.isKey });
     }
   }
 
@@ -88,7 +88,7 @@ export function alternativesFor(
   // Closest to the planned load first for "similar"; one entry per session type, best variant.
   const pick = (xs: Alternative[], score: (a: Alternative) => number) => {
     const best = new Map<string, Alternative>();
-    for (const a of [...xs].sort((x, y) => score(x) - score(y))) if (!best.has(a.name)) best.set(a.name, a);
+    for (const a of [...xs].sort((x, y) => score(x) - score(y))) if (!best.has(a.libraryId ?? a.name)) best.set(a.libraryId ?? a.name, a);
     return [...best.values()].slice(0, perGroup);
   };
   return {

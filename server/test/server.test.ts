@@ -78,7 +78,7 @@ describe("commitPlanChange", () => {
     const overwrite = w.upserts[1]!;
     expect(overwrite).toHaveLength(1);
     expect(overwrite[0]!.external_id).toBe(externalId(plan()[1]!));
-    expect(overwrite[0]!.name).toBe("Recovery spin");
+    expect(overwrite[0]!.name).toBe("Rest day (optional easy spin)");
   });
 
   it("only re-writes days that changed", async () => {

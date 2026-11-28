@@ -254,7 +254,7 @@ function SessionHero({ app, date, label, onChange, onDone, go }: { app: App; dat
         {pill}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <h2 className="h2">{entry.name}</h2>
+        <h2 className="h2">{sessionName(s)}</h2>
         <span style={{ color: "var(--text-2)" }}>{desc.headline}</span>
       </div>
       <Wave workout={workout} animate={!label} />

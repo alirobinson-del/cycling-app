@@ -605,6 +605,15 @@ export const LIBRARY_BY_ID: Record<string, LibraryEntry> = Object.fromEntries(LI
 
 export class ParamError extends Error {}
 
+/** The session's name with its actual sets and reps: "Threshold 5 × 6" at 4 reps is
+ * "Threshold 4 × 6", so the name on the Bolt always matches the workout inside it. */
+export function sessionTitle(id: string, params: Params = {}): string {
+  const e = LIBRARY_BY_ID[id];
+  if (!e) return id;
+  const p = resolveParams(e, params);
+  return e.name.replace(/(\d+) × (\d+)/, (_m, a: string, b: string) => `${p.reps ?? a} × ${p.rep_min ?? b}`);
+}
+
 /** Fill defaults and reject anything outside the entry's ranges (spec rule 14). */
 export function resolveParams(entry: LibraryEntry, given: Params = {}): Params {
   const out: Params = {};
