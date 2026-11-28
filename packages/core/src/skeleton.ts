@@ -47,6 +47,8 @@ export interface SkeletonWeek {
   type: WeekType;
   targetHours: number;
   keyDefault: number;
+  /** 1 for the block the rider set up; 2, 3... for blocks that roll on automatically after it. */
+  blockNo?: number;
 }
 
 export interface SkeletonInput {
@@ -135,4 +137,24 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
       keyDefault: type === "recovery" || type === "race" ? 1 : 2,
     };
   });
+}
+
+/** When a block ends, the plan must never run dry: the next block (same goal and hours, no
+ * event) starts automatically the Monday after, and again after that, until `until`. The rider
+ * is told the block has finished so they can set a new goal or FTP. */
+export function withRollingBlocks(sk: SkeletonWeek[], goal: GoalType, hours: number, until: string): SkeletonWeek[] {
+  const out = sk.map((w) => ({ ...w, blockNo: w.blockNo ?? 1 }));
+  let guard = 0;
+  while (out.length && addDays(out.at(-1)!.start, 6) < until && guard++ < 20) {
+    const next = buildSkeleton({ goal: goal, start: addDays(out.at(-1)!.start, 7), hours });
+    const no = (out.at(-1)!.blockNo ?? 1) + 1;
+    out.push(...next.map((w) => ({ ...w, blockNo: no })));
+  }
+  return out;
+}
+
+/** The weeks of the block that contains a date (for "week 3 of 12"). */
+export function blockOf(sk: SkeletonWeek[], date: string): SkeletonWeek[] {
+  const w = sk.find((x) => x.start <= date && date < addDays(x.start, 7)) ?? sk[0];
+  return sk.filter((x) => (x.blockNo ?? 1) === (w?.blockNo ?? 1));
 }

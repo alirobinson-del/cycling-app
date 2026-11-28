@@ -234,7 +234,9 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     if (load.minutes > 0) {
       const pct = (m: number) => (100 * m) / load.minutes;
       const mid = pct(load.zones.mid);
-      if (mid > 25) fail(4, `Middle zone ${mid.toFixed(0)}% of time (max 25%)`, ws);
+      // Judged on weeks the plan covers in full. A week already under way only has its last
+      // few days in the plan, where one threshold session can't fit any percentage rule.
+      if (mid > 25) (ws >= ctx.today ? fail : warn)(4, `Middle zone ${mid.toFixed(0)}% of time (max 25%)`, ws);
       const target = SPLIT_BY_TYPE[sk.type];
       if (target && fullyKnown) {
         for (const z of ["low", "mid", "high"] as const) {

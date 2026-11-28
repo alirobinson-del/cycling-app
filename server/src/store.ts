@@ -1,4 +1,4 @@
-import { DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
+import { decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
 // Persistence interface for the server. SupabaseStore implements it in production (M1 deploy);
 // MemoryStore backs the tests and local dry runs. Mirrors supabase/migrations tables.
 
@@ -72,6 +72,8 @@ export interface Store {
   getCursor(name: string): Promise<string | null>;
   setCursor(name: string, value: string): Promise<void>;
   saveActivity(a: StoredActivity): Promise<boolean>; // false if already known
+  /** Update the commute flag; true if it changed. */
+  setCommute(activityId: string, commute: boolean): Promise<boolean>;
   saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts): Promise<void>;
   analysis(activityId: string): Promise<{ plannedExternalId: string | null; facts: RideFacts } | null>;
   logUsage(u: UsageRow): Promise<void>;
@@ -83,7 +85,8 @@ export interface Store {
   rideMarks(from: string, to: string): Promise<{ date: string; rpe: number | null; markedAt: string; alerted: boolean }[]>;
   markAlerted(date: string): Promise<void>;
   /** Progression levels per energy system (defaults until a session has been recorded). */
-  levels(): Promise<Levels>;
+  /** With `today`, levels ease off after a break (decayLevels). */
+  levels(today?: string): Promise<Levels>;
   /** The level change already recorded for a date and system (a re-analysed day replaces it). */
   levelEntry(date: string, system: System): Promise<LevelEntry | null>;
   saveLevel(entry: LevelEntry, levels: Levels): Promise<void>;
@@ -174,6 +177,12 @@ export class MemoryStore implements Store {
     this.activities.set(a.intervalsId, a);
     return true;
   }
+  async setCommute(activityId: string, commute: boolean) {
+    const a = this.activities.get(activityId);
+    if (!a || a.isCommute === commute) return false;
+    a.isCommute = commute;
+    return true;
+  }
   async saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts) {
     this.analyses.set(activityId, { plannedExternalId, facts });
   }
@@ -201,8 +210,11 @@ export class MemoryStore implements Store {
   marks: { date: string; rpe: number | null; markedAt: string; alerted: boolean }[] = [];
   levelState: Levels = { ...DEFAULT_LEVELS };
   levelLog: LevelEntry[] = [];
-  async levels() {
-    return { ...this.levelState };
+  async levels(today?: string) {
+    if (!today) return { ...this.levelState };
+    const last: Partial<Record<System, string>> = {};
+    for (const e of this.levelLog) if (!last[e.system] || e.date > last[e.system]!) last[e.system] = e.date;
+    return decayLevels(this.levelState, last, today);
   }
   async levelEntry(date: string, system: System) {
     return this.levelLog.find((e) => e.date === date && e.system === system) ?? null;

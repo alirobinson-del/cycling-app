@@ -1,5 +1,5 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { addDays, buildSession, buildSkeleton, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { addDays, buildSession, buildSkeleton, withRollingBlocks, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
 
@@ -27,12 +27,12 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
   const block = blocks.data?.[0];
   const goal = (block?.goals?.kind ?? "ftp") as GoalType;
-  const skeleton = buildSkeleton({
+  const skeleton = withRollingBlocks(buildSkeleton({
     goal,
     start: block?.start_date ?? weekStart(today),
     hours: Number(block?.hours ?? 11),
     ...(block?.goals?.target_date ? { eventDate: block.goals.target_date } : {}),
-  });
+  }), goal, Number(block?.hours ?? 11), addDays(today, 28));
 
   const week: number[] = [75, 90, 90, 90, 60, 240, 180];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;

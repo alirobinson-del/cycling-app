@@ -1,4 +1,4 @@
-import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
+import { addDays, blockOf, buildSession, describeWorkout, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
 import { decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
@@ -45,6 +45,8 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   };
   const s = horizon.find((d) => d.date === today)?.sessions[0];
   const weekNo = currentWeek?.weekNo ?? 1;
+  const block = blockOf(skeleton, today);
+  const rolledOn = (currentWeek?.blockNo ?? 1) > 1;
 
   const weekDays = range(weekStart(today), 7);
   const planned = weekDays.map((d) => horizon.find((h) => h.date === d)?.sessions[0]);
@@ -87,10 +89,10 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       <section aria-label="Block progress" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <div className="section-head small">
           <span><span style={{ color: "var(--text)", fontWeight: 600 }}>{goalName(settings.plan.goal)}</span>, {WEEK_TYPE[currentWeek?.type ?? "base"]}</span>
-          <span>Week {weekNo} of {skeleton.length}</span>
+          <span>Week {weekNo} of {block.length}</span>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: `repeat(${skeleton.length}, minmax(0,1fr))`, gap: 3, alignItems: "center" }}>
-          {skeleton.map((w) => (
+        <div style={{ display: "grid", gridTemplateColumns: `repeat(${block.length}, minmax(0,1fr))`, gap: 3, alignItems: "center" }}>
+          {block.map((w) => (
             <div key={w.weekNo} style={{ height: w.weekNo === weekNo ? 10 : 6, borderRadius: 3, background: w.weekNo <= weekNo ? "var(--accent)" : w.type === "recovery" ? "#1e3a4a" : w.type === "taper" || w.type === "race" ? "#3a2a1e" : "var(--line)", opacity: w.weekNo < weekNo ? 0.5 : 1 }} />
           ))}
         </div>
@@ -118,6 +120,12 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
           <span style={{ flex: 1 }}>Is <strong>{settings.weightKg} kg</strong> your current weight? W/kg and your power profile use it.</span>
           <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); update((x) => ({ ...x, weightConfirmed: true })); }}>Yes</button>
           <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); go("settings"); }}>Change</button>
+        </div>
+      )}
+      {rolledOn && weekNo <= 2 && (
+        <div className="banner arrive" role="status" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: 1 }}>Your 12-week block has finished, so a new {goalName(settings.plan.goal)} block has started. Check your FTP and choose your next goal.</span>
+          <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); go("plan"); }}>Plan setup</button>
         </div>
       )}
       {msg && <div className="banner arrive" role="status">{msg}</div>}

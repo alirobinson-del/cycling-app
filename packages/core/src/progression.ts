@@ -142,3 +142,19 @@ export function paramsForLevel(id: string, target: number, maxMinutes = Infinity
   }
   return best?.p ?? null;
 }
+
+/** Detraining: after two weeks without a session in a system, its level eases off 0.25 a week
+ * (at most 3 levels), so the first sessions back after a break or illness aren't too hard.
+ * Fitness is lost more slowly than it's gained, so this errs on the gentle side. */
+export function decayLevels(levels: Levels, lastSession: Partial<Record<System, string>>, today: string): Levels {
+  const out = { ...levels };
+  for (const sys of SYSTEMS) {
+    const last = lastSession[sys];
+    if (!last) continue;
+    const idleWeeks = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${last}T00:00:00Z`)) / (7 * 86_400_000);
+    if (idleWeeks <= 2) continue;
+    const drop = Math.min(3, (idleWeeks - 2) * 0.25);
+    out[sys] = Math.round(Math.max(1, levels[sys] - drop) * 10) / 10;
+  }
+  return out;
+}

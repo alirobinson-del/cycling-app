@@ -56,6 +56,8 @@ export const handlers: Record<string, Handler> = {
         startLocal: a.start_date_local.slice(0, 19),
       });
       if (isNew) await d.store.enqueue("analyse", { activityId: a.id, date: a.start_date_local.slice(0, 10) }, { dedupeKey: `analyse:${a.id}` });
+      // Marked (or unmarked) as a commute in Intervals.icu after we first saw it: re-analyse the day.
+      else if (await d.store.setCommute(a.id, Boolean(a.commute))) await d.store.enqueue("analyse", { activityId: a.id, date: a.start_date_local.slice(0, 10) }, { dedupeKey: `analyse:${a.id}:commute:${Boolean(a.commute)}` });
     }
     // Sync check: a ride marked done in the app with no file 24 hours later means the Wahoo
     // didn't upload. Say so once, so the plan isn't quietly built on missing rides.
@@ -174,7 +176,7 @@ export const handlers: Record<string, Handler> = {
     const end = addDays(today, 13);
     const rider = await d.rider();
     const ctx = rider.ctx(today);
-    const levels = await d.store.levels();
+    const levels = await d.store.levels(d.today());
     const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
     const moved: string[] = [];
     const plan = stored.map((s) => {
@@ -255,7 +257,7 @@ export const handlers: Record<string, Handler> = {
     const open = full ? undefined : range(from, Math.max(0, daysBetween(from, to) + 1));
     if (open && open.length === 0) return; // horizon already full; nothing new to design
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
-    const levels = await d.store.levels();
+    const levels = await d.store.levels(d.today());
     const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, recent, levels, ...(open ? { open } : {}) }, {
       effort: full ? "high" : "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
@@ -306,6 +308,11 @@ export async function runOne(d: Deps, hs: Record<string, Handler> = handlers): P
     if (retry === undefined && ["plan-horizon", "rebalance", "refresh-bolt"].includes(job.kind)) {
       await safeNotify(d, { title: "Planning didn't run", body: `${job.kind === "plan-horizon" ? "Tonight's plan update" : job.kind === "rebalance" ? "Rebalancing after your swap" : "Re-sending the week to your Bolt"} failed: ${msg.slice(0, 140)}. Your existing plan is unchanged.`, url: "/#plan", tag: `fail-${job.kind}` });
     }
+    // The daily Bolt check failing for good (rather than finding a mismatch, which alerts itself)
+    // usually means Intervals.icu can't be reached: rides won't sync and the Bolt won't update.
+    if (retry === undefined && job.kind === "audit" && !msg.startsWith("Bolt audit")) {
+      await safeNotify(d, { title: "Can't reach Intervals.icu", body: `The daily check couldn't connect (${msg.slice(0, 100)}). Rides won't sync and your Bolt won't update until it's fixed; check the Intervals.icu connection.`, url: "/#today", tag: "intervals-down" });
+    }
   }
   return job;
 }
@@ -339,7 +346,7 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
-    const levels = await d.store.levels();
+    const levels = await d.store.levels(d.today());
     const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent, levels }, {
       effort: "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
@@ -366,7 +373,8 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
 async function updateLevel(d: Deps, date: string, planned: StoredSession, activityId: string, facts: RideFacts) {
   const lvl = sessionLevel(planned.libraryId, planned.params);
   if (!lvl || !facts.hasPower) return;
-  const levels = await d.store.levels();
+  const levels = await d.store.levels(d.today()); // eased off after a break, for "before"
+  const stored = await d.store.levels(); // raw, for saving (decay is applied on read)
   const prior = await d.store.levelEntry(date, lvl.system);
   const before = prior ? prior.before : levels[lvl.system];
   const rpe = (await d.store.rpeFor(activityId)) ?? (await d.store.rideMarks(date, date))[0]?.rpe ?? undefined;
@@ -375,7 +383,7 @@ async function updateLevel(d: Deps, date: string, planned: StoredSession, activi
   const after = nextLevel(before, lvl.level, lvl.system, { ...outcome, ...(rpe ? { rpe } : {}) });
   await d.store.saveLevel(
     { date, system: lvl.system, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },
-    { ...levels, [lvl.system]: after },
+    { ...stored, [lvl.system]: after },
   );
   if (Math.abs(after - levels[lvl.system]) >= 0.1) await d.store.enqueue("redose", { systems: [lvl.system], reason: `${SYSTEM_NAMES[lvl.system]} level ${after > levels[lvl.system] ? "up" : "down"} to ${after.toFixed(1)}` }, { dedupeKey: `redose:${date}:${lvl.system}:${after}` });
 }

@@ -2,7 +2,7 @@
 // the validator checks each proposal before the rider sees it, and nothing is written until
 // the rider taps Accept (commitPlanChange re-validates and checks the plan hasn't moved on).
 
-import { addDays, buildSession, describeWorkout, LIBRARY, LIBRARY_BY_ID, type PlannedSessionInput, validate } from "@coach/core";
+import { addDays, buildSession, describeWorkout, LIBRARY, LIBRARY_BY_ID, type PlannedSessionInput, validate, blockOf } from "@coach/core";
 import { commitPlanChange } from "./commit";
 import type { Deps } from "./jobs";
 import type { StoredSession } from "./store";
@@ -119,7 +119,7 @@ async function runTool(name: string, input: Record<string, unknown>, d: CoachDep
   if (name === "get_fitness") {
     const c = rider.ctx(today);
     const wk = rider.skeleton.find((w) => today >= w.start && today <= addDays(w.start, 6));
-    return { ftp_w: rider.ftp, weight_kg: d.weightKg, w_per_kg: Math.round((rider.ftp / d.weightKg) * 100) / 100, ctl: Math.round(c.ctl), atl: Math.round(c.atl), form: Math.round(c.ctl - c.atl), goal: rider.goal, week_no: wk?.weekNo ?? null, weeks_total: rider.skeleton.length, week_type: wk?.type ?? null, health_flags: c.healthFlags.filter((f) => !f.clearedAt).map((f) => f.kind) };
+    return { ftp_w: rider.ftp, weight_kg: d.weightKg, w_per_kg: Math.round((rider.ftp / d.weightKg) * 100) / 100, ctl: Math.round(c.ctl), atl: Math.round(c.atl), form: Math.round(c.ctl - c.atl), goal: rider.goal, week_no: wk?.weekNo ?? null, weeks_total: blockOf(rider.skeleton, c.today).length, block_no: wk?.blockNo ?? 1, week_type: wk?.type ?? null, health_flags: c.healthFlags.filter((f) => !f.clearedAt).map((f) => f.kind) };
   }
   if (name === "flag_health") {
     await d.coachStore.addHealthFlag(String(input.kind), String(input.note ?? ""), today);

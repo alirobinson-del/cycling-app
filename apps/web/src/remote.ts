@@ -231,12 +231,16 @@ export async function latestAutoChange(): Promise<{ reason: string; rule: string
   return data ? { reason: data.reason as string, rule: data.rule as string, at: data.created_at as string } : null;
 }
 
-/** The rider's progression levels (defaults until a session has been recorded). */
+/** The rider's progression levels, eased off after a break (same rule as the server). */
 export async function loadLevels(): Promise<import("@coach/core").Levels | null> {
   if (!supabase) return null;
-  const { data } = await supabase.from("progression").select("levels").maybeSingle();
-  const { DEFAULT_LEVELS } = await import("@coach/core");
-  return { ...DEFAULT_LEVELS, ...((data?.levels as Partial<import("@coach/core").Levels>) ?? {}) };
+  const [{ data }, log] = await Promise.all([supabase.from("progression").select("levels").maybeSingle(), supabase.from("progression_log").select("system, date").order("date", { ascending: false }).limit(200)]);
+  const { DEFAULT_LEVELS, decayLevels } = await import("@coach/core");
+  const levels = { ...DEFAULT_LEVELS, ...((data?.levels as Partial<import("@coach/core").Levels>) ?? {}) };
+  const last: Record<string, string> = {};
+  for (const x of log.data ?? []) last[x.system as string] ??= x.date as string;
+  const d = new Date();
+  return decayLevels(levels, last, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
 }
 
 /** Time available on one date (null = back to the usual), saved straight away so the server's

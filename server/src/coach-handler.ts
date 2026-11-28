@@ -134,7 +134,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       db.from("ftp_suggestions").select("source, decided_at").eq("status", "accepted"),
       db.from("progression_log").select("date, system, session, session_level, before, after, score, rpe").order("date", { ascending: false }).limit(30),
     ]);
-    const levels = await store.levels();
+    const levels = await store.levels(today());
     const rider = await deps.rider();
     const rideDates = new Set((acts.data ?? []).filter((a) => !a.is_commute).map((a) => String(a.start_utc).slice(0, 10)));
     const weeks = weekRecords((planned.data ?? []).map((p) => ({ date: p.date, isKey: p.is_key, status: p.status })), rideDates, rider.skeleton, from, addDays(t, -1));

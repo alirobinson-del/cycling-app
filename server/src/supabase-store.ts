@@ -3,7 +3,7 @@
 
 import type { RideFacts } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
+import { decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
 import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
@@ -192,9 +192,14 @@ export class SupabaseStore implements Store {
     this.check(await this.db.from("ride_marks").update({ alerted: true }).eq("date", date));
   }
 
-  async levels(): Promise<Levels> {
+  async levels(today?: string): Promise<Levels> {
     const r = this.check(await this.db.from("progression").select("levels").maybeSingle()) as Row | null;
-    return { ...DEFAULT_LEVELS, ...((r?.levels as Partial<Levels>) ?? {}) };
+    const levels = { ...DEFAULT_LEVELS, ...((r?.levels as Partial<Levels>) ?? {}) };
+    if (!today) return levels;
+    const log = this.check(await this.db.from("progression_log").select("system, date").order("date", { ascending: false }).limit(200)) as Row[];
+    const last: Partial<Record<System, string>> = {};
+    for (const x of log) last[x.system as System] ??= x.date as string;
+    return decayLevels(levels, last, today);
   }
 
   async levelEntry(date: string, system: System): Promise<LevelEntry | null> {
@@ -206,6 +211,11 @@ export class SupabaseStore implements Store {
   async saveLevel(e: LevelEntry, levels: Levels) {
     this.check(await this.db.from("progression_log").upsert({ user_id: this.userId, date: e.date, system: e.system, activity_id: e.activityId, session: e.session, session_level: e.sessionLevel, before: e.before, after: e.after, score: e.score ?? null, rpe: e.rpe ?? null }, { onConflict: "user_id,date,system" }));
     this.check(await this.db.from("progression").upsert({ user_id: this.userId, levels, updated_at: new Date().toISOString() }));
+  }
+
+  async setCommute(activityId: string, commute: boolean) {
+    const r = this.check(await this.db.from("activities").update({ is_commute: commute }).eq("intervals_id", activityId).neq("is_commute", commute).select("intervals_id")) as Row[];
+    return r.length > 0;
   }
 
   async dayRides(date: string) {

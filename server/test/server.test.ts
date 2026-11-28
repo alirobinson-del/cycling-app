@@ -1,4 +1,4 @@
-import { addDays, buildSkeleton, DEFAULT_LEVELS, LIBRARY_BY_ID, planHorizon, range, sessionLevel, validate, type ValidationContext } from "@coach/core";
+import { addDays, blockOf, buildSkeleton, decayLevels, DEFAULT_LEVELS, withRollingBlocks, LIBRARY_BY_ID, planHorizon, range, sessionLevel, validate, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
 import { type AuditEvent, auditBolt } from "../src/audit";
 import { commitPlanChange, externalId } from "../src/commit";
@@ -559,5 +559,48 @@ describe("automatic progressive overload", () => {
     expect(thuLevel).toBeGreaterThan(sessionLevel("vo2-30-30", { sets: 2, reps: 8, on_pct: 120 })!.level + 1);
     expect((await store.changes()).at(-1)!.rule).toBe("progression");
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("long-term use", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+  it("the plan never runs dry when the block ends: the next block rolls on", () => {
+    const base = buildSkeleton({ goal: "ftp", start: "2026-11-23", hours: 11 });
+    const end = base.at(-1)!.start;
+    const today = addDays(end, 10);
+    const sk = withRollingBlocks(base, "ftp", 11, addDays(today, 28));
+    expect(sk.length).toBeGreaterThan(base.length);
+    expect(blockOf(sk, today)).toHaveLength(12);
+    expect(blockOf(sk, today)[0]!.blockNo).toBe(2);
+    const T = [75, 90, 90, 90, 60, 240, 180];
+    const c = { today, skeleton: sk, availability: Object.fromEntries(range("2026-11-16", 200).map((d, i) => [d, T[i % 7]!])), gymDays: [], events: [], healthFlags: [], history: [], ctl: 60, atl: 60 };
+    const r = planHorizon({ today, goal: "ftp", skeleton: sk, ctx: c });
+    expect(r.days.flatMap((d) => d.sessions).length).toBeGreaterThan(8);
+    expect(r.result.ok).toBe(true);
+  });
+
+  it("levels ease off after a break, never on recent ones, and aren't decayed twice", async () => {
+    const lv = { ...DEFAULT_LEVELS, threshold: 7, vo2: 6 };
+    const after = decayLevels(lv, { threshold: "2026-11-01", vo2: "2026-11-25" }, "2026-11-29");
+    expect(after.threshold).toBeLessThan(7);
+    expect(after.threshold).toBeGreaterThan(6);
+    expect(after.vo2).toBe(6);
+    expect(decayLevels(lv, { threshold: "2025-01-01" }, "2026-11-29").threshold).toBe(4); // at most 3 levels
+    const store = new MemoryStore();
+    store.levelState = { ...lv };
+    store.levelLog = [{ date: "2026-11-01", system: "threshold", activityId: "x", session: "threshold-4x8", sessionLevel: 7, before: 7, after: 7 }, { date: "2026-11-01", system: "vo2", activityId: "y", session: "vo2-5x4", sessionLevel: 6, before: 6, after: 6 }];
+    expect((await store.levels("2026-11-29")).threshold).toBeLessThan(7);
+    expect((await store.levels()).threshold).toBe(7); // stored value stays raw
+  });
+
+  it("a ride marked as a commute in Intervals.icu after syncing is re-analysed", async () => {
+    const store = new MemoryStore();
+    const acts = [{ id: "c9", start_date_local: `${TODAY}T07:30:00`, type: "Ride", moving_time: 1800, commute: false }];
+    const d: Deps = { store, intervals: { activities: async () => acts } as unknown as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => 0 };
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    acts[0]!.commute = true;
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    expect((await store.jobs()).filter((j) => j.kind === "analyse")).toHaveLength(2);
+    expect(store.activities.get("c9")!.isCommute).toBe(true);
   });
 });

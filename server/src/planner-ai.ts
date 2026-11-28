@@ -4,6 +4,7 @@
 
 import {
   addDays,
+  blockOf,
   daysBetween,
   LIBRARY,
   LIBRARY_BY_ID,
@@ -154,7 +155,7 @@ function facts(r: PlanRequest): Record<Placeholder, string> {
     atl: r.ctx.atl.toFixed(0),
     form: (r.ctx.ctl - r.ctx.atl).toFixed(0),
     week_no: String(wk?.weekNo ?? 1),
-    weeks_total: String(r.skeleton.length),
+    weeks_total: String(blockOf(r.skeleton, r.today).length),
     target_hours: String(wk?.targetHours ?? 0), // a bare number: reasons write "{target_hours} hours"
     days_to_event: nextRace ? String(daysBetween(r.today, nextRace.date)) : "no race booked",
   };

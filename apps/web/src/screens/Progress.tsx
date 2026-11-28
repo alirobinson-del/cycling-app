@@ -1,4 +1,4 @@
-import { PROFILE_DURATIONS, PROFILE_REF, profileScores, sessionTitle, SYSTEM_NAMES, SYSTEMS } from "@coach/core";
+import { blockOf, PROFILE_DURATIONS, PROFILE_REF, profileScores, sessionTitle, SYSTEM_NAMES, SYSTEMS } from "@coach/core";
 
 const LEVEL_COLOUR: Record<string, string> = { endurance: "var(--z2)", tempo: "var(--z3)", threshold: "var(--z4)", vo2: "var(--z5)", anaerobic: "#ff8a3d", sprint: "var(--accent)" };
 import { useEffect, useState } from "react";
@@ -42,12 +42,13 @@ export function Progress({ app }: { app: App }) {
   const { skeleton, currentWeek } = app.derived;
   const { snap, live } = useSnapshot(app.auth === "signed_in");
   const [badge, setBadge] = useState<string | null>(null);
-  const end = skeleton.at(-1)!;
+  const block = blockOf(skeleton, app.derived.today);
+  const end = block.at(-1)!;
   // Spec 4.9: start FTP × 1.02–1.05 at block end; never more than +8%.
   const low = Math.round(ftp * 1.02);
   const high = Math.round(ftp * 1.05);
   const wk = currentWeek?.weekNo ?? 1;
-  const n = skeleton.length;
+  const n = block.length;
   const x = (w: number) => 10 + ((w - 1) / Math.max(1, n - 1)) * 306;
   const y = (v: number) => 120 - ((v - ftp * 0.98) / (ftp * 0.09)) * 110;
 

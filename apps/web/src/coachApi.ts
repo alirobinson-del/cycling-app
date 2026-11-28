@@ -18,9 +18,9 @@ export async function loadConversation(): Promise<ChatItem[]> {
   if (!supabase) return [];
   const t = await supabase.from("chat_threads").select("id").order("id", { ascending: false }).limit(1).maybeSingle();
   if (!t.data) return [];
-  const { data } = await supabase.from("chat_messages").select("role, content, unmatched_numbers").eq("thread_id", t.data.id).order("id").limit(200);
+  const { data } = await supabase.from("chat_messages").select("role, content, unmatched_numbers").eq("thread_id", t.data.id).order("id", { ascending: false }).limit(200); // newest 200, shown oldest first below
   const out: ChatItem[] = [];
-  for (const m of data ?? []) {
+  for (const m of [...(data ?? [])].reverse()) {
     if (m.role === "user" && typeof m.content === "string") out.push({ role: "user", text: m.content });
     if (m.role === "assistant" && Array.isArray(m.content)) {
       const text = (m.content as { type: string; text?: string }[]).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();

@@ -14,6 +14,7 @@ import {
   range,
   sessionTitle,
   type SkeletonWeek,
+  withRollingBlocks,
   type TrainingEvent,
   validate,
   type ValidationContext,
@@ -109,6 +110,7 @@ function derive(s: Settings, server: ServerPlan): Derived {
   } catch {
     skeleton = buildSkeleton({ goal: s.plan.goal, start: today, hours: s.plan.hours });
   }
+  skeleton = withRollingBlocks(skeleton, s.plan.goal, s.plan.hours, addDays(today, 28));
   const span = range(skeleton[0]!.start, skeleton.length * 7 + 14);
   const availability = Object.fromEntries(span.map((d) => [d, s.dayMinutes[d] ?? s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
   const gymDays: GymDay[] = span.flatMap((d) => s.gym.filter((g) => g.weekday === (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7).map((g) => ({ date: d, type: "heavy_legs" as const, time: g.time })));
