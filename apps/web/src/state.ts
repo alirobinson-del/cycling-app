@@ -37,6 +37,8 @@ export interface Settings {
   week: number[];
   /** One-off time available on a specific date (minutes), overriding the week. */
   dayMinutes: Record<string, number>;
+  /** The rider has confirmed their weight (W/kg and the power profile depend on it). */
+  weightConfirmed?: boolean;
   /** Riding Intervals.icu hasn't seen (hours a week, mostly easy) and until when it counts. */
   untrackedHours: number;
   untrackedUntil?: string;

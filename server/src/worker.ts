@@ -38,6 +38,9 @@ export async function enqueueScheduled(store: Pick<SupabaseStore, "enqueue">, ms
   // Plan once a day from 04:00, a few minutes after that slot's poll, so the adapt check sees
   // every ride from yesterday.
   if (t.hour >= 4) await store.enqueue("plan-horizon", {}, { dedupeKey: `plan:${t.date}`, runAfter: ms + 5 * 60_000 });
+  // Bolt check once a day even when the planner had nothing new to add (same key as the
+  // check queued after planning, so it runs once).
+  if (t.hour >= 5) await store.enqueue("audit", {}, { dedupeKey: `audit:${t.date}` });
 }
 
 export async function handleWorker(req: Request, env: Env, now = () => Date.now()): Promise<Response> {

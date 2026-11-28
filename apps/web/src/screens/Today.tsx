@@ -123,6 +123,13 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       )}
       {ftpMsg && <div className="banner arrive" role="status">{ftpMsg}</div>}
 
+      {app.auth === "signed_in" && !settings.weightConfirmed && (
+        <div className="banner arrive" role="status" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: 1 }}>Is <strong>{settings.weightKg} kg</strong> your current weight? W/kg and your power profile use it.</span>
+          <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); update((x) => ({ ...x, weightConfirmed: true })); }}>Yes</button>
+          <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); go("settings"); }}>Change</button>
+        </div>
+      )}
       {msg && <div className="banner arrive" role="status">{msg}</div>}
       {isDone ? (
         <>

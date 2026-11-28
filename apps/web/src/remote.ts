@@ -59,13 +59,14 @@ export async function signOut() {
 export async function loadSettings(base: Settings): Promise<Settings | null> {
   if (!supabase) return null;
   const since = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
-  const [profile, avail, gym, events, blocks, overrides] = await Promise.all([
+  const [profile, avail, gym, events, blocks, overrides, marks] = await Promise.all([
     supabase.from("profile").select("*").maybeSingle(),
     supabase.from("availability_template").select("*").order("weekday"),
     supabase.from("gym_days").select("*").not("weekday", "is", null),
     supabase.from("events").select("*").order("date"),
     supabase.from("blocks").select("*, goals(*)").eq("status", "active").order("start_date", { ascending: false }).limit(1),
     supabase.from("availability_overrides").select("date, max_minutes").gte("date", since),
+    supabase.from("ride_marks").select("date, rpe, marked_at").gte("date", new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10)),
   ]);
   if (!profile.data) return null;
   const week = [...base.week];
@@ -81,6 +82,8 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     ...(profile.data.untracked_until ? { untrackedUntil: profile.data.untracked_until } : {}),
     week,
     dayMinutes: Object.fromEntries((overrides.data ?? []).map((o) => [o.date, o.max_minutes])),
+    done: { ...base.done, ...Object.fromEntries((marks.data ?? []).map((m) => [m.date, { rpe: m.rpe ?? 0, at: m.marked_at }])) },
+    weightConfirmed: Boolean(profile.data.weight_confirmed_at),
     gym: (gym.data ?? []).map((g) => ({ weekday: g.weekday, time: g.time })),
     events: (events.data ?? []).map((e) => ({ date: e.date, kind: e.kind, name: e.name, priority: e.priority, expectedMinutes: e.expected_minutes, expectedTss: e.expected_tss })),
     plan: block
@@ -96,10 +99,18 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
   const uid = u.user?.id;
   if (!uid) return "Not signed in";
   const fail = (e: { message: string } | null) => (e ? e.message : null);
-  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, sound_on: s.sound, untracked_hours: s.untrackedHours || null, untracked_until: s.untrackedHours ? (s.untrackedUntil ?? null) : null, updated_at: new Date().toISOString() })).error);
+  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, sound_on: s.sound, untracked_hours: s.untrackedHours || null, untracked_until: s.untrackedHours ? (s.untrackedUntil ?? null) : null, ...(s.weightConfirmed ? { weight_confirmed_at: new Date().toISOString() } : {}), updated_at: new Date().toISOString() })).error);
   if (err) return err;
   if (!prev || JSON.stringify(prev.week) !== JSON.stringify(s.week)) {
     err = fail((await supabase.from("availability_template").upsert(s.week.map((m, weekday) => ({ user_id: uid, weekday, max_minutes: m })))).error);
+    if (err) return err;
+  }
+  if (!prev || JSON.stringify(prev.done) !== JSON.stringify(s.done)) {
+    const rows = Object.entries(s.done).map(([date, m]) => ({ user_id: uid, date, rpe: m.rpe || null, marked_at: m.at }));
+    if (rows.length) err = fail((await supabase.from("ride_marks").upsert(rows, { onConflict: "user_id,date", ignoreDuplicates: false })).error);
+    if (err) return err;
+    const gone = Object.keys(prev?.done ?? {}).filter((d) => !(d in s.done));
+    if (gone.length) err = fail((await supabase.from("ride_marks").delete().in("date", gone)).error);
     if (err) return err;
   }
   if (!prev || JSON.stringify(prev.dayMinutes) !== JSON.stringify(s.dayMinutes)) {

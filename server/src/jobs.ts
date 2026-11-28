@@ -4,6 +4,7 @@
 import { addDays, analyseRide, buildSession, joinRides, daysBetween, estimateTss, type GoalType, LIBRARY_BY_ID, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
+import { type AuditEvent, auditBolt } from "./audit";
 import { writeVerdict } from "./debrief";
 import type { Notifier } from "./notify";
 import { planWithClaude, type PlannerLlm } from "./planner-ai";
@@ -55,6 +56,15 @@ export const handlers: Record<string, Handler> = {
         startLocal: a.start_date_local.slice(0, 19),
       });
       if (isNew) await d.store.enqueue("analyse", { activityId: a.id, date: a.start_date_local.slice(0, 10) }, { dedupeKey: `analyse:${a.id}` });
+    }
+    // Sync check: a ride marked done in the app with no file 24 hours later means the Wahoo
+    // didn't upload. Say so once, so the plan isn't quietly built on missing rides.
+    const now = (d.now ?? Date.now)();
+    for (const m of await d.store.rideMarks(addDays(today, -7), today)) {
+      if (m.alerted || now - Date.parse(m.markedAt) < 24 * 3600_000) continue;
+      if ((await d.store.dayRides(m.date)).length > 0) continue;
+      await d.store.markAlerted(m.date);
+      await safeNotify(d, { title: "Ride hasn't synced", body: `Your ride on ${new Date(`${m.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })} hasn't reached Intervals.icu. Open the Wahoo app to sync it, or check the Intervals.icu connection.`, url: "/#today", tag: `sync-${m.date}` });
     }
   },
 
@@ -146,6 +156,25 @@ export const handlers: Record<string, Handler> = {
     await rebalanceAfterSwap(d, job.payload as unknown as RebalancePayload, { notify: true });
   },
 
+  /** Nightly Bolt check: compare the committed week on Intervals.icu with the plan. On a
+   * mismatch, re-send the week once and check again; alert only if it's still wrong. */
+  async audit(job, d) {
+    const today = d.today();
+    const to = addDays(today, 6);
+    const sessions = await d.store.sessionsBetween(today, to);
+    const events = (await d.intervals.events(today, to)) as AuditEvent[];
+    const issues = auditBolt(sessions, events, today, to);
+    const second = Boolean((job.payload as { second?: boolean }).second);
+    if (issues.length === 0) return;
+    if (!second) {
+      await d.store.enqueue("refresh-bolt", {}, { dedupeKey: `refresh-bolt:audit:${today}:${(d.now ?? Date.now)()}` });
+      await d.store.enqueue("audit", { second: true }, { dedupeKey: `audit2:${today}:${(d.now ?? Date.now)()}`, runAfter: (d.now ?? Date.now)() + 3 * 60_000 });
+      return;
+    }
+    await safeNotify(d, { title: "Bolt check failed", body: `${issues.slice(0, 2).join("; ")}${issues.length > 2 ? ` (+${issues.length - 2} more)` : ""}. Check the workout before you ride.`, url: "/#plan", tag: "audit" });
+    throw new Error(`Bolt audit: ${issues.join("; ")}`);
+  },
+
   /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */
   async "plan-horizon"(job, d) {
     const today = d.today();
@@ -161,7 +190,8 @@ export const handlers: Record<string, Handler> = {
     for (const k of (await d.store.sessionsBetween(yesterday, yesterday)).filter((s) => s.isKey && s.status === "planned")) {
       const rides = await d.store.ridesOn(yesterday);
       const scores = rides.map((r) => r.executionScore).filter((x): x is number => x !== undefined);
-      if (rides.length === 0) {
+      const markedDone = (await d.store.rideMarks(yesterday, yesterday)).length > 0; // rode, file not synced yet
+      if (rides.length === 0 && !markedDone) {
         required.push({ libraryId: k.libraryId, reason: "Missed yesterday. Repeat it when the spacing rules allow." });
         trigger = "missed key session";
       } else if (scores.length && Math.max(...scores) < 60) {
@@ -200,6 +230,7 @@ export const handlers: Record<string, Handler> = {
     });
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
     await d.store.setCursor("horizon_end", to);
+    await d.store.enqueue("audit", {}, { dedupeKey: `audit:${today}`, runAfter: (d.now ?? Date.now)() + 2 * 60_000 });
     // Only automatic rule changes notify: the rider already knows about changes they asked for,
     // and the nightly roll-forward adds a new day every night.
     if (trigger && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });
@@ -228,6 +259,10 @@ export async function runOne(d: Deps, hs: Record<string, Handler> = handlers): P
     const msg = e instanceof Error ? e.message : String(e);
     const retry = job.attempts < 3 ? now + 60_000 * 4 ** (job.attempts - 1) : undefined;
     await d.store.finishJob(job.id, false, msg, retry);
+    // A planning job that has failed for good is never silent: the plan or the Bolt may be stale.
+    if (retry === undefined && ["plan-horizon", "rebalance", "refresh-bolt"].includes(job.kind)) {
+      await safeNotify(d, { title: "Planning didn't run", body: `${job.kind === "plan-horizon" ? "Tonight's plan update" : job.kind === "rebalance" ? "Rebalancing after your swap" : "Re-sending the week to your Bolt"} failed: ${msg.slice(0, 140)}. Your existing plan is unchanged.`, url: "/#plan", tag: `fail-${job.kind}` });
+    }
   }
   return job;
 }

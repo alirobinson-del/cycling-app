@@ -69,7 +69,7 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
       <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <span className="section-title">You</span>
         <Stepper label="FTP" value={settings.ftp} unit="W" step={1} min={150} max={550} onChange={(v) => update((s) => ({ ...s, ftp: v }))} />
-        <Stepper label="Weight" value={settings.weightKg} unit="kg" step={0.5} min={45} max={140} onChange={(v) => update((s) => ({ ...s, weightKg: v }))} />
+        <Stepper label="Weight" value={settings.weightKg} unit="kg" step={0.5} min={45} max={140} onChange={(v) => update((s) => ({ ...s, weightKg: v, weightConfirmed: true }))} />
         <Stepper label="Max heart rate" value={settings.maxHr} unit="bpm" step={1} min={140} max={220} onChange={(v) => update((s) => ({ ...s, maxHr: v }))} />
         <span className="small">FTP normally updates itself from tests and hard efforts, with your OK. Change it here only to correct it.</span>
       </section>

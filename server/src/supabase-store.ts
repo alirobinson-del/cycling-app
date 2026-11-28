@@ -182,6 +182,15 @@ export class SupabaseStore implements Store {
     });
   }
 
+  async rideMarks(from: string, to: string) {
+    const rows = this.check(await this.db.from("ride_marks").select("date, rpe, marked_at, alerted").gte("date", from).lte("date", to)) as Row[];
+    return rows.map((r) => ({ date: r.date as string, rpe: (r.rpe as number | null) ?? null, markedAt: r.marked_at as string, alerted: Boolean(r.alerted) }));
+  }
+
+  async markAlerted(date: string) {
+    this.check(await this.db.from("ride_marks").update({ alerted: true }).eq("date", date));
+  }
+
   async dayRides(date: string) {
     const rows = this.check(await this.db.from("activities").select("intervals_id, duration_s, is_commute, start_utc").gte("start_utc", `${date}T00:00:00Z`).lte("start_utc", `${date}T23:59:59Z`).order("start_utc")) as Row[];
     return rows.map((r) => ({ id: r.intervals_id as string, minutes: Math.round((r.duration_s as number) / 60), isCommute: Boolean(r.is_commute), startLocal: String(r.start_utc).slice(0, 19) }));

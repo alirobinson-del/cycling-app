@@ -1,5 +1,5 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { addDays, buildSkeleton, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { addDays, buildSession, buildSkeleton, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
 
@@ -62,6 +62,22 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   // Estimated days are flagged so day-by-day rules (rest days, consecutive keys) ignore them, and
   // the weekly hours are spread over six days, leaving the lowest-availability day as rest.
   const estimatedDays = new Set<string>();
+  // Days marked done in the app whose file hasn't arrived: count the planned session's time.
+  const marks = await db.from("ride_marks").select("date").gte("date", addDays(today, -28)).lt("date", today);
+  const markedDates = (marks.data ?? []).map((m) => m.date as string).filter((d) => !byDay.has(d));
+  if (markedDates.length) {
+    const ps = await db.from("planned_sessions").select("date, library_id, params, status").in("date", markedDates).neq("status", "swapped");
+    for (const p of ps.data ?? []) {
+      try {
+        const w = buildSession(p.library_id as string, (p.params as Record<string, number>) ?? {});
+        const minutes = durationS(w) / 60;
+        byDay.set(p.date as string, { minutes, tss: estimateTss(w) });
+        estimatedDays.add(p.date as string);
+      } catch {
+        // unknown session: leave the day to the untracked estimate
+      }
+    }
+  }
   if (untrackedOn) {
     const restDow = week.indexOf(Math.min(...week));
     const perDay = (untrackedHours * 60) / 6;

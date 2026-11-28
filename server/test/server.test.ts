@@ -1,5 +1,6 @@
 import { addDays, buildSkeleton, range, validate, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
+import { type AuditEvent, auditBolt } from "../src/audit";
 import { commitPlanChange, externalId } from "../src/commit";
 import { IntervalsClient, IntervalsError, type IntervalsEvent } from "../src/intervals";
 import { type Deps, handlers, RIDER_SWAP_REASON, runOne } from "../src/jobs";
@@ -408,5 +409,85 @@ describe("several rides in a day", () => {
     const d = deps(store, { c1: easy(30) });
     await handlers.analyse!(job("analyse", { activityId: "c1", date: TODAY }), d);
     expect((await store.analysis("c1"))!.plannedExternalId).toBeNull();
+  });
+});
+
+describe("rides marked done in the app", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+  it("alerts once when a marked ride hasn't synced after 24 hours", async () => {
+    const store = new MemoryStore();
+    const sent: string[] = [];
+    const y = addDays(TODAY, -1);
+    store.marks.push({ date: y, rpe: 4, markedAt: `${y}T10:00:00Z`, alerted: false });
+    const d: Deps = { store, intervals: { activities: async () => [] } as unknown as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => Date.parse(`${TODAY}T12:00:00Z`), notify: { send: async (n) => void sent.push(n.title) } };
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    expect(sent).toEqual(["Ride hasn't synced"]);
+    // Not yet 24 hours: no alert.
+    store.marks.push({ date: TODAY, rpe: 4, markedAt: `${TODAY}T10:00:00Z`, alerted: false });
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("a key session marked done but not yet synced isn't treated as missed", async () => {
+    const store = new MemoryStore();
+    const y = addDays(TODAY, -1);
+    await store.replaceSessions(y, y, [{ date: y, slot: "morning", libraryId: "threshold-3x12", params: { reps: 2 }, reason: "", externalId: `coach-${y}-morning`, horizonState: "committed", isKey: true, status: "planned" }]);
+    store.marks.push({ date: y, rpe: 7, markedAt: `${y}T10:00:00Z`, alerted: false });
+    const d: Deps = { store, intervals: {} as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => 0 };
+    await handlers["plan-horizon"]!(job("plan-horizon"), d);
+    expect((await store.changes()).at(-1)!.rule).toBeUndefined(); // no "missed key session" re-plan
+  });
+});
+
+describe("nightly Bolt audit", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+  async function setup() {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "x", approvedBy: "planner", ftp: 390 });
+    return { store, events: w.upserts.flat() as AuditEvent[] };
+  }
+  it("passes when Intervals.icu holds exactly the plan", async () => {
+    const { store, events } = await setup();
+    expect(auditBolt(await store.sessionsBetween(TODAY, addDays(TODAY, 6)), events, TODAY, addDays(TODAY, 6))).toEqual([]);
+  });
+  it("catches the 28 Nov failure: a 30-minute spin where the plan says 2 h 30", async () => {
+    const { store, events } = await setup();
+    const bad = events.map((e, i) => (i === 0 ? { ...e, name: "Recovery spin", moving_time: 1800, description: "- 30m 45-55%" } : e));
+    const issues = auditBolt(await store.sessionsBetween(TODAY, addDays(TODAY, 6)), bad, TODAY, addDays(TODAY, 6));
+    expect(issues.length).toBeGreaterThanOrEqual(3);
+    expect(issues.join(" ")).toMatch(/named "Recovery spin"/);
+  });
+  it("catches leftover and duplicate workouts", async () => {
+    const { store, events } = await setup();
+    const extra = [...events, { ...events[0]!, id: 999, external_id: `coach-${addDays(TODAY, 1)}-evening` }];
+    const issues = auditBolt(await store.sessionsBetween(TODAY, addDays(TODAY, 6)), extra, TODAY, addDays(TODAY, 6));
+    expect(issues.join(" ")).toMatch(/unexpected workout/);
+    expect(issues.join(" ")).toMatch(/two coach workouts/);
+  });
+  it("re-sends once on a mismatch, then alerts if it's still wrong", async () => {
+    const { store, events } = await setup();
+    const sent: string[] = [];
+    const bad = events.map((e, i) => (i === 0 ? { ...e, moving_time: 1800 } : e));
+    const d: Deps = { store, intervals: { events: async () => bad } as unknown as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => 0, notify: { send: async (n) => void sent.push(n.title) } };
+    await handlers.audit!(job("audit"), d);
+    expect((await store.jobs()).map((j) => j.kind)).toEqual(expect.arrayContaining(["refresh-bolt", "audit"]));
+    expect(sent).toEqual([]);
+    await expect(handlers.audit!(job("audit", { second: true }), d)).rejects.toThrow(/Bolt audit/);
+    expect(sent).toEqual(["Bolt check failed"]);
+  });
+  it("a planning job that fails for good sends an alert", async () => {
+    const store = new MemoryStore();
+    const sent: string[] = [];
+    const d: Deps = { store, intervals: {} as IntervalsClient, writer: new FakeWriter(), rider: async () => { throw new Error("database down"); }, today: () => TODAY, now: () => 0, notify: { send: async (n) => void sent.push(n.title) } };
+    await store.enqueue("plan-horizon");
+    let now = 0;
+    d.now = () => now;
+    for (let i = 0; i < 3; i++) {
+      await runOne(d);
+      now += 60 * 60_000;
+    }
+    expect(sent).toEqual(["Planning didn't run"]);
   });
 });

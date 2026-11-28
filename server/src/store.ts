@@ -66,6 +66,9 @@ export interface Store {
   suggestFtp(s: FtpSuggestion): Promise<void>;
   /** Rides on a date with their execution score, if analysed. */
   ridesOn(date: string): Promise<{ id: string; executionScore?: number }[]>;
+  /** "Done it" marks from the app between two dates. */
+  rideMarks(from: string, to: string): Promise<{ date: string; rpe: number | null; markedAt: string; alerted: boolean }[]>;
+  markAlerted(date: string): Promise<void>;
   /** All rides on a date, in start order. */
   dayRides(date: string): Promise<{ id: string; minutes: number; isCommute: boolean; startLocal: string }[]>;
   rpeFor(activityId: string): Promise<number | undefined>;
@@ -176,6 +179,13 @@ export class MemoryStore implements Store {
       const score = this.analyses.get(a.intervalsId)?.facts.executionScore;
       return score === undefined ? { id: a.intervalsId } : { id: a.intervalsId, executionScore: score };
     });
+  }
+  marks: { date: string; rpe: number | null; markedAt: string; alerted: boolean }[] = [];
+  async rideMarks(from: string, to: string) {
+    return this.marks.filter((m) => m.date >= from && m.date <= to);
+  }
+  async markAlerted(date: string) {
+    for (const m of this.marks) if (m.date === date) m.alerted = true;
   }
   async dayRides(date: string) {
     return [...this.activities.values()]
