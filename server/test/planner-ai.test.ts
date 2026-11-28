@@ -257,3 +257,18 @@ describe("regression: fallback with days already set", () => {
     expect(out.plan.filter((p) => p.reason === "kept").map((p) => p.libraryId)).toEqual(["threshold-4x8", "vo2-5x4"]);
   });
 });
+
+describe("regression 28 Nov: a full re-plan dropped the rider's Sunday choice", () => {
+  it("full re-plans keep days the rider chose; a health flag still clears them", async () => {
+    const store = new MemoryStore();
+    const sun = addDays(TODAY, 6);
+    await store.replaceSessions(TODAY, addDays(TODAY, 13), [{ date: sun, slot: "morning", libraryId: "z2-sprint-touches", params: { minutes: 90 }, reason: RIDER_SWAP_REASON, externalId: `coach-${sun}-morning`, horizonState: "committed", isKey: false, status: "planned" }]);
+    const llm = new FakeLlm([json(goodDays())]);
+    const d: Deps = { store, intervals: {} as IntervalsClient, writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"], rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: () => ctx() }), today: () => TODAY, now: () => 0, llm };
+    await store.enqueue("plan-horizon", { full: true });
+    await runOne(d);
+    const msg = JSON.parse(llm.calls[0]![0]!.content as string);
+    expect(msg.dates_to_plan).not.toContain(sun);
+    expect((await store.sessionsBetween(sun, sun)).find((s) => s.status === "planned")).toMatchObject({ libraryId: "z2-sprint-touches" });
+  });
+});

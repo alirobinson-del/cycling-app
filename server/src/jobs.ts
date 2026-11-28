@@ -261,7 +261,11 @@ export const handlers: Record<string, Handler> = {
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
     // Pinned days (the rider's own choice, e.g. "endurance tomorrow") are kept even on a full re-plan.
     const pins = ((job.payload as { pins?: { date: string; libraryId: string; params: Record<string, number> }[] }).pins ?? []).filter((p) => p.date >= today && p.date <= to).map((p) => ({ date: p.date, slot: "morning" as const, libraryId: p.libraryId, params: p.params, reason: RIDER_SWAP_REASON }));
-    const fixed = full ? pins : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    // The rider's own choices (swaps, Edit day, reported rides) survive every re-plan, full ones
+    // included; only an active health flag overrides them (rest comes first when ill).
+    const ill = ctx.healthFlags.some((f) => !f.clearedAt);
+    const chosen = ill ? [] : stored.filter((s) => (s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)) && !pins.some((p) => p.date === s.date)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    const fixed = full ? [...pins, ...chosen] : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
     // The last date already designed (rest days included), so the nightly fill only plans new days.
     // (Before the cursor existed, fall back to the last stored session.)
     const planned = (await d.store.getCursor("horizon_end")) ?? stored.map((s) => s.date).sort().at(-1);

@@ -207,7 +207,9 @@ export function useApp() {
       if (err) return;
       saved.current = settings;
       // Plan-shaping changes re-plan the fortnight on the server straight away.
-      const changed = (k: keyof Settings) => JSON.stringify(prev?.[k]) !== JSON.stringify(settings[k]);
+      // Compare values, not object layout (key order differs between the server and this device).
+      const stable = (v: unknown): string => (v && typeof v === "object" ? (Array.isArray(v) ? `[${v.map(stable).join(",")}]` : `{${Object.keys(v).sort().map((k) => `${k}:${stable((v as Record<string, unknown>)[k])}`).join(",")}}`) : JSON.stringify(v ?? null));
+      const changed = (k: keyof Settings) => stable(prev?.[k]) !== stable(settings[k]);
       if (prev && (changed("ftp") || changed("untrackedHours") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
         try {
           await requestReplan();
