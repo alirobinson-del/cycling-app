@@ -230,3 +230,11 @@ export async function latestAutoChange(): Promise<{ reason: string; rule: string
   const { data } = await supabase.from("plan_changes").select("reason, rule, created_at").eq("approved_by", "auto_rule").gte("created_at", since).order("created_at", { ascending: false }).limit(1).maybeSingle();
   return data ? { reason: data.reason as string, rule: data.rule as string, at: data.created_at as string } : null;
 }
+
+/** The rider's progression levels (defaults until a session has been recorded). */
+export async function loadLevels(): Promise<import("@coach/core").Levels | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.from("progression").select("levels").maybeSingle();
+  const { DEFAULT_LEVELS } = await import("@coach/core");
+  return { ...DEFAULT_LEVELS, ...((data?.levels as Partial<import("@coach/core").Levels>) ?? {}) };
+}

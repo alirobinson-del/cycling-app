@@ -3,6 +3,7 @@ import { DaySheet } from "../ui/DaySheet";
 import { Wave } from "../ui/Wave";
 import { useEffect, useMemo, useState } from "react";
 import { cue } from "../cue";
+import { outOfStep } from "../levels";
 import { latestAutoChange } from "../remote";
 import { type App, dayLabel, sessionName } from "../state";
 import { IconBack, IconChevron } from "../ui/Icons";
@@ -42,6 +43,17 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
   const { derived, settings } = app;
   const [day, setDay] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<string>("");
+  const [matching, setMatching] = useState(false);
+  const allSteps = outOfStep(app);
+  const steps = allSteps.map((x) => x.date).join() === dismissed ? [] : allSteps;
+  const matchAll = async () => {
+    setMatching(true);
+    const err = await app.trySetDoses(steps.map((x) => ({ date: x.date, params: x.check.matched! })));
+    setMatching(false);
+    cue(err ? "tick" : "confirm");
+    setMsg(err ?? `Updated ${steps.length} ${steps.length === 1 ? "session" : "sessions"} to your level.${derived.fromServer ? " Your Bolt updates in a moment." : ""}`);
+  };
   const [auto, setAuto] = useState<{ reason: string; rule: string; at: string } | null>(null);
   useEffect(() => {
     if (app.auth === "signed_in") void latestAutoChange().then(setAuto);
@@ -73,7 +85,26 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           {" · "}{auto.reason}
         </div>
       )}
-      <span className="small">Tap a day to change its ride or how long you've got.</span>
+      {steps.length > 0 && (
+        <div className="card arrive" style={{ borderColor: "var(--info)", gap: 10 }}>
+          <span className="inset-label">Out of step with your level</span>
+          {steps.map(({ date, check }) => {
+            const ss = derived.horizon.find((d) => d.date === date)!.sessions[0]!;
+            return (
+              <div key={date} className="row small" style={{ justifyContent: "space-between", gap: 10 }}>
+                <span><strong style={{ color: "var(--text)" }}>{dayLabel(date, derived.today)}</strong> {sessionName(ss)}</span>
+                <span className="mono" style={{ flexShrink: 0 }}>{check.level.toFixed(1)} → {check.target.toFixed(1)}</span>
+              </div>
+            );
+          })}
+          <span className="small">{steps.every((x) => x.check.level < x.check.target) ? "Lighter than your level calls for." : steps.every((x) => x.check.level > x.check.target) ? "Harder than your level calls for." : "Some are lighter and some harder than your level calls for."} Updating keeps each session and changes its reps and durations.</span>
+          <div className="grid-2">
+            <button className="btn primary press" disabled={matching} onClick={matchAll}>{matching ? "Updating…" : "Match my level"}</button>
+            <button className="btn press" onClick={() => { cue("tick"); setDismissed(steps.map((x) => x.date).join()); }}>Keep as is</button>
+          </div>
+        </div>
+      )}
+      <span className="small">Tap a day to change its ride, its difficulty or how long you've got.</span>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {derived.horizon.map((d, i) => {
           const s = d.sessions[0];

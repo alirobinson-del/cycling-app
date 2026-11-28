@@ -5,7 +5,9 @@ import {
   addDays,
   buildSkeleton,
   type GoalType,
+  DEFAULT_LEVELS,
   type GymDay,
+  type Levels,
   LIBRARY_BY_ID,
   planHorizon,
   type PlannedSessionInput,
@@ -18,8 +20,8 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { requestReplan, swapRide } from "./coachApi";
-import { currentSession, loadPlanned, loadSettings, saveSettings, supabase } from "./remote";
+import { requestReplan, setDoses, swapRide } from "./coachApi";
+import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -216,8 +218,11 @@ export function useApp() {
     return () => clearTimeout(t);
   }, [settings, auth]);
   const [server, setServer] = useState<ServerPlan>([]);
+  const [levels, setLevels] = useState<Levels>(DEFAULT_LEVELS);
   const refreshPlan = useCallback(() => {
-    if (auth === "signed_in") void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
+    if (auth !== "signed_in") return;
+    void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
+    void loadLevels().then((l) => l && setLevels(l));
   }, [auth]);
   refreshPlanRef.current = refreshPlan;
   // After a re-plan request: poll until the server's plan changes (or two minutes pass).
@@ -274,7 +279,30 @@ export function useApp() {
     [derived, update, refreshPlan, watchPlan],
   );
 
-  return { settings, update, derived, trySwap, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
+  /** Change the dose (reps, durations) of sessions on these dates, keeping the sessions. */
+  const trySetDoses = useCallback(
+    async (changes: { date: string; params: Record<string, number> }[]): Promise<string | null> => {
+      const all = derived.horizon.flatMap((d) => d.sessions);
+      const trial = all.map((x) => ({ ...x, params: changes.find((c) => c.date === x.date)?.params ?? x.params }));
+      const r = validate(trial, derived.ctx);
+      if (!r.ok) return r.findings.find((f) => f.severity === "fail")?.message ?? "That change breaks a training rule.";
+      if (derived.fromServer) {
+        try {
+          const res = await setDoses(changes);
+          if (!res.ok) return res.message ?? "The server refused that change.";
+          refreshPlan();
+          return null;
+        } catch (e) {
+          return e instanceof Error ? e.message : "Couldn't reach the server.";
+        }
+      }
+      update((s) => ({ ...s, swaps: { ...s.swaps, ...Object.fromEntries(changes.map((c) => { const x = all.find((y) => y.date === c.date)!; return [c.date, { ...x, params: c.params }]; })) } }));
+      return null;
+    },
+    [derived, update, refreshPlan],
+  );
+
+  return { settings, update, derived, trySwap, trySetDoses, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
 }
 
 export type App = ReturnType<typeof useApp>;

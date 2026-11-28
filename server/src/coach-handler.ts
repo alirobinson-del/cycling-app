@@ -90,7 +90,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "dose" | "ftp" | "replan" | "progress" | "test-push"; changes?: { date: string; params: Record<string, number> }[]; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number> };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -180,6 +180,22 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     }
     await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:ftp:${sug.id}` });
     return json({ ok: true, ftp: sug.ftp_w, message: `FTP set to ${sug.ftp_w} W. Re-planning your fortnight now.${intervalsNote}` });
+  }
+
+  // Dose change: same sessions, new reps/durations (from the Adjust tab or "match my level").
+  // Validated and committed like any other change; no rebalance, since the sessions don't move.
+  if (body.action === "dose" && body.changes?.length) {
+    const t = today();
+    const to = addDays(t, 13);
+    const rider = await deps.rider();
+    const current = (await store.sessionsBetween(t, to)).filter((x) => x.status !== "swapped");
+    const plan = current.map((x) => {
+      const c = body.changes!.find((ch) => ch.date === x.date);
+      return { date: x.date, slot: x.slot, libraryId: x.libraryId, params: c ? c.params : x.params, reason: x.reason };
+    });
+    if (body.changes.some((c) => c.date < t || c.date > to || !current.some((x) => x.date === c.date))) return json({ ok: false, message: "That day isn't in the current plan." });
+    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: `Dose changed on ${body.changes.map((c) => c.date).join(", ")}`, rule: "dose", approvedBy: "rider", ftp: rider.ftp });
+    return json(r.ok ? { ok: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
   }
 
   // One-tap swap from the ride carousel: validated and committed like any other change.
