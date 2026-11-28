@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, analyseRide, buildSession, joinRides, daysBetween, estimateTss, type GoalType, LIBRARY_BY_ID, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
+import { addDays, analyseRide, buildSession, durationS, joinRides, nextLevel, type RideFacts, sessionLevel, daysBetween, estimateTss, type GoalType, LIBRARY_BY_ID, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { type AuditEvent, auditBolt } from "./audit";
@@ -10,7 +10,7 @@ import type { Notifier } from "./notify";
 import { planWithClaude, type PlannerLlm } from "./planner-ai";
 import type { IntervalsClient } from "./intervals";
 import type { IntervalsWriter } from "./intervals-write";
-import type { Job, Store } from "./store";
+import type { Job, Store, StoredSession } from "./store";
 
 export interface Deps {
   store: Store;
@@ -86,11 +86,13 @@ export const handlers: Record<string, Handler> = {
       return streams.get(id)!;
     };
     const own = analyseRide(await get(activityId), null, limits); // this ride on its own (bests, FTP)
+    let linked: { id: string; facts: RideFacts } | null = null;
 
     if (!plan || !me || me.isCommute || parts.length <= 1) {
       // One ride (or a commute): as before, the commute is never judged against the session.
       const facts = me?.isCommute || !plan ? own : analyseRide(await get(activityId), plan, limits);
       await d.store.saveAnalysis(activityId, me?.isCommute ? null : (planned?.externalId ?? null), me?.isCommute ? { ...own, extraTo: planned?.externalId ?? null } : facts);
+      if (planned && plan && !me?.isCommute) linked = { id: activityId, facts };
       await d.store.enqueue("debrief", { activityId, date, ...(me?.isCommute && planned ? { quiet: true } : {}) }, { dedupeKey: `debrief:${activityId}` });
     } else {
       // Several rides: match the plan across all of them, in time order.
@@ -103,12 +105,19 @@ export const handlers: Record<string, Handler> = {
       const primary = parts[primaryIdx]!.id;
       for (const [i, p] of parts.entries()) {
         const solo = analyseRide(await get(p.id), null, limits);
-        if (i === primaryIdx) await d.store.saveAnalysis(p.id, planned!.externalId, { ...dayFacts, durationS: lengths.reduce((t, x) => t + x, 0), bests: solo.bests, combinedFrom: parts.map((x) => x.id) });
+        if (i === primaryIdx) {
+          const facts = { ...dayFacts, durationS: lengths.reduce((t, x) => t + x, 0), bests: solo.bests, combinedFrom: parts.map((x) => x.id) };
+          await d.store.saveAnalysis(p.id, planned!.externalId, facts);
+          linked = { id: p.id, facts };
+        }
         else await d.store.saveAnalysis(p.id, null, { ...solo, extraTo: primary });
         // Re-debrief every ride of the day, since the split may have changed (quietly for extras).
         await d.store.enqueue("debrief", { activityId: p.id, date, ...(i === primaryIdx ? {} : { quiet: true }) }, { dedupeKey: `debrief:${p.id}:${parts.length}` });
       }
     }
+
+    // Progression: the session linked to the plan moves the rider's level for its system.
+    if (linked && planned) await updateLevel(d, date, planned, linked.id, linked.facts);
 
     // FTP (spec 4.9): a planned 20-min test proposes 95% of its best 20 min, up or down; any other
     // ride proposes an increase only if its 20-min best implies an FTP at least 2% higher.
@@ -214,7 +223,8 @@ export const handlers: Record<string, Handler> = {
     const open = full ? undefined : range(from, Math.max(0, daysBetween(from, to) + 1));
     if (open && open.length === 0) return; // horizon already full; nothing new to design
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, recent, ...(open ? { open } : {}) }, {
+    const levels = await d.store.levels();
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, recent, levels, ...(open ? { open } : {}) }, {
       effort: full ? "high" : "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
     });
@@ -296,7 +306,8 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent }, {
+    const levels = await d.store.levels();
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent, levels }, {
       effort: "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
     });
@@ -315,4 +326,22 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
     if (opts.notify) await safeNotify(d, { title: "Week rebalanced", body: `${moved.join("; ")}. ${outcome.summary}`, url: "/#plan", tag: "plan" });
     return { moved, summary: outcome.summary };
   }
+}
+
+/** Move the rider's level for the session's system. A re-analysed day (e.g. a second upload)
+ * recomputes from the level before that day, so it never counts twice. */
+async function updateLevel(d: Deps, date: string, planned: StoredSession, activityId: string, facts: RideFacts) {
+  const lvl = sessionLevel(planned.libraryId, planned.params);
+  if (!lvl || !facts.hasPower) return;
+  const levels = await d.store.levels();
+  const prior = await d.store.levelEntry(date, lvl.system);
+  const before = prior ? prior.before : levels[lvl.system];
+  const rpe = (await d.store.rpeFor(activityId)) ?? (await d.store.rideMarks(date, date))[0]?.rpe ?? undefined;
+  const plannedS = durationS(buildSession(planned.libraryId, planned.params));
+  const outcome = facts.plannedReps ? { score: facts.executionScore ?? 0 } : { completion: facts.durationS / plannedS };
+  const after = nextLevel(before, lvl.level, lvl.system, { ...outcome, ...(rpe ? { rpe } : {}) });
+  await d.store.saveLevel(
+    { date, system: lvl.system, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },
+    { ...levels, [lvl.system]: after },
+  );
 }

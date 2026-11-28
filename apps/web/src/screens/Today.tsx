@@ -1,4 +1,4 @@
-import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, planRole, PURPOSE, range, summarise, weekStart, ZONES } from "@coach/core";
+import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, planRole, PURPOSE, range, sessionLevel, summarise, SYSTEM_NAMES, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
 import { decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
@@ -262,6 +262,10 @@ function SessionHero({ app, date, label, onChange, onDone, go }: { app: App; dat
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <h2 className="h2">{sessionName(s)}</h2>
+        {(() => {
+          const lv = sessionLevel(s.libraryId, s.params);
+          return lv && entry.isKey ? <span className="small" style={{ color: "var(--info)" }}>{SYSTEM_NAMES[lv.system]} level {lv.level.toFixed(1)}</span> : null;
+        })()}
         <span style={{ color: "var(--text-2)" }}>{desc.headline}</span>
       </div>
       <Wave workout={workout} animate={!label} />

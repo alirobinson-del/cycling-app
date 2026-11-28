@@ -1,4 +1,4 @@
-import { type AltGroup, type Alternative, alternativesFor, buildSession, describeWorkout, LIBRARY_BY_ID, summarise } from "@coach/core";
+import { type AltGroup, type Alternative, alternativesFor, buildSession, describeWorkout, LIBRARY_BY_ID, sessionLevel, summarise } from "@coach/core";
 import { useCallback, useMemo, useState } from "react";
 import { cue } from "../cue";
 import { type App, dayLabel, sessionName } from "../state";
@@ -112,7 +112,7 @@ export function DaySheet({ app, date, onClose, onDone, start = "ride" }: { app: 
                           </span>
                           <span className="small">{a.headline}</span>
                         </span>
-                        <span className="mono small" style={{ color: "var(--text)", textAlign: "right", flexShrink: 0 }}>{a.minutes}m<br /><span style={{ color: "var(--muted)" }}>TSS {a.tss}</span></span>
+                        <span className="mono small" style={{ color: "var(--text)", textAlign: "right", flexShrink: 0 }}>{a.minutes}m<br /><span style={{ color: "var(--muted)" }}>{(() => { const lv = a.libraryId && a.isKey ? sessionLevel(a.libraryId, a.params) : null; return lv ? `Lv ${lv.level.toFixed(1)}` : `TSS ${a.tss}`; })()}</span></span>
                       </button>
                     );
                   })}

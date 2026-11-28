@@ -72,6 +72,8 @@ export interface ProgressData {
   curves: Record<string, Record<string, number | null>>;
   weightKg: number;
   streak: number;
+  levels: Record<string, number>;
+  levelLog: { date: string; system: string; session: string; session_level: number; before: number; after: number; score: number | null; rpe: number | null }[];
   badges: { id: string; name: string; earned: boolean; detail: string; progress?: number }[];
 }
 export const loadProgress = () => call<ProgressData>({ action: "progress" });

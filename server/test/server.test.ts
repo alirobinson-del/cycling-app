@@ -1,4 +1,4 @@
-import { addDays, buildSkeleton, range, validate, type ValidationContext } from "@coach/core";
+import { addDays, buildSkeleton, DEFAULT_LEVELS, LIBRARY_BY_ID, planHorizon, range, sessionLevel, validate, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
 import { type AuditEvent, auditBolt } from "../src/audit";
 import { commitPlanChange, externalId } from "../src/commit";
@@ -489,5 +489,49 @@ describe("nightly Bolt audit", () => {
       now += 60 * 60_000;
     }
     expect(sent).toEqual(["Planning didn't run"]);
+  });
+});
+
+describe("progression levels in the jobs", () => {
+  const job = (kind: string, payload: Record<string, unknown> = {}) => ({ id: 0, kind, payload, status: "running" as const, attempts: 1, runAfter: 0 });
+  const reps = (n: number, w: number) => Array.from({ length: n }, () => [...new Array(480).fill(w), ...new Array(240).fill(200)]).flat();
+  function deps(store: MemoryStore, streams: Record<string, number[]>): Deps {
+    return { store, intervals: { streams: async (id: string) => ({ watts: streams[id]!, heartrate: [] }) } as unknown as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => 0 };
+  }
+  async function keyDay(store: MemoryStore) {
+    await store.replaceSessions(TODAY, TODAY, [{ date: TODAY, slot: "morning", libraryId: "threshold-4x8", params: { reps: 4 }, reason: "", externalId: `coach-${TODAY}-morning`, horizonState: "committed", isKey: true, status: "planned" }]);
+  }
+
+  it("a clean key session moves the level up; re-analysing the day doesn't count it twice", async () => {
+    const store = new MemoryStore();
+    await keyDay(store);
+    store.levelState.threshold = 6;
+    await store.saveActivity({ intervalsId: "r1", date: TODAY, minutes: 70, tss: null, isCommute: false, hasPower: true, startLocal: `${TODAY}T08:00:00` });
+    const d = deps(store, { r1: [...new Array(1200).fill(220), ...reps(4, 392), ...new Array(600).fill(200)] });
+    await handlers.analyse!(job("analyse", { activityId: "r1", date: TODAY }), d);
+    const after1 = (await store.levels()).threshold;
+    expect(after1).toBeGreaterThan(6);
+    await handlers.analyse!(job("analyse", { activityId: "r1", date: TODAY }), d);
+    expect((await store.levels()).threshold).toBe(after1);
+    expect(store.levelLog).toHaveLength(1);
+  });
+
+  it("a failed key session moves it down", async () => {
+    const store = new MemoryStore();
+    await keyDay(store);
+    store.levelState.threshold = 6;
+    await store.saveActivity({ intervalsId: "r2", date: TODAY, minutes: 70, tss: null, isCommute: false, hasPower: true, startLocal: `${TODAY}T08:00:00` });
+    await handlers.analyse!(job("analyse", { activityId: "r2", date: TODAY }), deps(store, { r2: [...new Array(1200).fill(220), ...reps(4, 300), ...new Array(600).fill(200)] }));
+    expect((await store.levels()).threshold).toBeLessThan(6);
+  });
+
+  it("the plan's key-session doses follow the rider's level", () => {
+    const low = planHorizon({ today: TODAY, goal: "ftp", skeleton: sk, ctx: ctx(), levels: { ...DEFAULT_LEVELS, threshold: 3, vo2: 3 } });
+    const high = planHorizon({ today: TODAY, goal: "ftp", skeleton: sk, ctx: ctx(), levels: { ...DEFAULT_LEVELS, threshold: 8, vo2: 8 } });
+    const keyLevel = (p: typeof low) => p.days.flatMap((x) => x.sessions).filter((x) => LIBRARY_BY_ID[x.libraryId]!.isKey).map((x) => sessionLevel(x.libraryId, x.params)!.level);
+    const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+    expect(avg(keyLevel(high))).toBeGreaterThan(avg(keyLevel(low)) + 1.5);
+    expect(low.result.ok).toBe(true);
+    expect(high.result.ok).toBe(true);
   });
 });

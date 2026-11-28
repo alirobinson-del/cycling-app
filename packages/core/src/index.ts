@@ -9,3 +9,4 @@ export * from "./analysis";
 export * from "./planner";
 export * from "./describe";
 export * from "./alternatives";
+export * from "./progression";

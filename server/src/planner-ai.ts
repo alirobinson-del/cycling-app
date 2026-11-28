@@ -7,7 +7,11 @@ import {
   daysBetween,
   LIBRARY,
   LIBRARY_BY_ID,
+  type Levels,
+  paramsForLevel,
   planHorizon,
+  systemOf,
+  targetLevel,
   type GoalType,
   type PlannedSessionInput,
   range,
@@ -67,6 +71,7 @@ How to plan (from the evidence review the app is built on):
 - Prefer sessions with stronger evidence. Use weak-evidence sessions only when they fit a clear purpose.
 - Progress key sessions across weeks (more reps or slightly higher targets) rather than jumping.
 - Variety keeps the rider interested, but never at the cost of the plan. Don't repeat the same key session within 10 days (recent_sessions lists the last fortnight); rotate between sessions that train the same energy system at a similar dose (for example threshold 4 × 8, 5 × 6, hard-start threshold, cruise intervals, threshold hill repeats; or 30/15s, 40/20s, 30/30s, varied-power VO2). Rotate endurance formats too (plain, rolling, cadence drills, progressive, sprint touches). Keep the week's purpose and dose the same; change the format, not the training goal. Use hill formats only when the session's terrain suits the rider's roads.
+- Dose of key sessions: the rider has a progression level (1-10) per energy system (progression_levels). After you answer, the app sets the reps, durations and targets of each key session to match the rider's level for that week, so choose the session and the day; any key-session params you give are a starting point. Because of that, don't quote rep counts or durations of key sessions in their reasons.
 - If a situation is given, it says why these dates are being re-planned. After a rider's swap: put a dropped key session back on a date where spacing allows (required_sessions lists it); if the swap added a key session, ease the next key session so the week keeps its key count; keep the calendar week's load close to the plan. Change only what the situation needs and leave other days as they were where possible. The summary then says what moved and why.
 
 Session library (id: name, energy system, KEY if it counts as a key session, evidence, terrain, parameters):
@@ -131,6 +136,8 @@ export interface PlanRequest {
   recentDebriefs?: { date: string; session: string; executionScore?: number; rpe?: number }[];
   memory?: string[];
   required?: { libraryId: string; reason: string }[];
+  /** Rider's progression levels: the app sets key-session doses from them. */
+  levels?: Levels;
   /** Sessions from the last 14 days (planned or done), so the planner can vary formats. */
   recent?: { date: string; session: string }[];
   /** Why these dates are being re-planned (e.g. the rider swapped a session); guides the rebalance. */
@@ -176,6 +183,7 @@ function userMessage(r: PlanRequest, open: string[]): string {
       recent_debriefs: r.recentDebriefs ?? [],
       required_sessions: r.required ?? [],
       recent_sessions: r.recent ?? [],
+      ...(r.levels ? { progression_levels: r.levels } : {}),
       ...(r.situation ? { situation: r.situation } : {}),
       rider_notes: r.memory ?? [],
     },
@@ -206,6 +214,16 @@ export interface UsageSink {
   (u: { route: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number }): Promise<void> | void;
 }
 
+/** Key sessions get their dose from the rider's level for that week (Claude picks the session). */
+function doseFor(r: PlanRequest, date: string, id: string, params: Record<string, number>): Record<string, number> {
+  const e = LIBRARY_BY_ID[id];
+  const sys = e ? systemOf(e.energySystem) : null;
+  if (!r.levels || !e?.isKey || !sys) return params;
+  const wk = r.skeleton.find((w) => w.start === weekStart(date));
+  const p = paramsForLevel(id, targetLevel(r.levels[sys], wk?.type ?? "base"), r.ctx.availability[date] ?? Infinity);
+  return p ?? params;
+}
+
 export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opts: { effort?: "medium" | "high"; logUsage?: UsageSink; maxRetries?: number } = {}): Promise<PlannerOutcome> {
   const n = r.horizonDays ?? 14;
   const dates = range(r.today, n);
@@ -217,13 +235,13 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
     // Fixed days (the rider's choices, days already on the Bolt) are pinned, and the standard
     // week is built around them; only if that can't pass the rules is the plain standard week used.
     const kept = r.fixed.filter((s) => !open.includes(s.date));
-    const around = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx, pinned: kept });
+    const around = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx, pinned: kept, ...(r.levels ? { levels: r.levels } : {}) });
     const keptKeys = new Set(kept.map((s) => `${s.date}|${s.libraryId}`));
     const tag = (s: PlannedSessionInput) => ({ ...s, reason: kept.find((k) => keptKeys.has(`${s.date}|${s.libraryId}`) && k.date === s.date)?.reason ?? "Standard week from your plan." });
     // Days already set are never thrown away: if no valid plan can be built around them, return
     // the plan around them anyway; the commit then refuses it and the existing plan stays.
     if (kept.length) return { source: "default", plan: around.days.flatMap((x) => x.sessions).map(tag), summary: "Standard sessions around the days you've set, while the coach is unavailable.", validation: around.result, attempts, why };
-    const d = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx });
+    const d = planHorizon({ today: r.today, days: n, goal: r.goal, skeleton: r.skeleton, ctx: r.ctx, ...(r.levels ? { levels: r.levels } : {}) });
     const standard = d.days.flatMap((x) => x.sessions).map((s) => ({ ...s, reason: "Standard week from your plan." }));
     return { source: "default", plan: standard, summary: "Standard week while the coach is unavailable.", validation: d.result, attempts, why };
   };
@@ -265,7 +283,7 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
           continue;
         }
         if (d.slot === "commute" && !(r.commuteDays ?? []).includes(d.date)) problems.push(`${d.date}: commute slot used on a day without a commute.`);
-        plan.push({ date: d.date, slot: d.slot, libraryId: d.session, params, reason: filled.text });
+        plan.push({ date: d.date, slot: d.slot, libraryId: d.session, params: doseFor(r, d.date, d.session, params), reason: filled.text });
       }
       const dupes = plan.map((p) => p.date).filter((d, i, xs) => xs.indexOf(d) !== i);
       if (dupes.length) problems.push(`More than one session on ${dupes[0]}.`);

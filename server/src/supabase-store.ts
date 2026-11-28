@@ -3,7 +3,8 @@
 
 import type { RideFacts } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { FtpSuggestion, Job, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
+import { DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
+import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
 
@@ -189,6 +190,22 @@ export class SupabaseStore implements Store {
 
   async markAlerted(date: string) {
     this.check(await this.db.from("ride_marks").update({ alerted: true }).eq("date", date));
+  }
+
+  async levels(): Promise<Levels> {
+    const r = this.check(await this.db.from("progression").select("levels").maybeSingle()) as Row | null;
+    return { ...DEFAULT_LEVELS, ...((r?.levels as Partial<Levels>) ?? {}) };
+  }
+
+  async levelEntry(date: string, system: System): Promise<LevelEntry | null> {
+    const r = this.check(await this.db.from("progression_log").select("*").eq("date", date).eq("system", system).maybeSingle()) as Row | null;
+    if (!r) return null;
+    return { date, system, activityId: r.activity_id as string, session: r.session as string, sessionLevel: Number(r.session_level), before: Number(r.before), after: Number(r.after), ...(r.score != null ? { score: r.score as number } : {}), ...(r.rpe != null ? { rpe: r.rpe as number } : {}) };
+  }
+
+  async saveLevel(e: LevelEntry, levels: Levels) {
+    this.check(await this.db.from("progression_log").upsert({ user_id: this.userId, date: e.date, system: e.system, activity_id: e.activityId, session: e.session, session_level: e.sessionLevel, before: e.before, after: e.after, score: e.score ?? null, rpe: e.rpe ?? null }, { onConflict: "user_id,date,system" }));
+    this.check(await this.db.from("progression").upsert({ user_id: this.userId, levels, updated_at: new Date().toISOString() }));
   }
 
   async dayRides(date: string) {

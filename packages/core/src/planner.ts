@@ -5,6 +5,7 @@
 import { addDays, daysBetween, range, weekStart } from "./dates";
 import { buildSession, LIBRARY_BY_ID } from "./library";
 import { summarise } from "./metrics";
+import { type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
 import type { GoalType, SkeletonWeek } from "./skeleton";
 import type { GymDay, Params, TrainingEvent, WeekType } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
@@ -71,6 +72,8 @@ export interface WeekPlanInput {
   /** Sessions already decided (rider's choice, already on the Bolt): kept as they are, and the
    * rest of the week is built around them. */
   pinned?: PlannedSessionInput[];
+  /** Rider's progression levels: key-session doses are set from them (progression.ts). */
+  levels?: Levels;
 }
 
 const minutesOf = (id: string, params?: Params) => summarise(buildSession(id, params)).minutes;
@@ -109,6 +112,16 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   const isFree = (d: string) => d !== restDay && !eventDays.has(d) && !out.has(d);
   const nearKey = (d: string) => keyDays.has(addDays(d, -1)) || keyDays.has(addDays(d, 1));
   const preference = (d: string) => [1, 3, 5, 6, 2, 4, 0][(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7]!; // Tue, Thu, Sat first
+  // Dose from the rider's level: the session stays (variety), the reps and durations follow progress.
+  if (input.levels) {
+    const maxAvail = Math.max(0, ...days.map(avail));
+    keys = keys.map((k) => {
+      const sys = systemOf(LIBRARY_BY_ID[k.id]!.energySystem);
+      if (!sys) return k;
+      const p = paramsForLevel(k.id, targetLevel(input.levels![sys], week.type), maxAvail);
+      return p ? { id: k.id, params: p } : k;
+    });
+  }
   for (const k of keys) {
     const entry = LIBRARY_BY_ID[k.id]!;
     const need = minutesOf(k.id, k.params);
@@ -176,6 +189,7 @@ export interface HorizonInput {
   ctx: ValidationContext;
   /** Sessions to keep as they are (see WeekPlanInput.pinned). */
   pinned?: PlannedSessionInput[];
+  levels?: Levels;
 }
 
 export interface HorizonDay {
@@ -209,6 +223,7 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
       gymDays: h.ctx.gymDays,
       events: h.ctx.events.filter((e) => weekStart(e.date) === ws),
       ...(h.pinned ? { pinned: h.pinned.filter((x) => weekStart(x.date) === ws) } : {}),
+      ...(h.levels ? { levels: h.levels } : {}),
       ...(refMinutes ? { referenceMinutes: refMinutes } : {}),
     });
     sessions.push(...weekSessions.filter((s) => s.date >= h.today && s.date <= last));

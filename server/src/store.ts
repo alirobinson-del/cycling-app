@@ -1,3 +1,4 @@
+import { DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
 // Persistence interface for the server. SupabaseStore implements it in production (M1 deploy);
 // MemoryStore backs the tests and local dry runs. Mirrors supabase/migrations tables.
 
@@ -32,6 +33,18 @@ export interface Job {
   runAfter: number; // epoch ms
   lastError?: string;
   dedupeKey?: string;
+}
+
+export interface LevelEntry {
+  date: string;
+  system: System;
+  activityId: string;
+  session: string;
+  sessionLevel: number;
+  before: number;
+  after: number;
+  score?: number;
+  rpe?: number;
 }
 
 export interface StoredActivity {
@@ -69,6 +82,11 @@ export interface Store {
   /** "Done it" marks from the app between two dates. */
   rideMarks(from: string, to: string): Promise<{ date: string; rpe: number | null; markedAt: string; alerted: boolean }[]>;
   markAlerted(date: string): Promise<void>;
+  /** Progression levels per energy system (defaults until a session has been recorded). */
+  levels(): Promise<Levels>;
+  /** The level change already recorded for a date and system (a re-analysed day replaces it). */
+  levelEntry(date: string, system: System): Promise<LevelEntry | null>;
+  saveLevel(entry: LevelEntry, levels: Levels): Promise<void>;
   /** All rides on a date, in start order. */
   dayRides(date: string): Promise<{ id: string; minutes: number; isCommute: boolean; startLocal: string }[]>;
   rpeFor(activityId: string): Promise<number | undefined>;
@@ -181,6 +199,18 @@ export class MemoryStore implements Store {
     });
   }
   marks: { date: string; rpe: number | null; markedAt: string; alerted: boolean }[] = [];
+  levelState: Levels = { ...DEFAULT_LEVELS };
+  levelLog: LevelEntry[] = [];
+  async levels() {
+    return { ...this.levelState };
+  }
+  async levelEntry(date: string, system: System) {
+    return this.levelLog.find((e) => e.date === date && e.system === system) ?? null;
+  }
+  async saveLevel(entry: LevelEntry, levels: Levels) {
+    this.levelLog = [...this.levelLog.filter((e) => !(e.date === entry.date && e.system === entry.system)), entry];
+    this.levelState = { ...levels };
+  }
   async rideMarks(from: string, to: string) {
     return this.marks.filter((m) => m.date >= from && m.date <= to);
   }

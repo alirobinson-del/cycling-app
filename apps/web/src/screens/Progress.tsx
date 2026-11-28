@@ -1,4 +1,6 @@
-import { PROFILE_DURATIONS, PROFILE_REF, profileScores } from "@coach/core";
+import { PROFILE_DURATIONS, PROFILE_REF, profileScores, sessionTitle, SYSTEM_NAMES, SYSTEMS } from "@coach/core";
+
+const LEVEL_COLOUR: Record<string, string> = { endurance: "var(--z2)", tempo: "var(--z3)", threshold: "var(--z4)", vo2: "var(--z5)", anaerobic: "#ff8a3d", sprint: "var(--accent)" };
 import { useEffect, useState } from "react";
 import { loadProgress, type ProgressData } from "../coachApi";
 import { cue } from "../cue";
@@ -126,6 +128,44 @@ export function Progress({ app }: { app: App }) {
           <span className="small">Your power profile appears once your rides sync from Intervals.icu.</span>
         )}
       </div>
+      {live?.levels && (
+        <div className="card">
+          <div className="section-head">
+            <span className="section-title">Progression levels</span>
+            <span className="small">1 to 10, per type of training</span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {SYSTEMS.map((sys) => {
+              const lvl = live.levels[sys] ?? 0;
+              const last = live.levelLog.find((l) => l.system === sys);
+              const delta = last ? Math.round((Number(last.after) - Number(last.before)) * 10) / 10 : 0;
+              return (
+                <div key={sys} style={{ display: "grid", gridTemplateColumns: "84px 1fr 64px", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontSize: 14, fontWeight: 600 }}>{SYSTEM_NAMES[sys]}</span>
+                  <div style={{ height: 10, borderRadius: 5, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`${SYSTEM_NAMES[sys]} level ${lvl.toFixed(1)} of 10`}>
+                    <div className="arrive" style={{ width: `${(lvl / 10) * 100}%`, height: "100%", borderRadius: 5, background: LEVEL_COLOUR[sys] }} />
+                  </div>
+                  <span className="mono" style={{ textAlign: "right", fontSize: 14 }}>
+                    {lvl.toFixed(1)}
+                    {delta !== 0 && <span style={{ fontSize: 11, marginLeft: 4, color: delta > 0 ? "var(--ok)" : "var(--warn)" }}>{delta > 0 ? "▲" : "▼"}{Math.abs(delta).toFixed(1)}</span>}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          {live.levelLog.length > 0 ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, borderTop: "1px solid var(--line)", paddingTop: 10 }}>
+              {live.levelLog.slice(0, 4).map((l) => (
+                <span key={`${l.date}-${l.system}`} className="small">
+                  {new Date(`${l.date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}: {sessionTitle(l.session)} (level {Number(l.session_level).toFixed(1)}){l.score != null ? `, scored ${l.score}` : ""}{l.rpe ? `, RPE ${l.rpe}` : ""} → {SYSTEM_NAMES[l.system as keyof typeof SYSTEM_NAMES]} {Number(l.before).toFixed(1)} to {Number(l.after).toFixed(1)}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span className="small">Levels start at a standard dose for a trained rider and move with each key session: up when you nail it, down when it's too much. The plan sets each session's reps and durations from them.</span>
+          )}
+        </div>
+      )}
       {live ? (
         <div className="card">
           <div className="section-head">
