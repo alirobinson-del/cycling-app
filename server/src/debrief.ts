@@ -32,7 +32,7 @@ export function debriefFacts(f: RideFacts, plannedId: string | null, rpe?: numbe
   // writer reads 1,000 W against "585-780 W" as overcooked.
   const sprints = f.reps.length > 0 && f.reps.every((r) => r.durationS < 30);
   f.reps.forEach((r, i) => {
-    out[`rep${i + 1}_w`] = r.durationS < 30 ? `${r.peak3sW} W peak` : `${r.avgW} W`;
+    out[`rep${i + 1}_w`] = r.durationS < 30 ? `${r.peak3sW} W` : `${r.avgW} W`; // sprints: 3 s peak
     out[`rep${i + 1}_target`] = r.durationS < 30 ? `at least ${r.targetLowW} W, all out` : `${r.targetLowW}-${r.targetHighW} W`;
   });
   if (f.reps.length >= 2 && !sprints) {

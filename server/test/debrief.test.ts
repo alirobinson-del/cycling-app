@@ -55,7 +55,7 @@ describe("debrief facts for sprints", () => {
     const f = { durationS: 13800, hasPower: true, avgW: 210, reps: [rep(517, 576), rep(1007, 1095)], plannedReps: 6, bests: {}, flags: [], sessionScore: 8.3 };
     const out = debriefFacts(f, "z2-sprint-touches");
     expect(out.rep2_target).toBe("at least 585 W, all out");
-    expect(out.rep2_w).toBe("1095 W peak");
+    expect(out.rep2_w).toBe("1095 W");
     expect(out.fade_pct).toBeUndefined();
     expect(out.score).toBe("8.3 out of 10");
   });
