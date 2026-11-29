@@ -1,6 +1,7 @@
 // Supabase connection: sign-in and saving the rider's settings (spec 5). RLS limits every
 // query to the signed-in rider. Planned sessions are read-only here: the server writes them.
 
+import { clampParams } from "@coach/core";
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import type { Settings } from "./state";
 
@@ -147,7 +148,7 @@ export async function loadPlanned(from: string, to: string): Promise<{ date: str
   if (!supabase) return [];
   const { data, error } = await supabase.from("planned_sessions").select("date, slot, library_id, params, reason, horizon_state, status").gte("date", from).lte("date", to).order("date");
   if (error || !data) return [];
-  return data.filter((r) => r.status !== "swapped").map((r) => ({ date: r.date, slot: r.slot, libraryId: r.library_id, params: r.params ?? {}, reason: r.reason, horizonState: r.horizon_state }));
+  return data.filter((r) => r.status !== "swapped").map((r) => ({ date: r.date, slot: r.slot, libraryId: r.library_id, params: clampParams(r.library_id, r.params ?? {}), reason: r.reason, horizonState: r.horizon_state }));
 }
 
 export interface RideRow {

@@ -112,25 +112,21 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   const isFree = (d: string) => d !== restDay && !eventDays.has(d) && !out.has(d);
   const nearKey = (d: string) => keyDays.has(addDays(d, -1)) || keyDays.has(addDays(d, 1));
   const preference = (d: string) => [1, 3, 5, 6, 2, 4, 0][(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7]!; // Tue, Thu, Sat first
-  // Dose from the rider's level: the session stays (variety), the reps and durations follow progress.
-  if (input.levels) {
-    const maxAvail = Math.max(0, ...days.map(avail));
-    keys = keys.map((k) => {
-      const sys = systemOf(LIBRARY_BY_ID[k.id]!.energySystem);
-      if (!sys) return k;
-      const p = paramsForLevel(k.id, targetLevel(input.levels![sys], week.type), maxAvail);
-      return p ? { id: k.id, params: p } : k;
-    });
-  }
   for (const k of keys) {
     const entry = LIBRARY_BY_ID[k.id]!;
-    const need = minutesOf(k.id, k.params);
-    const candidates = days
-      .filter((d) => isFree(d) && avail(d) >= need && !nearKey(d) && !blockedForKey(d, gymDays) && !(entry.energySystem === "sprint" && blockedForSprint(d, gymDays)))
-      .sort((a, b) => preference(a) - preference(b));
-    const d = candidates[0];
+    const sys = systemOf(entry.energySystem);
+    // Dose from the rider's level, sized for each candidate day's time, so a high level never
+    // makes the session too long for every weekday (it was then silently dropped).
+    const doseFor = (d: string): Params | null => {
+      if (input.levels && sys) return paramsForLevel(k.id, targetLevel(input.levels[sys], week.type), avail(d));
+      return minutesOf(k.id, k.params) <= avail(d) ? (k.params ?? {}) : null;
+    };
+    const d = days
+      .filter((x) => isFree(x) && !nearKey(x) && !blockedForKey(x, gymDays) && !(entry.energySystem === "sprint" && blockedForSprint(x, gymDays)))
+      .sort((a, b) => preference(a) - preference(b))
+      .find((x) => doseFor(x) !== null);
     if (!d) continue; // can't fit: drop the lowest-priority key rather than break a rule
-    out.set(d, { date: d, slot: "morning", libraryId: k.id, params: k.params ?? {} });
+    out.set(d, { date: d, slot: "morning", libraryId: k.id, params: doseFor(d)! });
     keyDays.add(d);
   }
 

@@ -109,7 +109,11 @@ export function nextLevel(current: number, sessionLvl: number, sys: System, o: L
   if (score === undefined) return current;
   if (score >= 85 && !tooHard) {
     // Success: progress only if the session was near or above the current level.
-    if (sessionLvl >= current - 0.5) next = Math.min(Math.max(current, sessionLvl) + (easy ? 0.6 : 0.4), current + 1);
+    // Steps shrink as the level climbs (diminishing returns: a 12-week block typically adds
+    // 2-5% FTP, so the dose shouldn't race to the top of every range within one block).
+    // A session above the current level earns part of the gap on top.
+    const step = (easy ? 0.4 : 0.25) * Math.max(0.3, (10 - current) / 5);
+    if (sessionLvl >= current - 0.5) next = Math.min(current + step + 0.3 * Math.max(0, sessionLvl - current), current + 1);
   } else if (score >= 60 && !tooHard) {
     if (sessionLvl > current) next = current + 0.5 * (sessionLvl - current);
   } else {

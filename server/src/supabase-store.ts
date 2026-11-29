@@ -3,7 +3,7 @@
 
 import type { RideFacts } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
+import { clampParams, decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
 import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
@@ -31,7 +31,7 @@ export class SupabaseStore implements Store {
       date: r.date as string,
       slot: r.slot as StoredSession["slot"],
       libraryId: r.library_id as string,
-      params: r.params as Record<string, number>,
+      params: clampParams(r.library_id as string, (r.params as Record<string, number>) ?? {}),
       reason: r.reason as string,
       isKey: r.is_key as boolean,
       externalId: r.external_id as string,

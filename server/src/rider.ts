@@ -1,5 +1,5 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { addDays, buildSession, buildSkeleton, withRollingBlocks, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { addDays, buildSession, clampParams, buildSkeleton, withRollingBlocks, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
 
@@ -69,7 +69,7 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     const ps = await db.from("planned_sessions").select("date, library_id, params, status").in("date", markedDates).neq("status", "swapped");
     for (const p of ps.data ?? []) {
       try {
-        const w = buildSession(p.library_id as string, (p.params as Record<string, number>) ?? {});
+        const w = buildSession(p.library_id as string, clampParams(p.library_id as string, (p.params as Record<string, number>) ?? {}));
         const minutes = durationS(w) / 60;
         byDay.set(p.date as string, { minutes, tss: estimateTss(w) });
         estimatedDays.add(p.date as string);

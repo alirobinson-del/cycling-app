@@ -59,7 +59,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "long-ride-late-efforts", name: "Long ride with late efforts", energySystem: "endurance", isKey: true,
     evidenceGrade: "moderate", source: "Leo et al. 2024; Spragg et al. 2022 (durability)", terrain: "flat_loop",
     outdoorNotes: "Efforts start after about 2 hours. Pick a flat stretch for them.", abortRules: STD_ABORT_LONG,
-    params: { minutes: p(180, 300, 210, "min"), reps: p(2, 4, 2), effort_min: p(10, 30, 15, "min"), effort_pct: p(85, 95, 88, "%FTP") },
+    params: { minutes: p(180, 300, 210, "min"), reps: p(2, 3, 2), effort_min: p(10, 20, 15, "min"), effort_pct: p(85, 92, 88, "%FTP") },
     variants: { easier: "long-ride" },
     build: (x) => {
       const effortTotal = x.reps! * x.effort_min! + (x.reps! - 1) * 5;
@@ -93,7 +93,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "threshold-2x20", name: "Threshold 2 × 20", energySystem: "threshold", isKey: true,
     evidenceGrade: "weak", source: "Coaching practice; threshold durability (evidence review s.2)", terrain: "flat_loop",
     outdoorNotes: "Pace on lap average, not instant power.", abortRules: STD_ABORT_LONG,
-    params: { reps: p(1, 3, 2), rep_min: p(12, 25, 20, "min"), rest_min: p(4, 8, 5, "min"), work_pct: p(94, 100, 97, "%FTP") },
+    params: { reps: p(1, 3, 2), rep_min: p(12, 20, 20, "min"), rest_min: p(4, 8, 5, "min"), work_pct: p(94, 100, 97, "%FTP") },
     variants: { easier: "tempo", harder: "race-pace-1x40", shorter: "threshold-3x12" },
     build: (x) => ({ name: "Threshold", blocks: [warmup(true), rep(x.reps!, "Threshold", st(x.rep_min!, x.work_pct! - 2, x.work_pct! + 2, "Press lap"), st(x.rest_min!, 50, 60)), cooldown()] }),
   }),
@@ -119,7 +119,7 @@ export const LIBRARY: LibraryEntry[] = [
     evidenceGrade: "moderate", source: "Seiler et al. 2013 (4 × 8 best of 4×4, 4×8, 4×16)", terrain: "steady_climb",
     outdoorNotes: "Steady climb or a quiet flat road. Hold the floor for the first 2 minutes, then build.",
     abortRules: STD_ABORT_LONG,
-    params: { reps: p(3, 5, 4), rep_min: p(6, 10, 8, "min"), rest_min: p(3, 5, 4, "min"), work_pct: p(102, 108, 105, "%FTP") },
+    params: { reps: p(3, 5, 4), rep_min: p(6, 8, 8, "min"), rest_min: p(3, 5, 4, "min"), work_pct: p(102, 105, 105, "%FTP") },
     variants: { easier: "threshold-3x12", harder: "vo2-5x4", shorter: "threshold-3x12" },
     build: (x) => ({ name: "Threshold 4 × 8", blocks: [warmup(true), rep(x.reps!, "Threshold", st(x.rep_min!, x.work_pct! - 2, x.work_pct! + 1, "Press lap"), st(x.rest_min!, 50, 60)), cooldown()] }),
   }),
@@ -138,7 +138,7 @@ export const LIBRARY: LibraryEntry[] = [
     evidenceGrade: "moderate", source: "Rønnestad et al. 2015, 2020 (30/15 beat 4×5)", terrain: "steady_climb",
     outdoorNotes: "Pace on 3-second power. Hold the first set slightly back so the sets stay even.",
     abortRules: STD_ABORT_VO2,
-    params: { sets: p(2, 3, 3), reps: p(10, 13, 13), on_pct: p(115, 125, 120, "%FTP"), set_rest_min: p(3, 4, 3, "min") },
+    params: { sets: p(2, 3, 3), reps: p(10, 13, 13), on_pct: p(115, 122, 120, "%FTP"), set_rest_min: p(3, 4, 3, "min") },
     variants: { easier: "threshold-4x8", shorter: "vo2-5x4" },
     build: (x) => {
       const blocks: Block[] = [warmup(true)];
@@ -155,7 +155,7 @@ export const LIBRARY: LibraryEntry[] = [
     evidenceGrade: "moderate", source: "Rønnestad et al. 2015; Seiler et al. 2013; Norte et al. 2024", terrain: "steady_climb",
     outdoorNotes: "Climbs of 4-5 minutes, e.g. Ditchling Beacon or Steyning Bostal. Pace on 10-second power.",
     abortRules: STD_ABORT_VO2,
-    params: { reps: p(4, 6, 5), rep_min: p(3, 5, 4, "min"), work_pct: p(108, 120, 114, "%FTP") },
+    params: { reps: p(4, 6, 5), rep_min: p(3, 5, 4, "min"), work_pct: p(108, 118, 114, "%FTP") },
     variants: { easier: "threshold-4x8", harder: "vo2-30-15" },
     build: (x) => ({ name: "VO2 intervals", blocks: [warmup(true), rep(x.reps!, "VO2", st(x.rep_min!, x.work_pct! - 3, x.work_pct! + 3, "Press lap"), st(x.rep_min!, 50, 60)), cooldown()] }),
   }),
@@ -164,7 +164,7 @@ export const LIBRARY: LibraryEntry[] = [
     evidenceGrade: "weak", source: "Sprint/HIIT equivalence (evidence review s.5); W' trainability unmeasured", terrain: "steady_climb",
     outdoorNotes: "Short steep climbs or a quiet straight. Full recovery between reps.",
     abortRules: STD_ABORT_VO2,
-    params: { reps: p(4, 8, 6), rep_s: p(60, 180, 90, "s"), rest_min: p(3, 5, 4, "min"), work_pct: p(122, 140, 130, "%FTP") },
+    params: { reps: p(4, 6, 6), rep_s: p(60, 120, 90, "s"), rest_min: p(3, 5, 4, "min"), work_pct: p(122, 140, 130, "%FTP") },
     variants: { easier: "vo2-5x4" },
     build: (x) => ({ name: "Anaerobic reps", blocks: [warmup(true), rep(x.reps!, "Hard reps", sec(x.rep_s!, x.work_pct! - 4, x.work_pct! + 4, "Press lap"), st(x.rest_min!, 45, 55)), cooldown()] }),
   }),
@@ -348,7 +348,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "threshold-ladder", name: "Threshold ladder", energySystem: "threshold", isKey: true,
     evidenceGrade: "weak", source: "Practitioner format; threshold dose per Seiler et al. 2013", terrain: "flat_loop",
     outdoorNotes: "Reps go up then down in length. Same power on every one.", abortRules: STD_ABORT_LONG,
-    params: { peak_min: p(10, 14, 12, "min") },
+    params: { peak_min: p(8, 12, 10, "min") },
     variants: { easier: "threshold-3x12" },
     build: (x) => {
       const pk = x.peak_min!;
@@ -384,7 +384,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "climb-repeats-threshold", name: "Threshold hill repeats", energySystem: "threshold", isKey: true,
     evidenceGrade: "moderate", source: "Threshold intervals per Seiler et al. 2013; climbing specificity (Nimmerichter et al. 2012)", terrain: "steady_climb",
     outdoorNotes: "A 5-8 minute climb. Threshold on the way up, roll back down easy.", abortRules: STD_ABORT_LONG,
-    params: { reps: p(4, 7, 5), rep_min: p(5, 8, 6, "min") },
+    params: { reps: p(4, 6, 5), rep_min: p(5, 8, 6, "min") },
     variants: { easier: "sweet-spot-hills", harder: "vo2-hill-repeats" },
     build: (x) => ({ name: "Threshold hill repeats", blocks: [warmup(true), rep(x.reps!, "Climbs", st(x.rep_min!, 100, 105, "Climb at threshold"), st(Math.max(3, Math.round(x.rep_min! * 0.7)), 45, 60, "Roll down")), cooldown()] }),
   }),
@@ -410,7 +410,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "race-pace-3x10", name: "Race pace 3 × 10", energySystem: "race_pace", isKey: true,
     evidenceGrade: "moderate", source: "Specificity principle; threshold intervals per Seiler et al. 2013", terrain: "flat_loop",
     outdoorNotes: "Race position, race cadence. Practise drinking without sitting up.", abortRules: STD_ABORT_LONG,
-    params: { reps: p(2, 4, 3), rep_min: p(8, 12, 10, "min"), work_pct: p(95, 105, 100, "%FTP") },
+    params: { reps: p(2, 4, 3), rep_min: p(8, 12, 10, "min"), work_pct: p(95, 103, 100, "%FTP") },
     variants: { easier: "threshold-3x12" },
     build: (x) => ({ name: "Race pace 3 × 10", blocks: [warmup(true), rep(x.reps!, "Race pace", st(x.rep_min!, x.work_pct! - 2, x.work_pct! + 2, "Race position"), st(4, 55, 65)), cooldown()] }),
   }),
@@ -431,7 +431,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "vo2-40-20", name: "40/20s", energySystem: "vo2", isKey: true,
     evidenceGrade: "moderate", source: "Short-interval HIT: Rønnestad et al. 2015, 2020; Laursen & Jenkins 2002", terrain: "steady_climb",
     outdoorNotes: "Best on a steady drag. Pace on 3-second power; the 20s are very easy.", abortRules: STD_ABORT_VO2,
-    params: { sets: p(2, 3, 3), reps: p(8, 10, 9), on_pct: p(112, 122, 117, "%FTP"), set_rest_min: p(3, 5, 4, "min") },
+    params: { sets: p(2, 3, 3), reps: p(8, 10, 9), on_pct: p(112, 120, 117, "%FTP"), set_rest_min: p(3, 5, 4, "min") },
     variants: { easier: "threshold-5x6", shorter: "vo2-30-15" },
     build: (x) => {
       const blocks: Block[] = [warmup(true)];
@@ -447,7 +447,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "vo2-30-30", name: "30/30s", energySystem: "vo2", isKey: true,
     evidenceGrade: "moderate", source: "Billat et al. 2000 (30-30s hold VO2max longer than continuous)", terrain: "any",
     outdoorNotes: "Even 30-second efforts with 30 seconds easy. Any quiet road works.", abortRules: STD_ABORT_VO2,
-    params: { sets: p(2, 3, 2), reps: p(8, 12, 10), on_pct: p(120, 130, 125, "%FTP") },
+    params: { sets: p(2, 3, 2), reps: p(8, 10, 10), on_pct: p(120, 130, 125, "%FTP") },
     variants: { easier: "threshold-5x6", longer: "vo2-40-20" },
     build: (x) => {
       const blocks: Block[] = [warmup(true)];
@@ -479,7 +479,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "vo2-varied", name: "Varied-power VO2", energySystem: "vo2", isKey: true,
     evidenceGrade: "moderate", source: "Bossi et al. 2020 (varied-power reps: more time above 90% VO2max, same effort)", terrain: "steady_climb",
     outdoorNotes: "Inside each rep: 30 seconds hard, a minute at VO2 pace, repeat. Don't ease off between.", abortRules: STD_ABORT_VO2,
-    params: { reps: p(3, 6, 4), rounds: p(2, 4, 3) },
+    params: { reps: p(3, 5, 4), rounds: p(2, 3, 3) },
     variants: { easier: "vo2-6x3" },
     build: (x) => ({ name: "Varied-power VO2", blocks: [warmup(true), ...Array.from({ length: x.reps! }, (_, i) => rep(x.rounds!, `Rep ${i + 1}`, sec(30, 125, 135, "Hard"), sec(60, 103, 108, "Hold"))).flatMap((b) => [b, once("Recover", st(3, 50, 60))]), cooldown()] }),
   }),
@@ -495,7 +495,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "vo2-hill-repeats", name: "VO2 hill repeats", energySystem: "vo2", isKey: true,
     evidenceGrade: "moderate", source: "VO2 intervals (Seiler et al. 2013; Rønnestad et al. 2020); climbing specificity", terrain: "steady_climb",
     outdoorNotes: "A 3-5 minute climb. Hard and even to the top, easy roll back down.", abortRules: STD_ABORT_VO2,
-    params: { reps: p(4, 7, 5), rep_min: p(3, 5, 4, "min") },
+    params: { reps: p(4, 6, 5), rep_min: p(3, 5, 4, "min") },
     variants: { easier: "climb-repeats-threshold", shorter: "vo2-6x3" },
     build: (x) => ({ name: "VO2 hill repeats", blocks: [warmup(true), rep(x.reps!, "Climbs", st(x.rep_min!, 108, 116, "Climb hard and even"), st(x.rep_min! + 1, 45, 60, "Roll down")), cooldown()] }),
   }),
@@ -521,7 +521,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "tabata", name: "20/10s (Tabata)", energySystem: "anaerobic", isKey: true,
     evidenceGrade: "moderate", source: "Tabata et al. 1996 (20/10 × 8 raised VO2max and anaerobic capacity)", terrain: "steady_climb",
     outdoorNotes: "Eight 20-second efforts with 10 seconds easy. A slight drag stops you spinning out.", abortRules: ["Stop the set if form breaks down; this is short and brutal by design."],
-    params: { sets: p(1, 3, 2), set_rest_min: p(5, 10, 8, "min") },
+    params: { sets: p(1, 2, 2), set_rest_min: p(5, 10, 8, "min") },
     variants: { easier: "vo2-30-15" },
     build: (x) => {
       const blocks: Block[] = [warmup(true)];
@@ -537,7 +537,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "pursuit-2min", name: "2-minute efforts", energySystem: "anaerobic", isKey: true,
     evidenceGrade: "moderate", source: "Anaerobic capacity intervals (Laursen 2010 review; Xert pursuiter focus)", terrain: "steady_climb",
     outdoorNotes: "Two minutes as hard as you can hold evenly. Full recovery between.", abortRules: STD_ABORT_VO2,
-    params: { reps: p(4, 7, 5), work_pct: p(118, 130, 122, "%FTP") },
+    params: { reps: p(4, 6, 5), work_pct: p(118, 130, 122, "%FTP") },
     variants: { easier: "vo2-6x3", shorter: "anaerobic-reps" },
     build: (x) => ({ name: "2-minute efforts", blocks: [warmup(true), rep(x.reps!, "Efforts", st(2, x.work_pct! - 3, x.work_pct! + 3, "Press lap"), st(5, 45, 55)), cooldown()] }),
   }),
@@ -545,7 +545,7 @@ export const LIBRARY: LibraryEntry[] = [
     id: "punchy-climbs", name: "Punchy hill repeats", energySystem: "anaerobic", isKey: true,
     evidenceGrade: "moderate", source: "Anaerobic intervals (Laursen 2010); short-climb specificity", terrain: "steady_climb",
     outdoorNotes: "A 60-90 second kicker. Attack the bottom, hold it over the top, roll back easy.", abortRules: STD_ABORT_VO2,
-    params: { reps: p(6, 10, 8), rep_s: p(60, 90, 75, "s") },
+    params: { reps: p(6, 8, 8), rep_s: p(60, 90, 75, "s") },
     variants: { easier: "vo2-hill-repeats" },
     build: (x) => ({ name: "Punchy hill repeats", blocks: [warmup(true), rep(x.reps!, "Kickers", sec(x.rep_s!, 125, 140, "Attack the climb"), st(4, 45, 55, "Roll down")), cooldown()] }),
   }),
@@ -622,6 +622,20 @@ export function resolveParams(entry: LibraryEntry, given: Params = {}): Params {
     const v = given[k] ?? spec.default;
     if (!Number.isFinite(v) || v < spec.min || v > spec.max) throw new ParamError(`${entry.id}: ${k}=${v} outside ${spec.min}-${spec.max}`);
     out[k] = v;
+  }
+  return out;
+}
+
+/** Parameters stored under an older library version, brought inside today's ranges (unknown
+ * parameters dropped). Use on anything read back from storage, so a library change can never
+ * make a saved plan fail to load or sync. */
+export function clampParams(id: string, given: Params = {}): Params {
+  const e = LIBRARY_BY_ID[id];
+  if (!e) return given;
+  const out: Params = {};
+  for (const [k, v] of Object.entries(given)) {
+    const spec = e.params[k];
+    if (spec && Number.isFinite(v)) out[k] = Math.min(spec.max, Math.max(spec.min, v));
   }
   return out;
 }

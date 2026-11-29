@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addDays, range } from "../src/dates";
-import { LIBRARY_BY_ID } from "../src/library";
+import { buildSession, LIBRARY_BY_ID } from "../src/library";
+import { summarise } from "../src/metrics";
 import { planHorizon, planWeek } from "../src/planner";
 import { buildSkeleton, type GoalType } from "../src/skeleton";
 import type { ValidationContext } from "../src/validator";
@@ -127,5 +128,19 @@ describe("regression: horizon starting mid-week", () => {
     const nextWeek = days.filter((d) => d.date >= addDays(START, 7) && d.date < addDays(START, 14));
     expect(nextWeek.filter((d) => d.sessions.length > 0).length).toBeGreaterThanOrEqual(5);
     expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+  });
+});
+
+describe("regression: high levels never drop key sessions", () => {
+  it("at level 8 every loading week still gets its key sessions, each within its day's time", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const levels = { endurance: 8, tempo: 8, threshold: 8, vo2: 8, anaerobic: 8, sprint: 8 };
+    for (const w of sk.filter((x) => ["base", "build", "specialty"].includes(x.type))) {
+      const av = availability(w.start, 7);
+      const s = planWeek({ week: w, goal: "ftp", availability: av, gymDays: [], events: [], levels });
+      const keys = s.filter((x) => LIBRARY_BY_ID[x.libraryId]!.isKey);
+      expect(keys.length, `week ${w.weekNo}`).toBe(w.keyDefault);
+      for (const k of keys) expect(summarise(buildSession(k.libraryId, k.params)).minutes).toBeLessThanOrEqual(av[k.date]!);
+    }
   });
 });

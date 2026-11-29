@@ -27,13 +27,22 @@ describe("progression levels", () => {
   });
 
   it("levels move with outcomes: success up, partial halfway, failure or too hard down", () => {
-    expect(nextLevel(5, 5.2, "threshold", { score: 92, rpe: 7 })).toBe(5.6);
-    expect(nextLevel(5, 5.2, "threshold", { score: 92, rpe: 5 })).toBe(5.8); // felt easy
+    expect(nextLevel(5, 5.2, "threshold", { score: 92, rpe: 7 })).toBe(5.3);
+    expect(nextLevel(5, 5.2, "threshold", { score: 92, rpe: 5 })).toBe(5.5); // felt easy
+    // Steps shrink as the level climbs.
+    expect(nextLevel(8, 8, "threshold", { score: 92, rpe: 7 }) - 8).toBeLessThan(0.2);
     expect(nextLevel(5, 3, "threshold", { score: 95 })).toBe(5); // too easy to count
     expect(nextLevel(5, 6, "threshold", { score: 70 })).toBe(5.5);
     expect(nextLevel(5, 5.2, "threshold", { score: 45 })).toBe(4.5);
     expect(nextLevel(5, 5.2, "threshold", { score: 90, rpe: 10 })).toBe(4.5); // nailed it but far too hard
     expect(nextLevel(5, 9, "threshold", { score: 100, rpe: 5 })).toBe(6); // never more than +1
+  });
+
+  it("a block of successful sessions raises a level steadily, not to the maximum", () => {
+    let lv = 5.5;
+    for (let i = 0; i < 12; i++) lv = nextLevel(lv, lv + 0.3, "threshold", { score: 92, rpe: 7 });
+    expect(lv).toBeGreaterThan(7);
+    expect(lv).toBeLessThan(9);
   });
 
   it("week type sets the target: stretch in loading weeks, lower in easier weeks", () => {
