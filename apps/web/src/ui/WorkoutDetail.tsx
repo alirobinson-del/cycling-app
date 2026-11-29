@@ -1,4 +1,6 @@
-import { buildSession, coaching, LIBRARY_BY_ID, planRole, PURPOSE, structure, summarise, type WeekType } from "@coach/core";
+import { buildSession, coaching, LIBRARY_BY_ID, planRole, PURPOSE, sessionTitle, structure, summarise, type WeekType } from "@coach/core";
+import { useState } from "react";
+import { shareWorkout } from "./share";
 
 const ZONE_COLOUR = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "var(--z5)", "#ff8a3d", "var(--accent)"];
 const GRADE: Record<string, { label: string; colour: string }> = {
@@ -11,7 +13,9 @@ const dur = (s: number) => (s < 60 ? `${s}s` : s % 60 ? `${Math.floor(s / 60)}:$
 
 /** Everything about one workout: structure, what it trains and the evidence, how to ride it,
  * and why it's on this day. Used on Today and Plan. */
-export function WorkoutDetail({ libraryId, params, reason, ftp, weekType }: { libraryId: string; params: Record<string, number>; reason?: string; ftp: number; weekType: WeekType }) {
+export function WorkoutDetail({ libraryId, params, reason, ftp, weekType, when }: { libraryId: string; params: Record<string, number>; reason?: string; ftp: number; weekType: WeekType; when?: string }) {
+  const [shareMsg, setShareMsg] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const e = LIBRARY_BY_ID[libraryId];
   if (!e) return null;
   const w = buildSession(libraryId, params);
@@ -72,6 +76,22 @@ export function WorkoutDetail({ libraryId, params, reason, ftp, weekType }: { li
           <p>{reason}</p>
         </section>
       )}
+
+      <button
+        className="btn press"
+        disabled={sharing}
+        onClick={async () => {
+          setSharing(true);
+          setShareMsg(null);
+          const r = await shareWorkout({ libraryId, params, title: sessionTitle(libraryId, params), when: when ?? "Planned ride", ftp, ...(PURPOSE[libraryId] ? { purpose: PURPOSE[libraryId]!.why } : {}) });
+          setSharing(false);
+          if (r === "copied") setShareMsg("Copied the description; paste it to share.");
+        }}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" /></svg>
+        {sharing ? "Preparing…" : "Share this workout"}
+      </button>
+      {shareMsg && <span className="small" role="status">{shareMsg}</span>}
     </div>
   );
 }

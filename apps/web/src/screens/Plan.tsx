@@ -96,7 +96,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
                 </button>
                 {isOpen && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 12, borderTop: "1px solid var(--line)", paddingTop: 12 }}>
-                    {s && <WorkoutDetail libraryId={s.libraryId} params={s.params} {...((s as { reason?: string }).reason ? { reason: (s as { reason?: string }).reason! } : {})} ftp={settings.ftp} weekType={weekType} />}
+                    {s && <WorkoutDetail libraryId={s.libraryId} params={s.params} {...((s as { reason?: string }).reason ? { reason: (s as { reason?: string }).reason! } : {})} ftp={settings.ftp} weekType={weekType} when={`${dayLabel(d.date, derived.today)}${dayLabel(d.date, derived.today).length < 10 ? `, ${new Date(`${d.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}` : ""}`} />}
                     {!ev && <button className="btn press" onClick={() => { cue("tick"); setMsg(null); setEditing(d.date); }}>Edit day</button>}
                   </div>
                 )}

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
 import { boltStatus, decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
 import { cue } from "../cue";
-import { type App, sessionName } from "../state";
+import { type App, dayLabel, sessionName } from "../state";
 import { IconBolt } from "../ui/Icons";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
@@ -302,7 +302,7 @@ function SessionHero({ app, date, label, onEdit, onDone, bolt }: { app: App; dat
         {open ? "Hide details" : "Workout details"}
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
-      {open && <WorkoutDetail libraryId={s.libraryId} params={s.params} {...((s as { reason?: string }).reason ? { reason: (s as { reason?: string }).reason! } : {})} ftp={settings.ftp} weekType={weekType} />}
+      {open && <WorkoutDetail libraryId={s.libraryId} params={s.params} {...((s as { reason?: string }).reason ? { reason: (s as { reason?: string }).reason! } : {})} ftp={settings.ftp} weekType={weekType} when={`${dayLabel(date, derived.today)}, ${new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}`} />}
       {bolt && bolt.ok !== null && app.derived.fromServer && (
         <span className="small" role="status" style={{ color: bolt.ok ? "var(--ok-soft)" : "var(--warn)" }}>
           {bolt.ok ? `✓ On your Bolt via Intervals.icu · checked ${bolt.checkedAt ? new Date(bolt.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : ""}` : `⚠ ${bolt.issues?.[0] ?? "Bolt check failed"}. Sync the Wahoo app before riding.`}
