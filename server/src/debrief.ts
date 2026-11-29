@@ -75,7 +75,9 @@ export function rulesVerdict(f: RideFacts): Verdict {
     return { summary: `${f.sessionScore !== undefined ? `Session score ${f.sessionScore}/10. ` : ""}All ${f.plannedReps} reps landed in range.${(() => {
       const rest = (f.scoreNote ?? "").split("; ").filter((x) => x && !/efforts on target|as planned/.test(x));
       return rest.length ? ` ${rest.join("; ").replace(/^./, (c) => c.toUpperCase())}.` : "";
-    })()}`, insight: `Reps varied by ${Math.round((f.repCv ?? 0) * 1000) / 10}%: even pacing.`, nextTime: "Same targets next time; the plan steps up after two clean sessions.", source: "rules" };
+    })()}`, insight: f.reps.every((r) => r.durationS < 30)
+        ? `Sprints peaked between ${Math.min(...f.reps.map((r) => r.peak3sW))} and ${Math.max(...f.reps.map((r) => r.peak3sW))} W.`
+        : `Reps varied by ${Math.round((f.repCv ?? 0) * 1000) / 10}%${(f.repCv ?? 0) <= 0.04 ? ": even pacing" : ": pace the reps more evenly"}.`, nextTime: "Same targets next time; the plan steps up after two clean sessions.", source: "rules" };
   return {
     summary: `${f.sessionScore !== undefined ? `Session score ${f.sessionScore}/10: ` : ""}${f.reps.filter((r) => r.inRange).length} of ${f.plannedReps} reps in range.`,
     insight: first && last && first.avgW > last.avgW ? `You faded from ${first.avgW} W to ${last.avgW} W across the set, which usually means an over-eager first rep.` : "Some reps missed the target band.",
