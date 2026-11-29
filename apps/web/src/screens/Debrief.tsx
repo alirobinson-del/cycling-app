@@ -62,8 +62,8 @@ function RideDetail({ title, subtitle, facts, verdict, rpe, onRpe, ftp }: { titl
     <>
       <div className="row" style={{ gap: 18 }}>
         {score !== undefined ? (
-          <div className="ring" key={title} role="img" aria-label={`Execution score ${score} out of 100`} style={{ ["--p" as string]: score }}>
-            <div><span className="mono" style={{ fontSize: 28, fontWeight: 700, lineHeight: 1 }}>{shown}</span><span className="small" style={{ fontSize: 11 }}>execution</span></div>
+          <div className="ring" key={title} role="img" aria-label={`Session score ${(score / 10).toFixed(1)} out of 10`} style={{ ["--p" as string]: score }}>
+            <div><span className="mono" style={{ fontSize: 28, fontWeight: 700, lineHeight: 1 }}>{(shown / 10).toFixed(1)}</span><span className="small" style={{ fontSize: 11 }}>out of 10</span></div>
           </div>
         ) : (
           <div className="ring" style={{ ["--p" as string]: 0 }}><div><span className="mono" style={{ fontSize: 20, fontWeight: 700 }}>{Math.round(facts.durationS / 60)}</span><span className="small" style={{ fontSize: 11 }}>minutes</span></div></div>
@@ -72,8 +72,16 @@ function RideDetail({ title, subtitle, facts, verdict, rpe, onRpe, ftp }: { titl
           <div className="eyebrow">{subtitle}</div>
           <h1 className="h2">{title}</h1>
           <div className="small">{facts.avgW !== undefined ? `${facts.avgW} W average` : "No power data"}</div>
+          {facts.scoreNote && <div className="small" style={{ color: "var(--text-2)", marginTop: 4 }}>{facts.scoreNote}</div>}
         </div>
       </div>
+      {facts.scoreParts && (
+        <div className="grid-3">
+          {facts.scoreParts.efforts !== undefined && <div className="stat"><span className="k">Efforts</span><span className="v">{facts.scoreParts.efforts.toFixed(1)}</span></div>}
+          <div className="stat"><span className="k">Intensity</span><span className="v">{facts.scoreParts.intensity.toFixed(1)}</span></div>
+          <div className="stat"><span className="k">Load</span><span className="v">{facts.scoreParts.load.toFixed(1)}</span></div>
+        </div>
+      )}
       {facts.reps.length > 0 && (
         <div className="card">
           <div className="section-head"><span className="section-title">Intervals</span><span className="small">Target {facts.reps[0]!.targetLowW}–{facts.reps[0]!.targetHighW} W</span></div>
@@ -156,7 +164,7 @@ export function Debrief({ app, onBack }: { app: App; onBack: () => void }) {
             <button key={r.id} className="list-row press" onClick={() => { cue("tick"); setSelected(r.id); }}>
               <span className="small" style={{ width: 84 }}>{dayLabel(r.date, app.derived.today)}</span>
               <span style={{ flex: 1, fontWeight: 600 }}>{r.libraryId ? (LIBRARY_BY_ID[r.libraryId]?.name ?? "Planned session") : r.isCommute ? "Commute" : r.facts?.extraTo !== undefined ? "Extra ride" : r.facts?.plannedReps ? "Planned session" : "Ride"}</span>
-              <span className="mono small">{r.facts?.executionScore !== undefined ? `${r.facts.executionScore}` : `${r.minutes}m`}</span>
+              <span className="mono small">{r.facts?.sessionScore !== undefined ? `${r.facts.sessionScore.toFixed(1)}/10` : r.facts?.executionScore !== undefined ? `${(r.facts.executionScore / 10).toFixed(1)}/10` : `${r.minutes}m`}</span>
             </button>
           ))}
         </div>

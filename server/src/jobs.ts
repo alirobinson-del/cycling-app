@@ -96,14 +96,14 @@ export const handlers: Record<string, Handler> = {
 
     if (!plan || !me || me.isCommute || parts.length <= 1) {
       // One ride (or a commute): as before, the commute is never judged against the session.
-      const facts = me?.isCommute || !plan ? own : analyseRide(await get(activityId), plan, limits);
+      const facts = me?.isCommute || !plan ? own : analyseRide(await get(activityId), plan, limits, { isKey: Boolean(planned && LIBRARY_BY_ID[planned.libraryId]?.isKey) });
       await d.store.saveAnalysis(activityId, me?.isCommute ? null : (planned?.externalId ?? null), me?.isCommute ? { ...own, extraTo: planned?.externalId ?? null } : facts);
       if (planned && plan && !me?.isCommute) linked = { id: activityId, facts };
       await d.store.enqueue("debrief", { activityId, date, ...(me?.isCommute && planned ? { quiet: true } : {}) }, { dedupeKey: `debrief:${activityId}` });
     } else {
       // Several rides: match the plan across all of them, in time order.
       const joined = joinRides(await Promise.all(parts.map((p) => get(p.id))));
-      const dayFacts = analyseRide(joined.streams, plan, limits);
+      const dayFacts = analyseRide(joined.streams, plan, limits, { isKey: Boolean(planned && LIBRARY_BY_ID[planned.libraryId]?.isKey) });
       const lengths = await Promise.all(parts.map(async (p) => (await get(p.id)).watts.length));
       const workIn = parts.map((_, i) => dayFacts.reps.filter((r) => r.startS >= joined.offsets[i]! && r.startS < joined.offsets[i]! + lengths[i]!).reduce((t, r) => t + r.durationS, 0));
       const longest = lengths.indexOf(Math.max(...lengths));
@@ -397,7 +397,9 @@ async function updateLevel(d: Deps, date: string, planned: StoredSession, activi
   const before = prior ? prior.before : levels[lvl.system];
   const rpe = (await d.store.rpeFor(activityId)) ?? (await d.store.rideMarks(date, date))[0]?.rpe ?? undefined;
   const plannedS = durationS(buildSession(planned.libraryId, planned.params));
-  const outcome = facts.plannedReps ? { score: facts.executionScore ?? 0 } : { completion: facts.durationS / plannedS };
+  // The session score (0-10, x10) covers efforts, intensity and load for every kind of ride;
+  // rides without one (no plan match) fall back to time completed.
+  const outcome = facts.executionScore !== undefined ? { score: facts.executionScore } : { completion: facts.durationS / plannedS };
   const after = nextLevel(before, lvl.level, lvl.system, { ...outcome, ...(rpe ? { rpe } : {}) });
   await d.store.saveLevel(
     { date, system: lvl.system, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },

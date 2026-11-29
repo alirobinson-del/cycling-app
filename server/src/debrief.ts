@@ -19,7 +19,10 @@ export function debriefFacts(f: RideFacts, plannedId: string | null, rpe?: numbe
     session: plannedId ? (LIBRARY_BY_ID[plannedId]?.name ?? plannedId) : "unstructured ride",
   };
   if (f.avgW !== undefined) out.avg_w = `${f.avgW} W`;
-  if (f.executionScore !== undefined) out.score = String(f.executionScore);
+  if (f.sessionScore !== undefined) {
+    out.score = `${f.sessionScore} out of 10`;
+    if (f.scoreNote) out.score_reason = f.scoreNote;
+  } else if (f.executionScore !== undefined) out.score = `${f.executionScore} out of 100`;
   if (f.plannedReps) {
     out.reps_planned = String(f.plannedReps);
     out.reps_done = String(f.reps.length);
@@ -56,7 +59,7 @@ export function rulesVerdict(f: RideFacts): Verdict {
   }
   if (!f.plannedReps) {
     return {
-      summary: `${Math.round(f.durationS / 60)} minutes at an average of ${f.avgW} W${f.combinedFrom && f.combinedFrom.length > 1 ? `, across ${f.combinedFrom.length} uploads` : ""}.`,
+      summary: `${f.sessionScore !== undefined ? `Session score ${f.sessionScore}/10: ${f.scoreNote ?? "as planned"}. ` : ""}${Math.round(f.durationS / 60)} minutes at an average of ${f.avgW} W${f.combinedFrom && f.combinedFrom.length > 1 ? `, across ${f.combinedFrom.length} uploads` : ""}.`,
       insight: f.decouplingPct !== undefined ? `Heart rate drifted ${f.decouplingPct}% against power across the ride.` : "Credited for the time and load it added.",
       nextTime: "Keep easy days genuinely easy so the key sessions land.",
       source: "rules",
@@ -66,9 +69,12 @@ export function rulesVerdict(f: RideFacts): Verdict {
   const first = f.reps[0];
   const last = f.reps.at(-1);
   if (missed.length === 0 && f.reps.length === f.plannedReps)
-    return { summary: `All ${f.plannedReps} reps landed in range.`, insight: `Reps varied by ${Math.round((f.repCv ?? 0) * 1000) / 10}%: even pacing.`, nextTime: "Same targets next time; the plan steps up after two clean sessions.", source: "rules" };
+    return { summary: `${f.sessionScore !== undefined ? `Session score ${f.sessionScore}/10. ` : ""}All ${f.plannedReps} reps landed in range.${(() => {
+      const rest = (f.scoreNote ?? "").split("; ").filter((x) => x && !/efforts on target|as planned/.test(x));
+      return rest.length ? ` ${rest.join("; ").replace(/^./, (c) => c.toUpperCase())}.` : "";
+    })()}`, insight: `Reps varied by ${Math.round((f.repCv ?? 0) * 1000) / 10}%: even pacing.`, nextTime: "Same targets next time; the plan steps up after two clean sessions.", source: "rules" };
   return {
-    summary: `${f.reps.filter((r) => r.inRange).length} of ${f.plannedReps} reps in range.`,
+    summary: `${f.sessionScore !== undefined ? `Session score ${f.sessionScore}/10: ` : ""}${f.reps.filter((r) => r.inRange).length} of ${f.plannedReps} reps in range.`,
     insight: first && last && first.avgW > last.avgW ? `You faded from ${first.avgW} W to ${last.avgW} W across the set, which usually means an over-eager first rep.` : "Some reps missed the target band.",
     nextTime: first ? `Hold ${first.targetLowW} W for the first two minutes of each rep, then build.` : "Start each rep at the bottom of the range.",
     source: "rules",

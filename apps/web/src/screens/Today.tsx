@@ -193,7 +193,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
           const ringValue = score ?? (last ? 100 : 0);
           return (
             <>
-              <div className="ring" style={{ width: 48, height: 48, ["--p" as string]: ringValue }}><div style={{ width: 38, height: 38 }}><span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>{score ?? (last ? last.minutes : "–")}</span></div></div>
+              <div className="ring" style={{ width: 48, height: 48, ["--p" as string]: ringValue }}><div style={{ width: 38, height: 38 }}><span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>{score !== undefined ? (score / 10).toFixed(1) : last ? last.minutes : "–"}</span></div></div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="small">{last ? `Last ride, ${last.date === today ? "today" : last.date}` : "No rides synced yet"}</div>
                 <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{last?.verdict?.summary ?? (last ? `${last.minutes} min ride` : "See how ride analysis works")}</div>

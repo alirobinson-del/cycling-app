@@ -1,6 +1,7 @@
 // Post-ride analysis (spec 4.3): match planned reps to laps or detected efforts, score
 // execution, compute decoupling and bests, and flag implausible data. Pure function.
 
+import { estimateTss } from "./workout";
 import type { Step, Workout } from "./types";
 
 export interface RideStreams {
@@ -45,6 +46,12 @@ export interface RideFacts {
   flags: Flag[];
   /** Set when the planned session was ridden across several uploads: how many, and their ids. */
   combinedFrom?: string[];
+  /** Session score 0-10 and its parts (see scoreSession). */
+  sessionScore?: number;
+  scoreParts?: { efforts?: number; intensity: number; load: number };
+  scoreNote?: string;
+  /** Actual and planned minutes by band (easy <76%, tempo 76-90, threshold 91-105, hard >105 %FTP). */
+  bandMinutes?: { actual: number[]; planned: number[] };
   /** Set on an extra ride that day (commute, easy spin, the other half of a split ride). */
   extraTo?: string | null;
 }
@@ -116,7 +123,7 @@ function peakIn(p: number[], a: number, b: number, dur: number): number {
   return best;
 }
 
-export function analyseRide(streams: RideStreams, plan: Workout | null, rider: RiderLimits): RideFacts {
+export function analyseRide(streams: RideStreams, plan: Workout | null, rider: RiderLimits, opts: { isKey?: boolean } = {}): RideFacts {
   const watts = streams.watts;
   const n = watts.length;
   const flags: Flag[] = [];
@@ -151,79 +158,93 @@ export function analyseRide(streams: RideStreams, plan: Workout | null, rider: R
   facts.plannedReps = steps.length;
   if (steps.length === 0) {
     facts.decouplingPct = decoupling(clean, streams.heartrate);
+    scoreSession(facts, plan, clean, rider.ftp, 0, opts.isKey);
     return facts;
   }
 
-  // Match by laps first: a lap whose length is within 25% of the step and in sequence.
+  // 1. Laps first: a lap close to the step's length and powerful enough, in sequence.
+  const used = new Uint8Array(n);
+  const mark = (a: number, b: number) => { for (let i = Math.max(0, a); i < Math.min(n, b); i++) used[i] = 1; };
+  const found: ({ startS: number; endS: number; by: "lap" | "auto" } | null)[] = steps.map(() => null);
   const laps = [...(streams.laps ?? [])].sort((a, b) => a.startS - b.startS);
   let lapCursor = 0;
-  let timeCursor = 0;
-  let usedAuto = false;
-  for (const s of steps) {
-    let match: { startS: number; endS: number; by: "lap" | "auto" } | null = null;
+  steps.forEach((st, si) => {
     for (let li = lapCursor; li < laps.length; li++) {
       const lap = laps[li]!;
       const len = lap.endS - lap.startS;
-      if (lap.startS >= timeCursor && Math.abs(len - s.durationS) <= 0.25 * s.durationS && mean(p, lap.startS, Math.min(lap.endS, n)) >= 0.85 * (s.lowPct / 100) * rider.ftp) {
-        match = { startS: lap.startS, endS: Math.min(lap.endS, n), by: "lap" };
+      if (Math.abs(len - st.durationS) <= 0.25 * st.durationS && mean(p, lap.startS, Math.min(lap.endS, n)) >= 0.85 * (st.lowPct / 100) * rider.ftp) {
+        found[si] = { startS: lap.startS, endS: Math.min(lap.endS, n), by: "lap" };
+        mark(lap.startS, lap.endS);
         lapCursor = li + 1;
         break;
       }
     }
-    if (!match) {
-      // Auto-detect: best window of the step's length within a search budget.
-      const budget = 600 + Math.max(0, s.plannedStartS - timeCursor);
-      let bestStart = -1;
-      let bestAvg = 0;
-      for (let t = timeCursor; t + s.durationS <= Math.min(n, timeCursor + budget + s.durationS); t++) {
-        const a = mean(p, t, t + s.durationS);
-        if (a > bestAvg) {
-          bestAvg = a;
-          bestStart = t;
-        }
-      }
-      if (bestStart >= 0 && bestAvg >= 0.8 * (s.lowPct / 100) * rider.ftp) {
-        match = { startS: bestStart, endS: bestStart + s.durationS, by: "auto" };
-        usedAuto = true;
+  });
+
+  // 2. Everything else: the best matching effort anywhere in the ride, hardest steps first,
+  // never overlapping another effort. Outdoors, efforts happen when the road allows, not on the
+  // workout file's clock (29 Nov: sprints ridden after 1 h 40 were missed by a timeline search).
+  const order = steps.map((_, i) => i).filter((i) => !found[i]).sort((a, b) => steps[b]!.highPct - steps[a]!.highPct || steps[b]!.durationS - steps[a]!.durationS);
+  // The planned gap either side of each step: the exclusion margin around a matched effort is
+  // never wider than that, so back-to-back steps (over-unders, 30/15s, hard starts) still fit.
+  const gaps = steps.map((st, i) => {
+    const prev = steps[i - 1];
+    const next = steps[i + 1];
+    const before = prev ? Math.max(0, st.plannedStartS - (prev.plannedStartS + prev.durationS)) : 60;
+    const after = next ? Math.max(0, next.plannedStartS - (st.plannedStartS + st.durationS)) : 60;
+    return { before: Math.min(60, before), after: Math.min(60, after) };
+  });
+  for (const si of order) {
+    const st = steps[si]!;
+    const dur = st.durationS;
+    if (dur > n) continue;
+    const lowT = (st.lowPct / 100) * rider.ftp * (dur < 30 ? 0.95 : 0.97);
+    const highT = (st.highPct / 100) * rider.ftp * (dur < 30 ? 2 : 1.03);
+    const u = prefix(Array.from(used));
+    // The window closest to the target band (in range beats harder beats easier), not simply the
+    // hardest: an unrelated climb shouldn't take the place of an on-target rep.
+    let bestStart = -1;
+    let bestDist = Infinity;
+    let bestAvg = 0;
+    for (let t = 0; t + dur <= n; t++) {
+      if (u[t + dur]! - u[t]! > 0) continue;
+      const a = mean(p, t, t + dur);
+      const dist = a < lowT ? lowT - a : a > highT ? (a - highT) * 0.5 : 0;
+      if (dist < bestDist || (dist === bestDist && a > bestAvg)) {
+        bestDist = dist;
+        bestAvg = a;
+        bestStart = t;
       }
     }
-    if (!match) continue;
-    timeCursor = match.endS;
-    const lowW = (s.lowPct / 100) * rider.ftp;
-    const highW = (s.highPct / 100) * rider.ftp;
-    const avg = mean(p, match.startS, match.endS);
-    const peak3 = peakIn(p, match.startS, match.endS, Math.min(3, match.endS - match.startS));
+    // Must look like the effort was attempted: 80% of the bottom of the target (70% for sprints,
+    // whose target is a peak rather than an average).
+    if (bestStart >= 0 && bestAvg >= (dur < 30 ? 0.7 : 0.8) * (st.lowPct / 100) * rider.ftp) {
+      found[si] = { startS: bestStart, endS: bestStart + dur, by: "auto" };
+      mark(bestStart - gaps[si]!.before, bestStart + dur + gaps[si]!.after);
+    }
+  }
+
+  const matched = steps.map((st, si) => ({ st, m: found[si] })).filter((x): x is { st: (typeof steps)[number]; m: { startS: number; endS: number; by: "lap" | "auto" } } => x.m !== null).sort((a, b) => a.m.startS - b.m.startS);
+  for (const { st, m } of matched) {
+    const lowW = (st.lowPct / 100) * rider.ftp;
+    const highW = (st.highPct / 100) * rider.ftp;
+    const avg = mean(p, m.startS, m.endS);
+    const peak3 = peakIn(p, m.startS, m.endS, Math.min(3, m.endS - m.startS));
     // Pacing rule by rep length (spec 4.3): sprints judged on 3 s peak, others on average
     // with ±3% tolerance for reps of 4 minutes or more.
-    const tol = s.durationS >= 240 ? 0.03 : 0.05;
-    const inRange = s.durationS < 30 ? peak3 >= lowW * (1 - tol) : avg >= lowW * (1 - tol) && avg <= highW * (1 + tol);
-    facts.reps.push({
-      index: s.index,
-      targetLowW: Math.round(lowW),
-      targetHighW: Math.round(highW),
-      durationS: match.endS - match.startS,
-      startS: match.startS,
-      avgW: Math.round(avg),
-      peak3sW: Math.round(peak3),
-      inRange,
-      matchedBy: match.by,
-    });
+    const tol = st.durationS >= 240 ? 0.03 : 0.05;
+    const inRange = st.durationS < 30 ? peak3 >= lowW * (1 - tol) : avg >= lowW * (1 - tol) && avg <= highW * (1 + tol);
+    facts.reps.push({ index: st.index, targetLowW: Math.round(lowW), targetHighW: Math.round(highW), durationS: m.endS - m.startS, startS: m.startS, avgW: Math.round(avg), peak3sW: Math.round(peak3), inRange, matchedBy: m.by });
   }
-  if (usedAuto) flags.push("auto_matched");
+  if (matched.some((x) => x.m.by === "auto")) flags.push("auto_matched");
   if (facts.reps.length < steps.length) flags.push("incomplete");
-
   if (facts.reps.length > 0) {
     const avgs = facts.reps.map((r) => r.avgW);
     const m = avgs.reduce((a, b) => a + b, 0) / avgs.length;
     const sd = Math.sqrt(avgs.reduce((a, b) => a + (b - m) ** 2, 0) / avgs.length);
     facts.repCv = m > 0 ? sd / m : 0;
-    const hit = facts.reps.filter((r) => r.inRange).length / steps.length;
-    const evenness = 1 - Math.min(1, facts.repCv / 0.1);
-    const completion = facts.reps.length / steps.length;
-    facts.executionScore = Math.round(60 * hit + 20 * evenness + 20 * completion);
-  } else {
-    facts.executionScore = 0;
   }
+  scoreSession(facts, plan, clean, rider.ftp, steps.length, opts.isKey);
   return facts;
 }
 
@@ -244,4 +265,94 @@ export function decoupling(watts: number[], hr?: number[]): number | undefined {
   const r2 = ratio(half, watts.length);
   if (r1 <= 0) return undefined;
   return Math.round(((r1 - r2) / r1) * 1000) / 10;
+}
+
+// ---------- Session score (0-10) ----------
+// No validated compliance index exists, so the score combines the three things coaching tools
+// and the literature compare: efforts completed (interval completion, as TrainerRoad), time in
+// zones against the plan (as JOIN), and load against the plan (TrainingPeaks: within +/-20% of
+// planned TSS is on plan). RPE is shown alongside, not scored. The 0-100 executionScore is the
+// same score x10, so progression and the "failed key session" check use it unchanged.
+
+const bandOf = (pct: number) => (pct >= 106 ? 3 : pct >= 91 ? 2 : pct >= 76 ? 1 : 0);
+
+function plannedBands(w: Workout): number[] {
+  const m = [0, 0, 0, 0];
+  for (const b of w.blocks) for (const s of b.steps) m[bandOf((s.lowPct + s.highPct) / 2)]! += (b.repeat * s.durationS) / 60;
+  return m;
+}
+
+/** Normalised power from 30 s rolling averages (Coggan), for the ride's TSS. */
+function rideTss(watts: number[], ftp: number): number {
+  if (watts.length < 30 || ftp <= 0) return 0;
+  const p = prefix(watts);
+  let sum4 = 0;
+  for (let i = 30; i <= watts.length; i++) sum4 += ((p[i]! - p[i - 30]!) / 30) ** 4;
+  const np = (sum4 / (watts.length - 29)) ** 0.25;
+  return (watts.length / 3600) * (np / ftp) ** 2 * 100;
+}
+
+export function scoreSession(facts: RideFacts, plan: Workout | null, watts: number[], ftp: number, workCount: number, isKey?: boolean): void {
+  if (!plan || !facts.hasPower || watts.length === 0) return;
+  // Bands are counted on 30 s rolling power: second-by-second spikes (a rise, a junction) aren't
+  // "harder than planned" riding.
+  const actual = [0, 0, 0, 0];
+  const pw = prefix(watts);
+  for (let i = 0; i < watts.length; i++) {
+    const a = Math.max(0, i - 29);
+    actual[bandOf((100 * ((pw[i + 1]! - pw[a]!) / (i + 1 - a))) / ftp)]! += 1 / 60;
+  }
+  const planned = plannedBands(plan);
+  const plannedMin = planned.reduce((a, b) => a + b, 0);
+  facts.bandMinutes = { actual: actual.map((x) => Math.round(x)), planned: planned.map((x) => Math.round(x)) };
+
+  // Efforts: on target = 1; a real attempt just off target (90% of the floor or better) = 0.5;
+  // anything weaker matched by the search earns nothing (an ordinary surge isn't a sprint).
+  const credit = (r: RepResult) => (r.inRange ? 1 : (r.durationS < 30 ? r.peak3sW : r.avgW) >= 0.9 * r.targetLowW ? 0.5 : 0);
+  const efforts = workCount > 0 ? (10 * facts.reps.reduce((t, r) => t + credit(r), 0)) / workCount : undefined;
+
+  // Intensity: the planned hard minutes ridden at least that hard, and not much more hard riding
+  // than planned (coasting and easy riding are never penalised).
+  const pHard = planned[1]! + planned[2]! + planned[3]!;
+  // Minutes ridden at least as hard as the easiest planned hard band, with 3% leeway at the edge
+  // (a step planned at 72-80% sits right on the 76% tempo line).
+  const lowest = planned.findIndex((m, i) => i > 0 && m > 0);
+  const floorPct = [0, 76, 91, 106][Math.max(0, lowest)]! - 3;
+  let aTargeted = 0;
+  if (lowest > 0) for (let i = 0; i < watts.length; i++) {
+    const a = Math.max(0, i - 29);
+    if ((100 * ((pw[i + 1]! - pw[a]!) / (i + 1 - a))) / ftp >= floorPct) aTargeted += 1 / 60;
+  }
+  const aHard = actual[1]! + actual[2]! + actual[3]!;
+  const excessFrac = Math.max(0, aHard - pHard * 1.2 - 3) / Math.max(30, plannedMin);
+  const restraint = 1 - Math.min(1, excessFrac * 1.5);
+  const hit = pHard > 0 ? Math.min(1, aTargeted / pHard) : 1;
+  const intensity = 10 * (pHard >= 5 ? 0.7 * hit + 0.3 * restraint : restraint);
+
+  // Load: within +/-20% of planned TSS scores full marks, tapering outside it.
+  const pTss = estimateTss(plan);
+  const r = pTss > 0 ? rideTss(watts, ftp) / pTss : 1;
+  const load = Math.max(0, Math.min(10, r < 0.8 ? 10 - (0.8 - r) * 20 : r > 1.2 ? 10 - (r - 1.2) * 12.5 : 10));
+
+  // Weights by kind of session: key sessions are mostly about the efforts; endurance mostly
+  // about riding easy for the time.
+  // Key sessions (from the library, so a sprint session with few hard minutes is still key)
+  // are weighted on their efforts; endurance rides on riding easy for the planned time.
+  const kind = workCount === 0 ? "endurance" : (isKey ?? pHard >= 5) ? "key" : "touches";
+  const timeDone = Math.min(1, watts.length / 60 / Math.max(1, 0.8 * plannedMin)); // 80% of the time counts as all of it
+  const score =
+    kind === "key" ? 0.5 * efforts! + 0.3 * intensity + 0.2 * load : (kind === "touches" ? 0.25 * efforts! + 0.5 * intensity + 0.25 * load : 0.65 * intensity + 0.35 * load) * timeDone;
+  facts.sessionScore = Math.round(score * 10) / 10;
+  facts.executionScore = Math.round(score * 10);
+  facts.scoreParts = { ...(efforts !== undefined ? { efforts: Math.round(efforts * 10) / 10 } : {}), intensity: Math.round(intensity * 10) / 10, load: Math.round(load * 10) / 10 };
+
+  // One sentence on what moved the score.
+  const notes: string[] = [];
+  if (efforts !== undefined) notes.push(`${facts.reps.filter((x) => x.inRange).length} of ${workCount} efforts on target`);
+  if (restraint < 0.85) notes.push(`${Math.round(aHard - pHard)} min harder than planned`);
+  if (pHard > 5 && hit < 0.85) notes.push(`${Math.round(aTargeted)} of ${Math.round(pHard)} planned hard minutes`);
+  if (kind !== "key" && timeDone < 0.9) notes.push(`${Math.round(watts.length / 60)} of ${Math.round(plannedMin)} planned minutes`);
+  if (r > 1.2) notes.push(`load ${Math.round(r * 100)}% of plan`);
+  else if (r < 0.8) notes.push(`load ${Math.round(r * 100)}% of plan`);
+  facts.scoreNote = notes.join("; ") || "as planned";
 }
