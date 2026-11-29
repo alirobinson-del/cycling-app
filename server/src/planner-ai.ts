@@ -7,6 +7,7 @@ import {
   blockOf,
   daysBetween,
   LIBRARY,
+  extendKeyDays,
   LIBRARY_BY_ID,
   type Levels,
   paramsForLevel,
@@ -290,6 +291,9 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
       if (dupes.length) problems.push(`More than one session on ${dupes[0]}.`);
     }
 
+    // Spare time on new key days becomes easy endurance after the intervals (days already fixed
+    // are left as they are).
+    if (parsed && problems.length === 0) plan.splice(0, plan.length, ...extendKeyDays(plan, r.ctx, open));
     const validation = validate(plan, r.ctx);
     for (const fnd of validation.findings) if (fnd.severity === "fail") problems.push(`Rule ${fnd.rule}${fnd.date ? ` (${fnd.date})` : ""}: ${fnd.message}`);
 

@@ -192,9 +192,12 @@ export const handlers: Record<string, Handler> = {
       if (!e?.isKey || !sys || s.date <= today || s.reason === RIDER_SWAP_REASON || (systems && !systems.includes(sys))) return base;
       const weekType = rider.skeleton.find((w) => w.start === weekStart(s.date))?.type ?? "base";
       const target = targetLevel(levels[sys], weekType);
-      const now = sessionLevel(s.libraryId, s.params)?.level ?? target;
+      const now = sessionLevel(s.libraryId, s.params)?.level ?? target; // extra endurance doesn't change the level
       if (Math.abs(now - target) < 0.5) return base;
-      const p = paramsForLevel(s.libraryId, target, ctx.availability[s.date] ?? Infinity);
+      // Keep any extra endurance on the day; size the intervals within the time left.
+      const ext = s.params.extend_min ?? 0;
+      const sized = paramsForLevel(s.libraryId, target, (ctx.availability[s.date] ?? Infinity) - ext);
+      const p = sized ? { ...sized, ...(ext ? { extend_min: ext } : {}) } : null;
       if (!p || JSON.stringify(p) === JSON.stringify(s.params)) return base;
       moved.push(`${shortDay(s.date)}: ${sessionTitle(s.libraryId, s.params)} to ${sessionTitle(s.libraryId, p)}`);
       return { ...base, params: p };

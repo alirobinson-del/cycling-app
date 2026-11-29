@@ -615,9 +615,19 @@ export function sessionTitle(id: string, params: Params = {}): string {
 }
 
 /** Fill defaults and reject anything outside the entry's ranges (spec rule 14). */
+/** Easy endurance added to a key session after its main set (and before the cool-down), to use
+ * spare time on the day without changing the intervals. Valid on key sessions only. */
+export const EXTEND = { min: 0, max: 180 } as const;
+
 export function resolveParams(entry: LibraryEntry, given: Params = {}): Params {
   const out: Params = {};
-  for (const k of Object.keys(given)) if (!(k in entry.params)) throw new ParamError(`${entry.id}: unknown parameter "${k}"`);
+  if (given.extend_min !== undefined) {
+    const v = given.extend_min;
+    if (!entry.isKey) throw new ParamError(`${entry.id}: extend_min is only for key sessions`);
+    if (!Number.isFinite(v) || v < EXTEND.min || v > EXTEND.max) throw new ParamError(`${entry.id}: extend_min=${v} outside ${EXTEND.min}-${EXTEND.max}`);
+    if (v > 0) out.extend_min = Math.round(v);
+  }
+  for (const k of Object.keys(given)) if (k !== "extend_min" && !(k in entry.params)) throw new ParamError(`${entry.id}: unknown parameter "${k}"`);
   for (const [k, spec] of Object.entries(entry.params)) {
     const v = given[k] ?? spec.default;
     if (!Number.isFinite(v) || v < spec.min || v > spec.max) throw new ParamError(`${entry.id}: ${k}=${v} outside ${spec.min}-${spec.max}`);
@@ -637,11 +647,20 @@ export function clampParams(id: string, given: Params = {}): Params {
     const spec = e.params[k];
     if (spec && Number.isFinite(v)) out[k] = Math.min(spec.max, Math.max(spec.min, v));
   }
+  if (e.isKey && Number.isFinite(given.extend_min) && given.extend_min! > 0) out.extend_min = Math.min(EXTEND.max, Math.round(given.extend_min!));
   return out;
 }
 
 export function buildSession(id: string, given: Params = {}): Workout {
   const e = LIBRARY_BY_ID[id];
   if (!e) throw new ParamError(`Unknown session "${id}"`);
-  return e.build(resolveParams(e, given));
+  const p = resolveParams(e, given);
+  const w = e.build(p);
+  const ext = p.extend_min ?? 0;
+  if (ext < 10) return w;
+  // Extra endurance goes after the main set, before the cool-down if there is one.
+  const extra = once("Extra endurance", st(ext, 58, 70, "Easy endurance"));
+  const last = w.blocks.at(-1);
+  const blocks = last && /cool/i.test(last.title ?? "") ? [...w.blocks.slice(0, -1), extra, last] : [...w.blocks, extra];
+  return { ...w, blocks };
 }

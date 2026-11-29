@@ -3,6 +3,7 @@
 // session fits; otherwise it becomes the right easy ride). Every option is checked against the
 // training rules with the rest of the plan.
 
+import { range, weekStart } from "./dates";
 import { buildSession, LIBRARY, LIBRARY_BY_ID } from "./library";
 import { summarise } from "./metrics";
 import { type Levels, paramsForLevel, sessionLevel, systemOf, targetLevel } from "./progression";
@@ -21,6 +22,8 @@ export interface FitInput {
   weekType: WeekType;
   /** -1 easier, 0 as planned, +1 harder (key sessions only). */
   effort?: -1 | 0 | 1;
+  /** Use the whole window: spare time after a key session becomes easy endurance. */
+  fill?: boolean;
 }
 
 export interface Fit {
@@ -70,7 +73,14 @@ export function fitDay(input: FitInput): Fit {
       for (const f of fits) {
         if (ok({ libraryId: f.id, params: f.p }, input)) {
           const same = f.id === cur.id;
-          return { libraryId: f.id, params: f.p, minutes: Math.round(minutesOf(f.id, f.p)), note: same ? "Same session, sized to your time and level." : `${cur.name} doesn't fit, so a session training the same thing does.` };
+          const base = same ? "Same session, sized to your time and level." : `${cur.name} doesn't fit, so a session training the same thing does.`;
+          // Ride longer: the spare time as easy endurance after the intervals.
+          const spare = Math.floor((minutes - minutesOf(f.id, f.p)) / 15) * 15;
+          if (input.fill && spare >= 20) {
+            const p = { ...f.p, extend_min: Math.min(180, spare) };
+            if (ok({ libraryId: f.id, params: p }, input)) return { libraryId: f.id, params: p, minutes: Math.round(minutesOf(f.id, p)), note: `${base} Plus ${Math.min(180, spare)} min easy endurance to use your time.` };
+          }
+          return { libraryId: f.id, params: f.p, minutes: Math.round(minutesOf(f.id, f.p)), note: base };
         }
       }
     }
@@ -114,4 +124,35 @@ export function reportedSession(kind: ReportedKind, minutes: number): { libraryI
     case "race":
       return { libraryId: "road-race-simulation", params: { minutes: clamp(75, 180) } };
   }
+}
+
+/** Use spare time on key days (JOIN-style): in loading weeks below their hours target, a key
+ * session with spare time that day gets easy endurance after its main set, up to the spare time,
+ * the week's shortfall and two hours. The intervals don't change. Days in `only` (if given) are
+ * the only ones touched (days already on the Bolt stay as they are). If the result breaks a
+ * training rule, the plan is returned unchanged. */
+export function extendKeyDays<T extends PlannedSessionInput>(plan: T[], ctx: ValidationContext, only?: string[]): T[] {
+  const out = plan.map((s) => ({ ...s, params: { ...s.params } }));
+  const minutes = (s: PlannedSessionInput) => summarise(buildSession(s.libraryId, s.params)).minutes;
+  const weeks = [...new Set(out.map((s) => weekStart(s.date)))];
+  for (const ws of weeks) {
+    const wk = ctx.skeleton.find((w) => w.start === ws);
+    if (!wk || !["base", "build", "specialty"].includes(wk.type)) continue;
+    const days = range(ws, 7);
+    const planned = out.filter((s) => days.includes(s.date)).reduce((t, s) => t + minutes(s), 0);
+    const ridden = days.filter((d) => d < ctx.today).reduce((t, d) => t + (ctx.history.find((h) => h.date === d)?.minutes ?? 0), 0);
+    const events = ctx.events.filter((e) => days.includes(e.date)).reduce((t, e) => t + e.expectedMinutes, 0);
+    let deficit = wk.targetHours * 60 - planned - ridden - events;
+    const keys = out
+      .filter((s) => days.includes(s.date) && s.date >= ctx.today && (!only || only.includes(s.date)) && LIBRARY_BY_ID[s.libraryId]?.isKey && !s.params.extend_min)
+      .map((s) => ({ s, spare: (ctx.availability[s.date] ?? 0) - minutes(s) }))
+      .sort((a, b) => b.spare - a.spare);
+    for (const { s, spare } of keys) {
+      const add = Math.floor(Math.min(spare, deficit, 120) / 15) * 15;
+      if (add < 20) continue;
+      s.params.extend_min = add;
+      deficit -= add;
+    }
+  }
+  return validate(out, ctx).ok ? out : plan;
 }

@@ -19,6 +19,8 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   const startMinutes = settings.dayMinutes[date] ?? usual;
   const [minutes, setMinutes] = useState(startMinutes);
   const [effort, setEffort] = useState<-1 | 0 | 1>(0);
+  const startFill = Boolean(current?.params.extend_min);
+  const [fill, setFill] = useState(true); // use all my time: on by default
   const [picked, setPicked] = useState<Alternative | null>(null);
   const [browse, setBrowse] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -29,13 +31,14 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
   const ctx = useMemo(() => ({ ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes } }), [derived.ctx, date, minutes]);
   const weekType = derived.skeleton.find((w) => w.start === weekStart(date))?.type ?? "base";
-  const untouched = minutes === startMinutes && effort === 0 && !picked;
+  const curKey = current ? Boolean(LIBRARY_BY_ID[current.libraryId]?.isKey) : false;
+  const untouched = minutes === startMinutes && effort === 0 && !picked && (!curKey || fill === startFill);
   // Nothing changed: show what's planned. Otherwise fit the day to the new time and effort.
   const fit: Fit = picked
     ? { libraryId: picked.libraryId, params: picked.params, minutes: picked.minutes, note: "Your choice." }
     : untouched
       ? { libraryId: current?.libraryId ?? null, params: current?.params ?? {}, minutes: current ? Math.round(summarise(buildSession(current.libraryId, current.params)).minutes) : 0, note: "As planned." }
-      : fitDay({ date, minutes, ...(current ? { current } : {}), others, ctx, levels: app.levels, weekType, effort });
+      : fitDay({ date, minutes, ...(current ? { current } : {}), others, ctx, levels: app.levels, weekType, effort, fill });
   const isKey = fit.libraryId ? Boolean(LIBRARY_BY_ID[fit.libraryId]?.isKey) : false;
   const w = fit.libraryId ? buildSession(fit.libraryId, fit.params) : null;
   const alts = useMemo(() => (browse ? alternativesFor(date, [...others, ...(current ? [current] : [])], ctx, settings.ftp) : null), [browse, date, others, current, ctx, settings.ftp]);
@@ -93,6 +96,15 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
         {!untouched && <span className="small" style={{ color: "var(--info)" }}>{fit.note}</span>}
       </section>
 
+      {curKey && !picked && minutes >= 60 && (
+        <label className="row" style={{ justifyContent: "space-between", gap: 12, cursor: "pointer" }}>
+          <span style={{ flex: 1 }}>
+            <span style={{ display: "block", fontWeight: 600 }}>Use all my time</span>
+            <span className="small">Spare time after the intervals becomes easy endurance. The intervals don't change.</span>
+          </span>
+          <button className="chip press" aria-pressed={fill} onClick={(e) => { e.preventDefault(); cue("tick"); setFill(!fill); }}>{fill ? "On" : "Off"}</button>
+        </label>
+      )}
       {isKey && !picked && (
         <Segmented label="Effort" value={String(effort) as "-1" | "0" | "1"} onChange={(v) => { cue("tick"); setEffort(Number(v) as -1 | 0 | 1); }} options={[{ value: "-1", label: "Easier" }, { value: "0", label: "As planned" }, { value: "1", label: "Harder" }]} />
       )}

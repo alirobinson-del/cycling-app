@@ -5,6 +5,7 @@
 import { addDays, daysBetween, range, weekStart } from "./dates";
 import { buildSession, LIBRARY_BY_ID } from "./library";
 import { summarise } from "./metrics";
+import { extendKeyDays } from "./fitday";
 import { type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
 import type { GoalType, SkeletonWeek } from "./skeleton";
 import type { GymDay, Params, TrainingEvent, WeekType } from "./types";
@@ -228,6 +229,11 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
   }
   // Health flag active (spec 4.6): no planned load until the rider clears it.
   if (h.ctx.healthFlags.some((f) => !f.clearedAt)) sessions.length = 0;
+  // Spare time on key days becomes easy endurance, up to each week's hours target (pinned days
+  // are left alone).
+  const pinnedDates = new Set((h.pinned ?? []).map((x) => x.date));
+  const extended = extendKeyDays(sessions, h.ctx, sessions.map((x) => x.date).filter((d) => !pinnedDates.has(d)));
+  sessions.splice(0, sessions.length, ...extended);
   const result = validate(sessions, h.ctx);
   const days = range(h.today, n).map((date, i) => ({ date, state: (i < 7 ? "committed" : "draft") as HorizonDay["state"], sessions: sessions.filter((s) => s.date === date) }));
   return { days, result };

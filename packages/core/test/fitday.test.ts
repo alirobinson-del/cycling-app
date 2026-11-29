@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, buildSession, buildSkeleton, DEFAULT_LEVELS, fitDay, LIBRARY_BY_ID, type PlannedSessionInput, range, sessionLevel, summarise } from "../src";
+import { addDays, buildSession, buildSkeleton, DEFAULT_LEVELS, extendKeyDays, fitDay, LIBRARY_BY_ID, type PlannedSessionInput, range, sessionLevel, summarise } from "../src";
 
 const TODAY = "2026-11-30";
 const sk = buildSkeleton({ goal: "ftp", start: TODAY, hours: 11 });
@@ -41,5 +41,37 @@ describe("edit day: fit a workout to the time", () => {
     const long = fitDay({ ...base, date: easy.date, current: easy, others: o, minutes: 240 });
     expect(long.libraryId).toBe("long-ride");
     expect(summarise(buildSession(long.libraryId!, long.params)).minutes).toBe(240);
+  });
+});
+
+describe("ride longer: spare time becomes easy endurance", () => {
+  it("Edit day with fill adds the spare as extend_min; intervals and level unchanged", () => {
+    const plain = fitDay({ ...base, minutes: 180 });
+    const full = fitDay({ ...base, minutes: 180, fill: true });
+    expect(full.libraryId).toBe(plain.libraryId);
+    expect(full.params.extend_min).toBeGreaterThanOrEqual(20);
+    expect(full.minutes).toBeLessThanOrEqual(180);
+    expect(full.minutes).toBeGreaterThan(plain.minutes);
+    expect(sessionLevel(full.libraryId!, full.params)!.level).toBeCloseTo(sessionLevel(plain.libraryId!, plain.params)!.level, 1);
+    expect(fitDay({ ...base, minutes: 70, fill: true }).params.extend_min).toBeUndefined();
+  });
+  it("the extra block sits before the cool-down", () => {
+    const w = buildSession("threshold-4x8", { extend_min: 60 });
+    const titles = w.blocks.map((b) => b.title ?? "");
+    expect(titles.indexOf("Extra endurance")).toBe(titles.length - 2);
+    expect(summarise(w).minutes - summarise(buildSession("threshold-4x8", {})).minutes).toBe(60);
+  });
+  it("extendKeyDays fills toward the weekly target only, on chosen dates", () => {
+    const plan = [key, ...others];
+    const roomy = { ...ctx, availability: { ...ctx.availability, [tue]: 180 } };
+    const out = extendKeyDays(plan, roomy);
+    const wk = sk.find((w) => w.start <= tue && addDays(w.start, 7) > tue)!;
+    const total = out.reduce((t, s) => t + summarise(buildSession(s.libraryId, s.params)).minutes, 0);
+    expect(total).toBeLessThanOrEqual(wk.targetHours * 60 + 15);
+    expect(out.some((s) => (s.params.extend_min ?? 0) >= 20)).toBe(true);
+    expect(out.every((s) => !s.params.extend_min || LIBRARY_BY_ID[s.libraryId]!.isKey)).toBe(true);
+    const only = extendKeyDays(plan, roomy, [others[0]!.date]);
+    expect(only.find((s) => s.date === tue)!.params.extend_min).toBeUndefined();
+    expect(plan[0]!.params.extend_min).toBeUndefined(); // input not mutated
   });
 });
