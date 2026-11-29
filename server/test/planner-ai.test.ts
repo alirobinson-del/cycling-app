@@ -273,3 +273,20 @@ describe("regression 28 Nov: a full re-plan dropped the rider's Sunday choice", 
     expect((await store.sessionsBetween(sun, sun)).find((s) => s.status === "planned")).toMatchObject({ libraryId: "z2-sprint-touches" });
   });
 });
+
+describe("date-keyed output", () => {
+  it("the schema requires every open date, and a date-keyed answer is read like a list", async () => {
+    const { schemaFor } = await import("../src/planner-ai");
+    const sch = schemaFor(["2026-11-30", "2026-12-01"]) as { properties: { days: { required: string[]; additionalProperties: boolean } } };
+    expect(sch.properties.days.required).toEqual(["2026-11-30", "2026-12-01"]);
+    expect(sch.properties.days.additionalProperties).toBe(false);
+  });
+  it("plans from a date-keyed answer", async () => {
+    const list = goodDays() as { date: string }[];
+    const keyed = Object.fromEntries(list.map(({ date, ...d }) => [date, d]));
+    const asList = await planWithClaude(new FakeLlm([json(list as never)]), req(), { maxRetries: 0 });
+    const asKeyed = await planWithClaude(new FakeLlm([JSON.stringify({ days: keyed, summary: "Two weeks of steady base." })]), req(), { maxRetries: 0 });
+    expect(asKeyed.source).toBe("claude");
+    expect(asKeyed.plan.map((s) => [s.date, s.libraryId])).toEqual(asList.plan.map((s) => [s.date, s.libraryId]));
+  });
+});

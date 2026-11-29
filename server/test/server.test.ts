@@ -674,3 +674,19 @@ describe("background rebalance after an inline timeout", () => {
     await expect(handlers.rebalance!({ id: 2, kind: "rebalance", payload: { date: TODAY, from: null, to: null, queuedAt }, status: "running", attempts: 1, runAfter: 0 } as never, d)).rejects.toThrow("ran");
   });
 });
+
+describe("plan-horizon dry run", () => {
+  it("plans and logs the run, but saves nothing and writes nothing to Intervals.icu", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "first", approvedBy: "planner" });
+    const before = JSON.stringify(store.sessions);
+    const writes = w.upserts.length;
+    const d = { store, writer: w, today: () => TODAY, rider: async () => ({ ftp: 300, goal: "ftp", skeleton: sk, ctx: () => ctx() }), llm: null } as unknown as Deps;
+    await handlers["plan-horizon"]!({ id: 7, kind: "plan-horizon", payload: { full: true, dry: true }, status: "running", attempts: 1, runAfter: 0 } as never, d);
+    expect(JSON.stringify(store.sessions)).toBe(before);
+    expect(w.upserts.length).toBe(writes);
+    const log = JSON.parse((await store.getCursor("planner_log"))!);
+    expect(log.at(-1)).toMatchObject({ route: "plan-horizon (dry run)", source: "default" });
+  });
+});

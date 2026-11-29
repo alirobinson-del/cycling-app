@@ -82,39 +82,47 @@ Session library (id: name, energy system, KEY if it counts as a key session, evi
 ${catalogue()}
 
 Output rules:
-- Return every date in dates_to_plan, in order: exactly days_to_return entries, rest days included. Use session "rest" for a rest day (empty params).
+- "days" has one entry per date in dates_to_plan, keyed by the date, rest days included. Use session "rest" for a rest day (empty params).
 - One session per date. Use slot "commute" only on dates marked commute_available.
 - Do not change dates listed in fixed_days; repeat them exactly as given.
 - Each reason is one or two plain sentences on why this session is on this day, in British English, blunt and specific.
 - Numbers in reasons and the summary: write {ftp}, {ctl}, {atl}, {form}, {week_no}, {weeks_total}, {target_hours} or {days_to_event} and the app fills them in ({ftp} includes "W"; {target_hours} is a bare number, so write "{target_hours} hours"). You may also use numbers that appear in the chosen session's name or its params. Never write any other number.
 - summary: one sentence on the shape of the fortnight.`;
 
-const schemaFor = () => ({
+/** Output schema. With `dates`, `days` is an object with one required entry per date, so the
+ * answer can't skip a date (array length can't be constrained in structured outputs; before
+ * this, about 1 run in 5 returned a single day and needed a retry). The day shape is a $ref:
+ * repeating it per date made the grammar too large for the API. A new date set costs a one-time
+ * schema compile, then is cached for 24 hours. */
+const daySchema = (withDate: boolean) => ({
   type: "object",
   properties: {
-    days: {
+    ...(withDate ? { date: { type: "string", format: "date" } } : {}),
+    slot: { type: "string", enum: ["morning", "evening", "commute"] },
+    session: { type: "string", enum: [...LIBRARY.map((e) => e.id), "rest"] },
+    params: {
       type: "array",
-      items: {
-        type: "object",
-        properties: {
-          date: { type: "string", format: "date" },
-          slot: { type: "string", enum: ["morning", "evening", "commute"] },
-          session: { type: "string", enum: [...LIBRARY.map((e) => e.id), "rest"] },
-          params: {
-            type: "array",
-            items: { type: "object", properties: { name: { type: "string" }, value: { type: "number" } }, required: ["name", "value"], additionalProperties: false },
-          },
-          reason: { type: "string" },
-        },
-        required: ["date", "slot", "session", "params", "reason"],
-        additionalProperties: false,
-      },
+      items: { type: "object", properties: { name: { type: "string" }, value: { type: "number" } }, required: ["name", "value"], additionalProperties: false },
     },
-    summary: { type: "string" },
+    reason: { type: "string" },
   },
-  required: ["days", "summary"],
+  required: [...(withDate ? ["date"] : []), "slot", "session", "params", "reason"],
   additionalProperties: false,
 });
+export const schemaFor = (dates?: string[]) =>
+  dates
+    ? {
+        // The day shape is defined once and referenced per date, to keep the grammar small.
+        $defs: { day: daySchema(false) },
+        type: "object",
+        properties: {
+          days: { type: "object", properties: Object.fromEntries(dates.map((d) => [d, { $ref: "#/$defs/day" }])), required: dates, additionalProperties: false },
+          summary: { type: "string" },
+        },
+        required: ["days", "summary"],
+        additionalProperties: false,
+      }
+    : { type: "object", properties: { days: { type: "array", items: daySchema(true) }, summary: { type: "string" } }, required: ["days", "summary"], additionalProperties: false };
 
 interface ModelDay {
   date: string;
@@ -176,7 +184,6 @@ function userMessage(r: PlanRequest, open: string[]): string {
       ftp_watts: r.ftp,
       fitness: { ctl: Math.round(r.ctx.ctl), atl: Math.round(r.ctx.atl), form: Math.round(r.ctx.ctl - r.ctx.atl) },
       dates_to_plan: open,
-      days_to_return: open.length, // every date in dates_to_plan, rest days included
       fixed_days: r.fixed.filter((s) => !open.includes(s.date)).map((s) => ({ date: s.date, slot: s.slot, session: s.libraryId, params: s.params })),
       availability_minutes: Object.fromEntries(dates.map((d) => [d, r.ctx.availability[d] ?? 0])),
       commute_available: r.commuteDays ?? [],
@@ -258,7 +265,7 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
     let reply: LlmReply;
     try {
-      reply = await llm.send(SYSTEM_PROMPT, turns, { effort: opts.effort ?? "high", schema: schemaFor() });
+      reply = await llm.send(SYSTEM_PROMPT, turns, { effort: opts.effort ?? "high", schema: schemaFor(open) });
     } catch (e) {
       return fallback(`Claude call failed: ${e instanceof Error ? e.message : String(e)}`, attempt);
     }
@@ -269,7 +276,10 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
     const problems: string[] = [];
     let parsed: { days: ModelDay[]; summary: string } | null = null;
     try {
-      parsed = JSON.parse(reply.text) as { days: ModelDay[]; summary: string };
+      const raw = JSON.parse(reply.text) as { days: ModelDay[] | Record<string, Omit<ModelDay, "date">>; summary: string };
+      // Keyed by date (the schema) or, from older replies and tests, a list.
+      const days = Array.isArray(raw.days) ? raw.days : Object.entries(raw.days ?? {}).map(([date, d]) => ({ ...d, date }));
+      parsed = { days, summary: raw.summary };
     } catch {
       problems.push("The answer was not valid JSON.");
     }
@@ -277,7 +287,8 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
     const plan: (PlannedSessionInput & { reason: string })[] = r.fixed.filter((s) => !open.includes(s.date)).map((s) => ({ ...s }));
     if (parsed) {
       const got = new Set(parsed.days.map((d) => d.date));
-      for (const d of open) if (!got.has(d)) problems.push(`Missing date ${d}.`);
+      const missing = open.filter((d) => !got.has(d));
+      if (missing.length) problems.push(`You returned ${parsed.days.length} days (${parsed.days.map((d) => d.date).join(", ") || "none"}) but dates_to_plan has ${open.length}. Missing: ${missing.join(", ")}. Return all ${open.length}, rest days included.`);
       for (const d of parsed.days) {
         if (!open.includes(d.date)) continue; // fixed or out-of-range dates are ignored
         if (d.session === "rest") continue;

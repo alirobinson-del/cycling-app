@@ -7,7 +7,7 @@ import { commitPlanChange } from "./commit";
 import { type AuditEvent, auditBolt, auditWahoo } from "./audit";
 import { writeVerdict } from "./debrief";
 import type { Notifier } from "./notify";
-import { planWithClaude, type PlannerLlm } from "./planner-ai";
+import { planWithClaude, type PlannerLlm, type PlannerOutcome } from "./planner-ai";
 import type { IntervalsClient } from "./intervals";
 import type { IntervalsWriter } from "./intervals-write";
 import type { Job, Store, StoredSession } from "./store";
@@ -286,13 +286,18 @@ export const handlers: Record<string, Handler> = {
     if (open && open.length === 0) return; // horizon already full; nothing new to design
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
     const levels = await d.store.levels(d.today());
+    const dry = Boolean((job.payload as { dry?: boolean }).dry);
+    const retries: string[][] = [];
+    const t0 = (d.now ?? Date.now)();
     const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, recent, levels, ...(open ? { open } : {}) }, {
       // Medium effort: the validator and the local repairs check the answer, and the rider is
       // usually waiting on a full re-plan (high effort took 40 s or more per call).
       effort: "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
-      onRetry: (attempt, problems) => d.store.setCursor(`planner_retry_${attempt}`, JSON.stringify({ at: new Date((d.now ?? Date.now)()).toISOString(), problems })),
+      onRetry: (_attempt, problems) => void retries.push(problems),
     });
+    await logPlannerRun(d, { route: dry ? "plan-horizon (dry run)" : "plan-horizon", full, outcome, retries, ms: (d.now ?? Date.now)() - t0 });
+    if (dry) return; // a test of the planner: nothing is saved or sent to the Bolt
     const r = await commitPlanChange(d.store, d.writer, {
       ftp: rider.ftp,
       plan: outcome.plan,
@@ -315,6 +320,18 @@ export const handlers: Record<string, Handler> = {
     if (trigger && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });
   },
 };
+
+/** Rolling log of the last 50 planner runs (attempts, why any were sent back, time taken), so
+ * retries can be spotted and fixed. Best-effort: never fails the job. */
+async function logPlannerRun(d: Deps, r: { route: string; full: boolean; outcome: PlannerOutcome; retries: string[][]; ms: number }) {
+  try {
+    const prev = JSON.parse((await d.store.getCursor("planner_log")) ?? "[]") as unknown[];
+    const entry = { at: new Date((d.now ?? Date.now)()).toISOString(), route: r.route, full: r.full, source: r.outcome.source, attempts: r.outcome.attempts, seconds: Math.round(r.ms / 1000), retries: r.retries.map((p) => p.slice(0, 6)), ...(r.outcome.source === "default" ? { why: r.outcome.why.slice(0, 300) } : {}) };
+    await d.store.setCursor("planner_log", JSON.stringify([...prev, entry].slice(-50)));
+  } catch {
+    // diagnostics only
+  }
+}
 
 async function safeNotify(d: Deps, n: Parameters<Notifier["send"]>[0]) {
   try {
@@ -383,10 +400,14 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
     const levels = await d.store.levels(d.today());
+    const retries: string[][] = [];
+    const t0 = (d.now ?? Date.now)();
     const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent, levels }, {
       effort: "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
+      onRetry: (_attempt, problems) => void retries.push(problems),
     });
+    await logPlannerRun(d, { route: "rebalance", full: false, outcome, retries, ms: (d.now ?? Date.now)() - t0 });
     // Without Claude the standard week would ignore the swap entirely; keep the plan as it is then.
     if (outcome.source !== "claude") return { moved: [], summary: "" };
     const before = new Map(stored.filter((s) => open.includes(s.date)).map((s) => [s.date, s]));
