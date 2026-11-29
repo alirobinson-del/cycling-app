@@ -99,7 +99,9 @@ export const handlers: Record<string, Handler> = {
       const facts = me?.isCommute || !plan ? own : analyseRide(await get(activityId), plan, limits, { isKey: Boolean(planned && LIBRARY_BY_ID[planned.libraryId]?.isKey) });
       await d.store.saveAnalysis(activityId, me?.isCommute ? null : (planned?.externalId ?? null), me?.isCommute ? { ...own, extraTo: planned?.externalId ?? null } : facts);
       if (planned && plan && !me?.isCommute) linked = { id: activityId, facts };
-      await d.store.enqueue("debrief", { activityId, date, ...(me?.isCommute && planned ? { quiet: true } : {}) }, { dedupeKey: `debrief:${activityId}` });
+      // Keyed on the score, so a re-analysis that changes it (a report, a later commute flag, a
+      // scoring change) rewrites the debrief instead of leaving the old one.
+      await d.store.enqueue("debrief", { activityId, date, ...(me?.isCommute && planned ? { quiet: true } : {}) }, { dedupeKey: `debrief:${activityId}:${facts.executionScore ?? "n"}:${me?.isCommute ? "c" : planned ? "p" : "u"}` });
     } else {
       // Several rides: match the plan across all of them, in time order.
       const joined = joinRides(await Promise.all(parts.map((p) => get(p.id))));
