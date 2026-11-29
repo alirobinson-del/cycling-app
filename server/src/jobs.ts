@@ -401,7 +401,11 @@ async function updateLevel(d: Deps, date: string, planned: StoredSession, activi
   const plannedS = durationS(buildSession(planned.libraryId, planned.params));
   // The session score (0-10, x10) covers efforts, intensity and load for every kind of ride;
   // rides without one (no plan match) fall back to time completed.
-  const outcome = facts.executionScore !== undefined ? { score: facts.executionScore } : { completion: facts.durationS / plannedS };
+  // Progression is judged on what the session is for: the efforts on a key session, the time
+  // ridden on an endurance one. Riding harder or longer than planned lowers the session score
+  // but isn't a failure to progress (RPE still catches "far too hard").
+  const isKey = Boolean(LIBRARY_BY_ID[planned.libraryId]?.isKey);
+  const outcome = isKey && facts.scoreParts?.efforts !== undefined ? { score: Math.round(facts.scoreParts.efforts * 10) } : { completion: facts.durationS / plannedS };
   const after = nextLevel(before, lvl.level, lvl.system, { ...outcome, ...(rpe ? { rpe } : {}) });
   await d.store.saveLevel(
     { date, system: lvl.system, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },

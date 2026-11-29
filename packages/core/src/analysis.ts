@@ -228,7 +228,12 @@ export function analyseRide(streams: RideStreams, plan: Workout | null, rider: R
   for (const { st, m } of matched) {
     const lowW = (st.lowPct / 100) * rider.ftp;
     const highW = (st.highPct / 100) * rider.ftp;
-    const avg = mean(p, m.startS, m.endS);
+    // A brief freewheel inside a long rep (a junction, lights) isn't a failed rep: judge the
+    // pedalling seconds when coasting is under 15% of the rep.
+    let zeros = 0;
+    for (let i = m.startS; i < m.endS; i++) if (clean[i]! === 0) zeros++;
+    const span = m.endS - m.startS;
+    const avg = zeros > 0 && zeros <= 0.15 * span ? (mean(p, m.startS, m.endS) * span) / (span - zeros) : mean(p, m.startS, m.endS);
     const peak3 = peakIn(p, m.startS, m.endS, Math.min(3, m.endS - m.startS));
     // Pacing rule by rep length (spec 4.3): sprints judged on 3 s peak, others on average
     // with ±3% tolerance for reps of 4 minutes or more.

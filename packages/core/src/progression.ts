@@ -115,7 +115,7 @@ export function nextLevel(current: number, sessionLvl: number, sys: System, o: L
     const step = (easy ? 0.4 : 0.25) * Math.max(0.3, (10 - current) / 5);
     if (sessionLvl >= current - 0.5) next = Math.min(current + step + 0.3 * Math.max(0, sessionLvl - current), current + 1);
   } else if (score >= 60 && !tooHard) {
-    if (sessionLvl > current) next = current + 0.5 * (sessionLvl - current);
+    // Partly done (e.g. a rep skipped): hold. Only a clean session moves the level up.
   } else {
     next = Math.min(current, sessionLvl) - 0.5;
   }
