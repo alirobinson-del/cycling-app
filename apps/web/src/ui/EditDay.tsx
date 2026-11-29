@@ -1,4 +1,4 @@
-import { type Alternative, alternativesFor, buildSession, describeWorkout, type Fit, fitDay, LIBRARY_BY_ID, sessionTitle, summarise, weekStart } from "@coach/core";
+import { addDays, type Alternative, alternativesFor, buildSession, describeWorkout, type Fit, fitDay, LIBRARY_BY_ID, sessionTitle, summarise, weekStart } from "@coach/core";
 import { useCallback, useMemo, useState } from "react";
 import { cue } from "../cue";
 import { type App, dayLabel, sessionName } from "../state";
@@ -52,7 +52,8 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
       return;
     }
     cue("confirm");
-    onDone(`${dayLabel(date, derived.today)}: ${fit.libraryId ? sessionTitle(fit.libraryId, fit.params) : "rest"}.${r.note ? ` ${r.note}` : ""}`);
+    const soon = date <= addDays(derived.today, 1) && derived.fromServer ? " Open the Wahoo app and sync so the Bolt gets the change." : "";
+    onDone(`${dayLabel(date, derived.today)}: ${fit.libraryId ? sessionTitle(fit.libraryId, fit.params) : "rest"}.${r.note ? ` ${r.note}` : ""}${soon}`);
     onClose();
   };
 

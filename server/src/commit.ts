@@ -50,6 +50,17 @@ export function externalId(s: Pick<PlannedSessionInput, "date" | "slot">): strin
   return `coach-${s.date}-${s.slot}`;
 }
 
+/** Start time sent to Intervals.icu. Wahoo won't take a workout dated today whose start time has
+ * already passed, so a change to today's workout (which used to start at 00:00) never reached
+ * the Bolt. Today's workout starts a few minutes from now (Europe/London); other days at 06:00. */
+export function startLocal(date: string, nowMs: number = Date.now()): string {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(nowMs + 10 * 60_000));
+  const get = (t: string) => parts.find((x) => x.type === t)!.value;
+  const soon = `${get("year")}-${get("month")}-${get("day")}`;
+  if (soon === date) return `${date}T${get("hour")}:${get("minute")}:00`;
+  return `${date}T06:00:00`;
+}
+
 function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): IntervalsEvent {
   const w = buildSession(s.libraryId, s.params);
   const text = compileChecked(w); // throws if the round trip fails; nothing is written
@@ -59,7 +70,7 @@ function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): Inter
   return {
     category: "WORKOUT",
     type: "Ride",
-    start_date_local: `${s.date}T00:00:00`,
+    start_date_local: startLocal(s.date),
     // A day that became rest is named as such, so it's never mistaken for a planned session.
     name: s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params),
     description: `${brief}${text}\n${s.reason}${ftpNote}`.trim(),

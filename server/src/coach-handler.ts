@@ -90,7 +90,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "resend" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -215,6 +215,19 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     }
     await store.enqueue("rebalance", payload as unknown as Record<string, unknown>, { dedupeKey: `rebalance:report:${body.date}:${Math.floor(Date.now() / 60_000)}` });
     return json({ ok: true, rebalancing: true });
+  }
+
+  // Re-send the committed week to Intervals.icu (and so Wahoo), with today's workout starting a
+  // few minutes from now so Wahoo accepts it. For when the Bolt shows an old version.
+  if (body.action === "resend") {
+    const t = today();
+    const to = addDays(t, 13);
+    const rider = await deps.rider();
+    const plan = (await store.sessionsBetween(t, to)).filter((x) => x.status === "planned").map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
+    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: "Re-sent to the Bolt", approvedBy: "rider", ftp: rider.ftp, forceWrite: true });
+    if (!r.ok) return json({ ok: false, message: "Couldn't re-send the week." });
+    await store.enqueue("audit", {}, { dedupeKey: `audit:resend:${Date.now()}`, runAfter: Date.now() + 60_000 });
+    return json({ ok: true, written: r.written });
   }
 
   // Delivery to the Bolt: the last hourly check of Intervals.icu (and its Wahoo upload).

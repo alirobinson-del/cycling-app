@@ -1,7 +1,7 @@
 import { addDays, blockOf, buildSession, describeWorkout, REPORTED_KINDS, type ReportedKind, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
-import { boltStatus, decideFtp, type FtpSuggestion, pendingFtp } from "../coachApi";
+import { boltStatus, decideFtp, resendToBolt, type FtpSuggestion, pendingFtp } from "../coachApi";
 import { cue } from "../cue";
 import { type App, dayLabel, sessionName } from "../state";
 import { IconBolt } from "../ui/Icons";
@@ -254,6 +254,8 @@ function RpeSheet({ initial, name, onClose, onSave, onReport }: { initial: numbe
 function SessionHero({ app, date, label, onEdit, onDone, bolt }: { app: App; date: string; label: string | null; onEdit: () => void; onDone?: () => void; bolt?: { ok: boolean | null; issues?: string[]; checkedAt?: string } | null }) {
   const { derived, settings } = app;
   const [open, setOpen] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resent, setResent] = useState<string | null>(null);
   const s = derived.horizon.find((d) => d.date === date)?.sessions[0];
   const entry = s ? LIBRARY_BY_ID[s.libraryId] : undefined;
   const workout = s ? buildSession(s.libraryId, s.params) : undefined;
@@ -304,10 +306,23 @@ function SessionHero({ app, date, label, onEdit, onDone, bolt }: { app: App; dat
       </button>
       {open && <WorkoutDetail libraryId={s.libraryId} params={s.params} {...((s as { reason?: string }).reason ? { reason: (s as { reason?: string }).reason! } : {})} ftp={settings.ftp} weekType={weekType} when={`${dayLabel(date, derived.today)}, ${new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}`} />}
       {bolt && bolt.ok !== null && app.derived.fromServer && (
-        <span className="small" role="status" style={{ color: bolt.ok ? "var(--ok-soft)" : "var(--warn)" }}>
-          {bolt.ok ? `✓ On your Bolt via Intervals.icu · checked ${bolt.checkedAt ? new Date(bolt.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : ""}` : `⚠ ${bolt.issues?.[0] ?? "Bolt check failed"}. Sync the Wahoo app before riding.`}
-        </span>
+        <div className="row small" style={{ gap: 10, alignItems: "flex-start" }}>
+          <span role="status" style={{ flex: 1, color: bolt.ok ? "var(--ok-soft)" : "var(--warn)" }}>
+            {bolt.ok ? `✓ Sent to your Bolt via Intervals.icu · checked ${bolt.checkedAt ? new Date(bolt.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : ""}. Sync the Wahoo app before you ride.` : `⚠ ${bolt.issues?.[0] ?? "Bolt check failed"}. Sync the Wahoo app before riding.`}
+          </span>
+          <button className="link-btn" style={{ padding: 0, flexShrink: 0 }} disabled={resending} onClick={async () => {
+            setResending(true);
+            try {
+              const r = await resendToBolt();
+              setResent(r.ok ? "Re-sent. Open the Wahoo app and sync; the Bolt picks it up from there." : (r.message ?? "Couldn't re-send."));
+            } catch (e) {
+              setResent(e instanceof Error ? e.message : "Couldn't reach the server.");
+            }
+            setResending(false);
+          }}>{resending ? "Sending…" : "Wrong on the Bolt? Re-send"}</button>
+        </div>
       )}
+      {resent && <span className="small arrive" role="status">{resent}</span>}
       {onDone ? (
         <div className="grid-2">
           <button className="btn primary press" onClick={() => { cue("tick"); onDone(); }}>

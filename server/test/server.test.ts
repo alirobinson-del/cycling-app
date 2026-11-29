@@ -1,7 +1,7 @@
 import { addDays, blockOf, buildSession, buildSkeleton, reportedSession, decayLevels, DEFAULT_LEVELS, withRollingBlocks, LIBRARY_BY_ID, planHorizon, range, sessionLevel, validate, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
 import { type AuditEvent, auditBolt, auditWahoo } from "../src/audit";
-import { commitPlanChange, externalId } from "../src/commit";
+import { commitPlanChange, externalId, startLocal } from "../src/commit";
 import { IntervalsClient, IntervalsError, type IntervalsEvent } from "../src/intervals";
 import { type Deps, handlers, RIDER_SWAP_REASON, runOne } from "../src/jobs";
 import { MemoryStore, type StoredSession } from "../src/store";
@@ -636,5 +636,17 @@ describe("regression 28 Nov: rode the old plan, app had swapped in a ladder", ()
     expect(auditWahoo({ wahoo_upload_workouts: true }, [ev], TODAY, TODAY)).toEqual([]);
     expect(auditWahoo({ wahoo_upload_workouts: false }, [ev], TODAY, TODAY)[0]).toMatch(/isn't set to send/);
     expect(auditWahoo({ wahoo_upload_workouts: true }, [{ ...ev, push_errors: [{ msg: "token expired" }] }], TODAY, TODAY)[0]).toMatch(/Wahoo upload failed/);
+  });
+});
+
+describe("regression 29 Nov: today's workout didn't reach the Bolt", () => {
+  it("today's workout starts a few minutes from now; other days at 06:00", () => {
+    const now = Date.parse("2026-11-29T08:30:00Z"); // 08:30 in London (GMT)
+    expect(startLocal("2026-11-29", now)).toBe("2026-11-29T08:40:00");
+    expect(startLocal("2026-11-30", now)).toBe("2026-11-30T06:00:00");
+    // Summer time: London is UTC+1.
+    expect(startLocal("2027-07-01", Date.parse("2027-07-01T08:30:00Z"))).toBe("2027-07-01T09:40:00");
+    // Late evening: "a few minutes from now" can be tomorrow; today's workout then gets 06:00 of its own date.
+    expect(startLocal("2026-11-29", Date.parse("2026-11-29T23:55:00Z"))).toBe("2026-11-29T06:00:00");
   });
 });
