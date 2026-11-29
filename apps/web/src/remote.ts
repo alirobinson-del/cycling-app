@@ -144,10 +144,11 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
 }
 
 /** The plan the server committed (what goes to the Bolt). Empty until the server has run. */
-export async function loadPlanned(from: string, to: string): Promise<{ date: string; slot: "morning" | "evening" | "commute"; libraryId: string; params: Record<string, number>; reason: string; horizonState: "committed" | "draft" }[]> {
+export async function loadPlanned(from: string, to: string): Promise<{ date: string; slot: "morning" | "evening" | "commute"; libraryId: string; params: Record<string, number>; reason: string; horizonState: "committed" | "draft" }[] | null> {
+  // null = couldn't load (offline, error): callers keep what they have rather than show an empty plan.
   if (!supabase) return [];
   const { data, error } = await supabase.from("planned_sessions").select("date, slot, library_id, params, reason, horizon_state, status").gte("date", from).lte("date", to).order("date");
-  if (error || !data) return [];
+  if (error || !data) return null;
   return data.filter((r) => r.status !== "swapped").map((r) => ({ date: r.date, slot: r.slot, libraryId: r.library_id, params: clampParams(r.library_id, r.params ?? {}), reason: r.reason, horizonState: r.horizon_state }));
 }
 
@@ -230,13 +231,6 @@ export async function latestAutoChange(): Promise<{ reason: string; rule: string
   const since = new Date(Date.now() - 2 * 86_400_000).toISOString();
   const { data } = await supabase.from("plan_changes").select("reason, rule, created_at").eq("approved_by", "auto_rule").gte("created_at", since).order("created_at", { ascending: false }).limit(1).maybeSingle();
   return data ? { reason: data.reason as string, rule: data.rule as string, at: data.created_at as string } : null;
-}
-
-/** When the server last committed any plan change (re-plans log one even if nothing moved). */
-export async function latestChangeAt(): Promise<string | null> {
-  if (!supabase) return null;
-  const { data } = await supabase.from("plan_changes").select("created_at").order("created_at", { ascending: false }).limit(1).maybeSingle();
-  return (data?.created_at as string | undefined) ?? null;
 }
 
 /** The rider's progression levels, eased off after a break (same rule as the server). */

@@ -73,6 +73,8 @@ export interface Store {
   replaceSessions(from: string, to: string, sessions: StoredSession[]): Promise<void>;
   logChange(c: PlanChange): Promise<void>;
   changes(): Promise<PlanChange[]>;
+  /** When a change with this rule was last logged (ISO), or null. */
+  lastChangeAt(rule: string): Promise<string | null>;
 
   enqueue(kind: string, payload?: Record<string, unknown>, opts?: { dedupeKey?: string; runAfter?: number }): Promise<Job | null>;
   nextJob(now: number): Promise<Job | null>;
@@ -149,6 +151,10 @@ export class MemoryStore implements Store {
   async logChange(c: PlanChange) {
     this.changeLog.push(c);
   }
+  async lastChangeAt(rule: string) {
+    return this.changeLog.filter((c) => c.rule === rule).map((c) => c.at).sort().at(-1) ?? null;
+  }
+
   async changes() {
     return [...this.changeLog];
   }

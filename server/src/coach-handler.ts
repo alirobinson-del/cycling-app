@@ -90,7 +90,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "resend" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "resend" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -157,8 +157,11 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     }
     // One full re-plan waiting is enough: it reads the latest settings when it runs. (One already
     // running started before this change, so a new one is queued behind it.)
+    // One waiting in a retry backoff is brought forward to now.
     const waiting = await db.from("jobs").select("id").eq("kind", "plan-horizon").eq("status", "queued").contains("payload", { full: true }).limit(1);
-    if (!waiting.data?.length) await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Date.now()}` });
+    const id = waiting.data?.[0]?.id as number | undefined;
+    if (id === undefined) await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Date.now()}` });
+    else await db.from("jobs").update({ run_after: new Date().toISOString() }).eq("id", id).eq("status", "queued");
     kickWorker(env);
     return json({ ok: true, ...(message ? { message } : {}) });
   }
@@ -216,7 +219,8 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     } catch {
       // background job below
     }
-    await store.enqueue("rebalance", payload as unknown as Record<string, unknown>, { dedupeKey: `rebalance:report:${body.date}:${Math.floor(Date.now() / 60_000)}` });
+    // After the inline attempt timed out (it carries on): run later, and skip if it finished.
+    await store.enqueue("rebalance", { ...payload, queuedAt: new Date().toISOString() } as unknown as Record<string, unknown>, { dedupeKey: `rebalance:report:${body.date}:${Math.floor(Date.now() / 60_000)}`, runAfter: Date.now() + 90_000 });
     return json({ ok: true, rebalancing: true });
   }
 
@@ -231,6 +235,13 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     if (!r.ok) return json({ ok: false, message: "Couldn't re-send the week." });
     await store.enqueue("audit", {}, { dedupeKey: `audit:resend:${Date.now()}`, runAfter: Date.now() + 60_000 });
     return json({ ok: true, written: r.written });
+  }
+
+  // Is the server still re-planning (a re-plan or rebalance queued or running)? The app polls
+  // this after asking for one, so it can stop waiting even when nothing in the plan moved.
+  if (body.action === "plan-status") {
+    const r = await db.from("jobs").select("id").in("kind", ["plan-horizon", "rebalance"]).in("status", ["queued", "running"]).limit(1);
+    return json({ busy: Boolean(r.data?.length) });
   }
 
   // Delivery to the Bolt: the last hourly check of Intervals.icu (and its Wahoo upload).
@@ -262,7 +273,8 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       } catch {
         // fall through to the background job
       }
-      await store.enqueue("rebalance", payload as unknown as Record<string, unknown>, { dedupeKey: `rebalance:${body.date}:${Math.floor(Date.now() / 60_000)}` });
+      // After the inline attempt timed out (it carries on): run later, and skip if it finished.
+      await store.enqueue("rebalance", { ...payload, queuedAt: new Date().toISOString() } as unknown as Record<string, unknown>, { dedupeKey: `rebalance:${body.date}:${Math.floor(Date.now() / 60_000)}`, runAfter: Date.now() + 90_000 });
       return json({ ok: true, rebalancing: true });
     }
     return json(r.ok ? { ok: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });

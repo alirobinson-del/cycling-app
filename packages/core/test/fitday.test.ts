@@ -64,15 +64,21 @@ describe("ride longer: spare time becomes easy endurance", () => {
   it("extendKeyDays fills toward the weekly target only, on chosen dates", () => {
     const plan = [key, ...others];
     const roomy = { ...ctx, availability: { ...ctx.availability, [tue]: 180 } };
-    const out = extendKeyDays(plan, roomy);
+    const out = extendKeyDays(plan, roomy, undefined, addDays(TODAY, 6));
     const wk = sk.find((w) => w.start <= tue && addDays(w.start, 7) > tue)!;
     const total = out.reduce((t, s) => t + summarise(buildSession(s.libraryId, s.params)).minutes, 0);
     expect(total).toBeLessThanOrEqual(wk.targetHours * 60 + 15);
     expect(out.some((s) => (s.params.extend_min ?? 0) >= 20)).toBe(true);
     expect(out.every((s) => !s.params.extend_min || LIBRARY_BY_ID[s.libraryId]!.isKey)).toBe(true);
-    const only = extendKeyDays(plan, roomy, [others[0]!.date]);
+    const only = extendKeyDays(plan, roomy, [others[0]!.date], addDays(TODAY, 6));
     expect(only.find((s) => s.date === tue)!.params.extend_min).toBeUndefined();
     expect(plan[0]!.params.extend_min).toBeUndefined(); // input not mutated
+  });
+  it("a week the horizon cuts off isn't extended (its unplanned days aren't spare hours)", () => {
+    const plan = [key, ...others];
+    const roomy = { ...ctx, availability: { ...ctx.availability, [tue]: 180 } };
+    const cut = extendKeyDays(plan, roomy, undefined, addDays(TODAY, 4)); // plan ends Friday
+    expect(cut.every((s) => !s.params.extend_min)).toBe(true);
   });
 });
 

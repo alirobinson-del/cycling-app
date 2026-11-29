@@ -49,7 +49,7 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
     cue("confirm");
     setFlags(await activeHealthFlags());
     setMsg("Logged. Load increases and FTP rises are paused, and your plan is being made easier.");
-    void requestReplan().catch(() => undefined);
+    void requestReplan().then(() => app.watchPlan()).catch(() => undefined);
   };
   const cleared = async () => {
     const err = await clearHealth(app.derived.today);
@@ -57,7 +57,7 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
     cue("win");
     setFlags([]);
     setMsg("Cleared. The plan eases you back in: an easy first ride, then a lighter key session.");
-    void requestReplan().catch(() => undefined);
+    void requestReplan().then(() => app.watchPlan()).catch(() => undefined);
   };
 
   return (

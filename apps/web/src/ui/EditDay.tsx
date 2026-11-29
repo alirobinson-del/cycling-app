@@ -19,8 +19,10 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   const startMinutes = settings.dayMinutes[date] ?? usual;
   const [minutes, setMinutes] = useState(startMinutes);
   const [effort, setEffort] = useState<-1 | 0 | 1>(0);
+  // Use all my time: as planned until the rider changes the time, then on by default; the switch
+  // overrides either way. (So opening the sheet never shows a change nobody made.)
   const startFill = Boolean(current?.params.extend_min);
-  const [fill, setFill] = useState(true); // use all my time: on by default
+  const [fillChoice, setFillChoice] = useState<boolean | null>(null);
   const [picked, setPicked] = useState<Alternative | null>(null);
   const [browse, setBrowse] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -32,6 +34,7 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   const ctx = useMemo(() => ({ ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes } }), [derived.ctx, date, minutes]);
   const weekType = derived.skeleton.find((w) => w.start === weekStart(date))?.type ?? "base";
   const curKey = current ? Boolean(LIBRARY_BY_ID[current.libraryId]?.isKey) : false;
+  const fill = fillChoice ?? (minutes === startMinutes ? startFill : true);
   const untouched = minutes === startMinutes && effort === 0 && !picked && (!curKey || fill === startFill);
   // Nothing changed: show what's planned. Otherwise fit the day to the new time and effort.
   const fit: Fit = picked
@@ -96,13 +99,13 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
         {!untouched && <span className="small" style={{ color: "var(--info)" }}>{fit.note}</span>}
       </section>
 
-      {curKey && !picked && minutes >= 60 && (
+      {curKey && isKey && !picked && minutes >= 60 && (
         <label className="row" style={{ justifyContent: "space-between", gap: 12, cursor: "pointer" }}>
           <span style={{ flex: 1 }}>
             <span style={{ display: "block", fontWeight: 600 }}>Use all my time</span>
             <span className="small">Spare time after the intervals becomes easy endurance. The intervals don't change.</span>
           </span>
-          <button className="chip press" aria-pressed={fill} onClick={(e) => { e.preventDefault(); cue("tick"); setFill(!fill); }}>{fill ? "On" : "Off"}</button>
+          <button className="chip press" aria-pressed={fill} onClick={(e) => { e.preventDefault(); cue("tick"); setFillChoice(!fill); }}>{fill ? "On" : "Off"}</button>
         </label>
       )}
       {isKey && !picked && (

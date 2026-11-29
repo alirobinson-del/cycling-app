@@ -232,7 +232,7 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
   // Spare time on key days becomes easy endurance, up to each week's hours target (pinned days
   // are left alone).
   const pinnedDates = new Set((h.pinned ?? []).map((x) => x.date));
-  const extended = extendKeyDays(sessions, h.ctx, sessions.map((x) => x.date).filter((d) => !pinnedDates.has(d)));
+  const extended = extendKeyDays(sessions, h.ctx, sessions.map((x) => x.date).filter((d) => !pinnedDates.has(d)), addDays(h.today, n - 1));
   sessions.splice(0, sessions.length, ...extended);
   const result = validate(sessions, h.ctx);
   const days = range(h.today, n).map((date, i) => ({ date, state: (i < 7 ? "committed" : "draft") as HorizonDay["state"], sessions: sessions.filter((s) => s.date === date) }));

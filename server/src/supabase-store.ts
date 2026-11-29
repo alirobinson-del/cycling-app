@@ -74,6 +74,11 @@ export class SupabaseStore implements Store {
     this.check(await this.db.from("plan_changes").insert({ user_id: this.userId, before: c.before, after: c.after, reason: c.reason, rule: c.rule ?? null, approved_by: c.approvedBy, created_at: c.at }));
   }
 
+  async lastChangeAt(rule: string): Promise<string | null> {
+    const rows = this.check(await this.db.from("plan_changes").select("created_at").eq("rule", rule).order("created_at", { ascending: false }).limit(1)) as Row[];
+    return (rows[0]?.created_at as string | undefined) ?? null;
+  }
+
   async changes(): Promise<PlanChange[]> {
     const rows = this.check(await this.db.from("plan_changes").select("*").order("created_at")) as Row[];
     return rows.map((r) => ({ before: r.before as StoredSession[], after: r.after as StoredSession[], reason: r.reason as string, ...(r.rule ? { rule: r.rule as string } : {}), approvedBy: r.approved_by as PlanChange["approvedBy"], at: r.created_at as string }));

@@ -45,6 +45,16 @@ const plan = (): P[] => [
 ];
 
 describe("commitPlanChange", () => {
+  it("an automatic re-plan keeps a rest day today as rest; the rider can still add one", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "first", approvedBy: "planner" });
+    const withToday: P[] = [{ date: TODAY, slot: "morning", libraryId: "z2-endurance", params: { minutes: 60 }, reason: "Added" }, ...plan()];
+    await commitPlanChange(store, w, { plan: withToday, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "auto", approvedBy: "auto_rule" });
+    expect((await store.sessionsBetween(TODAY, TODAY)).filter((s) => s.status === "planned")).toHaveLength(0);
+    await commitPlanChange(store, w, { plan: withToday, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "mine", approvedBy: "rider" });
+    expect((await store.sessionsBetween(TODAY, TODAY)).filter((s) => s.status === "planned")).toHaveLength(1);
+  });
   it("writes only committed days (today to today+6), with compiled workout text", async () => {
     const store = new MemoryStore();
     const w = new FakeWriter();
@@ -648,5 +658,19 @@ describe("regression 29 Nov: today's workout didn't reach the Bolt", () => {
     expect(startLocal("2027-07-01", Date.parse("2027-07-01T08:30:00Z"))).toBe("2027-07-01T09:40:00");
     // Late evening: "a few minutes from now" can be tomorrow; today's workout then gets 06:00 of its own date.
     expect(startLocal("2026-11-29", Date.parse("2026-11-29T23:55:00Z"))).toBe("2026-11-29T06:00:00");
+  });
+});
+
+describe("background rebalance after an inline timeout", () => {
+  it("skips when the inline rebalance committed after it was queued, runs otherwise", async () => {
+    const store = new MemoryStore();
+    const queuedAt = "2026-11-30T10:00:00.000Z";
+    let ran = 0;
+    const d = { store, rider: async () => { ran++; throw new Error("ran"); }, today: () => TODAY } as unknown as Deps;
+    store.changeLog.push({ before: [], after: [], reason: "x", rule: "rebalance after swap", approvedBy: "auto_rule", at: "2026-11-30T10:00:30.000Z" });
+    await handlers.rebalance!({ id: 1, kind: "rebalance", payload: { date: TODAY, from: null, to: null, queuedAt }, status: "running", attempts: 1, runAfter: 0 } as never, d);
+    expect(ran).toBe(0);
+    store.changeLog = [{ before: [], after: [], reason: "x", rule: "rebalance after swap", approvedBy: "auto_rule", at: "2026-11-30T09:59:00.000Z" }];
+    await expect(handlers.rebalance!({ id: 2, kind: "rebalance", payload: { date: TODAY, from: null, to: null, queuedAt }, status: "running", attempts: 1, runAfter: 0 } as never, d)).rejects.toThrow("ran");
   });
 });

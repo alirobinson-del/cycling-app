@@ -96,9 +96,11 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
   // 0. Today's workout may already be on the Bolt or being ridden: only the rider's own changes
   // (or an active health flag) can change it. Automatic re-plans keep it exactly as it was.
   const todayLocked = input.approvedBy !== "rider" && !ctx.healthFlags.some((f) => !f.clearedAt);
-  if (todayLocked) {
+  // A rest day today stays rest too (once a plan exists), so an automatic re-plan never adds a
+  // workout to a day the rider may already have ridden or written off.
+  if (todayLocked && before.some((b) => b.status === "planned")) {
     const keepToday = before.filter((b) => b.date === ctx.today && b.status === "planned").map((b) => ({ date: b.date, slot: b.slot, libraryId: b.libraryId, params: b.params, reason: b.reason }));
-    if (keepToday.length) input = { ...input, plan: [...input.plan.filter((s) => s.date !== ctx.today), ...keepToday] };
+    input = { ...input, plan: [...input.plan.filter((s) => s.date !== ctx.today), ...keepToday] };
   }
 
   // 1. Validate the whole window, including days the change doesn't touch.

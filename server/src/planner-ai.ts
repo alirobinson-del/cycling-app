@@ -82,7 +82,7 @@ Session library (id: name, energy system, KEY if it counts as a key session, evi
 ${catalogue()}
 
 Output rules:
-- Return every date you were asked to plan, in order. Use session "rest" for a rest day (empty params).
+- Return every date in dates_to_plan, in order: exactly days_to_return entries, rest days included. Use session "rest" for a rest day (empty params).
 - One session per date. Use slot "commute" only on dates marked commute_available.
 - Do not change dates listed in fixed_days; repeat them exactly as given.
 - Each reason is one or two plain sentences on why this session is on this day, in British English, blunt and specific.
@@ -176,6 +176,7 @@ function userMessage(r: PlanRequest, open: string[]): string {
       ftp_watts: r.ftp,
       fitness: { ctl: Math.round(r.ctx.ctl), atl: Math.round(r.ctx.atl), form: Math.round(r.ctx.ctl - r.ctx.atl) },
       dates_to_plan: open,
+      days_to_return: open.length, // every date in dates_to_plan, rest days included
       fixed_days: r.fixed.filter((s) => !open.includes(s.date)).map((s) => ({ date: s.date, slot: s.slot, session: s.libraryId, params: s.params })),
       availability_minutes: Object.fromEntries(dates.map((d) => [d, r.ctx.availability[d] ?? 0])),
       commute_available: r.commuteDays ?? [],
@@ -296,7 +297,7 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
     // are left as they are).
     // A week over the 10% ramp is trimmed here rather than sent back (the planner can't count
     // hours reliably); then spare time on key days becomes easy endurance up to the cap.
-    if (parsed && problems.length === 0) plan.splice(0, plan.length, ...extendKeyDays(fitRamp(plan, r.ctx, open), r.ctx, open));
+    if (parsed && problems.length === 0) plan.splice(0, plan.length, ...extendKeyDays(fitRamp(plan, r.ctx, open), r.ctx, open, dates.at(-1)));
     const validation = validate(plan, r.ctx);
     for (const fnd of validation.findings) if (fnd.severity === "fail") problems.push(`Rule ${fnd.rule}${fnd.date ? ` (${fnd.date})` : ""}: ${fnd.message}`);
 

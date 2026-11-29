@@ -69,6 +69,7 @@ export const decideFtp = (suggestionId: number, accept: boolean) => call<{ ok: b
 export const reportRideApi = (date: string, kind: string, minutes: number, rpe: number) => call<{ ok: boolean; message?: string; rebalancing?: boolean; rebalanced?: string[] }>({ action: "report", date, kind, minutes, rpe });
 export const boltStatus = () => call<{ ok: boolean | null; issues?: string[]; checkedAt?: string; days?: number }>({ action: "bolt-status" });
 export const resendToBolt = () => call<{ ok: boolean; message?: string; written?: number }>({ action: "resend" });
+export const planStatus = () => call<{ busy: boolean }>({ action: "plan-status" });
 export const requestReplan = () => call<{ ok: boolean; message?: string }>({ action: "replan" });
 
 export interface ProgressData {

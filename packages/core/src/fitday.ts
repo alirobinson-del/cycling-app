@@ -167,16 +167,22 @@ export function fitRamp<T extends PlannedSessionInput>(plan: T[], ctx: Validatio
 /** Use spare time on key days (JOIN-style): in loading weeks below their hours target, a key
  * session with spare time that day gets easy endurance after its main set, up to the spare time,
  * the week's shortfall and two hours. The intervals don't change. Days in `only` (if given) are
- * the only ones touched (days already on the Bolt stay as they are). If the result breaks a
+ * the only ones touched (days already on the Bolt stay as they are), and only weeks the plan
+ * covers in full (up to `until`) are extended. If the result breaks a
  * training rule, the plan is returned unchanged. */
-export function extendKeyDays<T extends PlannedSessionInput>(plan: T[], ctx: ValidationContext, only?: string[]): T[] {
+export function extendKeyDays<T extends PlannedSessionInput>(plan: T[], ctx: ValidationContext, only?: string[], until?: string): T[] {
   const out = plan.map((s) => ({ ...s, params: { ...s.params } }));
   const minutes = (s: PlannedSessionInput) => summarise(buildSession(s.libraryId, s.params)).minutes;
+  // The plan's last day (rest days have no session, so the caller passes the horizon's end).
+  const end = until ?? out.map((s) => s.date).sort().at(-1) ?? ctx.today;
   const weeks = [...new Set(out.map((s) => weekStart(s.date)))];
   for (const ws of weeks) {
     const wk = ctx.skeleton.find((w) => w.start === ws);
     if (!wk || !["base", "build", "specialty"].includes(wk.type)) continue;
     const days = range(ws, 7);
+    // Only weeks the plan covers to the end: in a week cut off by the horizon, the unplanned days
+    // (often the weekend's long ride) would look like spare hours.
+    if (days[6]! > end) continue;
     const planned = out.filter((s) => days.includes(s.date)).reduce((t, s) => t + minutes(s), 0);
     const ridden = days.filter((d) => d < ctx.today).reduce((t, d) => t + (ctx.history.find((h) => h.date === d)?.minutes ?? 0), 0);
     const events = ctx.events.filter((e) => days.includes(e.date)).reduce((t, e) => t + e.expectedMinutes, 0);

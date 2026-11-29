@@ -21,8 +21,8 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { reportRideApi, requestReplan, swapRide } from "./coachApi";
-import { currentSession, latestChangeAt, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
+import { planStatus, reportRideApi, requestReplan, swapRide } from "./coachApi";
+import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -100,7 +100,7 @@ export interface Derived {
   fromServer: boolean;
 }
 
-type ServerPlan = Awaited<ReturnType<typeof loadPlanned>>;
+type ServerPlan = NonNullable<Awaited<ReturnType<typeof loadPlanned>>>;
 
 function derive(s: Settings, server: ServerPlan): Derived {
   const today = todayLocal();
@@ -225,27 +225,28 @@ export function useApp() {
   const [levels, setLevels] = useState<Levels>(DEFAULT_LEVELS);
   const refreshPlan = useCallback(() => {
     if (auth !== "signed_in") return;
-    void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then(setServer);
+    void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then((p) => p && setServer(p));
     void loadLevels().then((l) => l && setLevels(l));
   }, [auth]);
   refreshPlanRef.current = refreshPlan;
-  // After a re-plan request: poll until the server logs a new plan change (it logs one even when
-  // nothing moved), then load the plan once. Gives up after three minutes.
+  // After a re-plan request: poll the server until no re-plan is queued or running (so it stops
+  // even when nothing moved, or the job failed), then load the plan. Gives up after three minutes.
   const [replanning, setReplanning] = useState(false);
+  const watching = useRef(0);
   const watchPlan = useCallback(() => {
     if (auth !== "signed_in") return;
     setReplanning(true);
-    // Baseline: the newest change now (the rider's own swap is already logged by this point).
-    const baseline = latestChangeAt().catch(() => null);
+    const run = ++watching.current; // a newer request takes over the polling
     let n = 0;
     const tick = async () => {
-      const at = await latestChangeAt().catch(() => null);
-      if ((at && at !== (await baseline)) || ++n >= 60) {
-        setServer(await loadPlanned(todayLocal(), addDays(todayLocal(), 13)));
-        setReplanning(false);
-      } else setTimeout(tick, 3000);
+      if (run !== watching.current) return;
+      const [busy, plan] = await Promise.all([planStatus().then((r) => r.busy).catch(() => true), loadPlanned(todayLocal(), addDays(todayLocal(), 13))]);
+      if (run !== watching.current) return;
+      if (plan) setServer(plan); // show changes as they land
+      if (!busy || ++n >= 60) setReplanning(false);
+      else setTimeout(tick, 3000);
     };
-    setTimeout(tick, 3000);
+    setTimeout(tick, 2000);
   }, [auth]);
   const watchPlanRef = useRef(watchPlan);
   watchPlanRef.current = watchPlan;

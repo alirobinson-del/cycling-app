@@ -170,6 +170,10 @@ export const handlers: Record<string, Handler> = {
    * key-session count and load, puts a dropped key session back where spacing allows, and never
    * touches days the rider chose themselves. Commits automatically and notifies what moved. */
   async rebalance(job, d) {
+    // Queued when the inline rebalance ran long; that one keeps going and may have finished.
+    const queuedAt = (job.payload as { queuedAt?: string }).queuedAt;
+    const last = queuedAt ? await d.store.lastChangeAt("rebalance after swap") : null;
+    if (queuedAt && last && Date.parse(last) >= Date.parse(queuedAt)) return; // it committed after timing out
     await rebalanceAfterSwap(d, job.payload as unknown as RebalancePayload, { notify: true });
   },
 
@@ -270,7 +274,10 @@ export const handlers: Record<string, Handler> = {
     // included; only an active health flag overrides them (rest comes first when ill).
     const ill = ctx.healthFlags.some((f) => !f.clearedAt);
     const chosen = ill ? [] : stored.filter((s) => (s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)) && !pins.some((p) => p.date === s.date)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
-    const fixed = full ? [...pins, ...chosen] : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    // Today is locked on automatic re-plans (commit keeps it as it is), so the planner is told so
+    // and plans the rest around it, rather than around a today that would be thrown away.
+    const todayKept = ill ? [] : stored.filter((s) => s.date === today && !pins.some((p) => p.date === today) && !chosen.some((c) => c.date === today)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    const fixed = full ? [...pins, ...chosen, ...todayKept] : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
     // The last date already designed (rest days included), so the nightly fill only plans new days.
     // (Before the cursor existed, fall back to the last stored session.)
     const planned = (await d.store.getCursor("horizon_end")) ?? stored.map((s) => s.date).sort().at(-1);
