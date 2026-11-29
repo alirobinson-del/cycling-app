@@ -232,6 +232,13 @@ export async function latestAutoChange(): Promise<{ reason: string; rule: string
   return data ? { reason: data.reason as string, rule: data.rule as string, at: data.created_at as string } : null;
 }
 
+/** When the server last committed any plan change (re-plans log one even if nothing moved). */
+export async function latestChangeAt(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.from("plan_changes").select("created_at").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  return (data?.created_at as string | undefined) ?? null;
+}
+
 /** The rider's progression levels, eased off after a break (same rule as the server). */
 export async function loadLevels(): Promise<import("@coach/core").Levels | null> {
   if (!supabase) return null;

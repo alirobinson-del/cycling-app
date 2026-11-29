@@ -8,6 +8,8 @@ import {
   daysBetween,
   LIBRARY,
   extendKeyDays,
+  fitRamp,
+  PURPOSE,
   LIBRARY_BY_ID,
   type Levels,
   paramsForLevel,
@@ -66,7 +68,7 @@ How to plan (from the evidence review the app is built on):
 - Mostly easy riding: pyramidal in base, moving towards polarised before racing. Time between 76% and 95% of FTP stays at or under 25% of the week.
 - Key sessions: 2 a week by default, 3 at most in base, build and specialty weeks, 1 in recovery weeks. Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
 - At least one rest day, or a day of 45 minutes or less of recovery riding, every calendar week.
-- Weekly hours follow the block's target for that week. Every session must fit the minutes available that day.
+- Weekly hours follow the block's target for that week, but a loading week is never more than 10% above the previous loading week's hours (last_28_days shows recent weeks). Every session must fit the minutes available that day.
 - Long ride of 3 to 5 hours when the week is 12 hours or more.
 - Gym (heavy legs): no key session the day after, no sprints within 48 hours after, and if the gym is in the morning that day's ride is easy.
 - Recovery weeks are 60-70% of the previous loading week; taper weeks are 50-60%.
@@ -226,7 +228,7 @@ function doseFor(r: PlanRequest, date: string, id: string, params: Record<string
   return p ?? params;
 }
 
-export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opts: { effort?: "medium" | "high"; logUsage?: UsageSink; maxRetries?: number } = {}): Promise<PlannerOutcome> {
+export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opts: { effort?: "low" | "medium" | "high"; logUsage?: UsageSink; maxRetries?: number; onRetry?: (attempt: number, problems: string[]) => Promise<void> | void } = {}): Promise<PlannerOutcome> {
   const n = r.horizonDays ?? 14;
   const dates = range(r.today, n);
   const open = r.open ?? dates.filter((d) => !r.fixed.some((s) => s.date === d));
@@ -280,12 +282,11 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
         if (d.session === "rest") continue;
         const params = Object.fromEntries(d.params.map((p) => [p.name, p.value]));
         const filled = fillReason(d.reason, f, { libraryId: d.session, params });
-        if ("error" in filled) {
-          problems.push(`${d.date}: ${filled.error}.`);
-          continue;
-        }
+        // A stray number in a reason ("zone 2") isn't worth another round trip: use the
+        // session's standard purpose instead.
+        const reason = "error" in filled ? (PURPOSE[d.session]?.why ?? LIBRARY_BY_ID[d.session]?.name ?? "From your plan.") : filled.text;
         if (d.slot === "commute" && !(r.commuteDays ?? []).includes(d.date)) problems.push(`${d.date}: commute slot used on a day without a commute.`);
-        plan.push({ date: d.date, slot: d.slot, libraryId: d.session, params: doseFor(r, d.date, d.session, params), reason: filled.text });
+        plan.push({ date: d.date, slot: d.slot, libraryId: d.session, params: doseFor(r, d.date, d.session, params), reason });
       }
       const dupes = plan.map((p) => p.date).filter((d, i, xs) => xs.indexOf(d) !== i);
       if (dupes.length) problems.push(`More than one session on ${dupes[0]}.`);
@@ -293,12 +294,18 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
 
     // Spare time on new key days becomes easy endurance after the intervals (days already fixed
     // are left as they are).
-    if (parsed && problems.length === 0) plan.splice(0, plan.length, ...extendKeyDays(plan, r.ctx, open));
+    // A week over the 10% ramp is trimmed here rather than sent back (the planner can't count
+    // hours reliably); then spare time on key days becomes easy endurance up to the cap.
+    if (parsed && problems.length === 0) plan.splice(0, plan.length, ...extendKeyDays(fitRamp(plan, r.ctx, open), r.ctx, open));
     const validation = validate(plan, r.ctx);
     for (const fnd of validation.findings) if (fnd.severity === "fail") problems.push(`Rule ${fnd.rule}${fnd.date ? ` (${fnd.date})` : ""}: ${fnd.message}`);
 
-    if (problems.length === 0 && parsed) return { source: "claude", plan, summary: parsed.summary.replace(/\{(\w+)\}/g, (m, k: string) => (f as Record<string, string>)[k] ?? m), validation, attempts: attempt };
+    if (problems.length === 0 && parsed) {
+      const summary = parsed.summary.replace(/\{(\w+)\}/g, (m, k: string) => (f as Record<string, string>)[k] ?? m).trim();
+      return { source: "claude", plan, summary: summary.length > 12 && !/placeholder/i.test(summary) ? summary : "Plan updated for the next fortnight.", validation, attempts: attempt };
+    }
     lastProblem = problems.join(" ");
+    await opts.onRetry?.(attempt, problems);
     turns.push({ role: "assistant", content: reply.content });
     turns.push({ role: "user", content: `The plan failed these checks. Fix every one and return the full plan for the same dates again.\n- ${problems.join("\n- ")}` });
   }

@@ -1,5 +1,5 @@
 // job-worker entry logic, called every minute by pg_cron (spec 3). Enqueues scheduled jobs in
-// Europe/London time, then runs queued jobs for up to ~100 s (free-tier limit is ~150 s).
+// Europe/London time, then starts queued jobs for up to 45 s (the function limit is ~150 s).
 import { createClient } from "@supabase/supabase-js";
 import { AnthropicPlannerLlm, DEBRIEF_MODEL } from "./anthropic";
 import { IntervalsClient } from "./intervals";
@@ -38,8 +38,6 @@ export async function enqueueScheduled(store: Pick<SupabaseStore, "enqueue">, ms
   // Plan once a day from 04:00, a few minutes after that slot's poll, so the adapt check sees
   // every ride from yesterday.
   if (t.hour >= 4) await store.enqueue("plan-horizon", {}, { dedupeKey: `plan:${t.date}`, runAfter: ms + 5 * 60_000 });
-  // Bolt check once a day even when the planner had nothing new to add (same key as the
-  // check queued after planning, so it runs once).
   // Bolt check every hour through the riding day (Intervals.icu and its Wahoo upload).
   if (t.hour >= 5 && t.hour <= 22) await store.enqueue("audit", {}, { dedupeKey: `audit:${t.date}:${t.hour}` });
 }
@@ -69,7 +67,9 @@ export async function handleWorker(req: Request, env: Env, now = () => Date.now(
   await enqueueScheduled(store, now());
   const started = now();
   const ran: string[] = [];
-  while (now() - started < 100_000) {
+  // Start jobs only in the first 45 s: a full re-plan can take a minute, and the function is
+  // stopped at about 150 s, which would leave the job hanging for 5 minutes before a retry.
+  while (now() - started < 45_000) {
     const job = await runOne(deps);
     if (!job) break;
     ran.push(`${job.kind}#${job.id}`);

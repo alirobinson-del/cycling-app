@@ -12,7 +12,7 @@ export interface Rider {
 }
 
 export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string): Promise<Rider> {
-  const [profile, avail, gym, events, blocks, acts, flags] = await Promise.all([
+  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),
     db.from("gym_days").select("*"),
@@ -20,9 +20,10 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     db.from("blocks").select("*, goals(*)").eq("status", "active").order("start_date", { ascending: false }).limit(1),
     db.from("activities").select("*").gte("start_utc", `${addDays(today, -42)}T00:00:00Z`),
     db.from("health_flags").select("*"),
+    db.from("availability_overrides").select("date, max_minutes").gte("date", addDays(today, -7)),
+    db.from("planned_sessions").select("date").eq("is_key", true).neq("status", "swapped").gte("date", addDays(today, -42)).lt("date", today),
+    db.from("ride_marks").select("date").gte("date", addDays(today, -28)).lt("date", today),
   ]);
-  const overrides = await db.from("availability_overrides").select("date, max_minutes").gte("date", addDays(today, -7));
-  const keys = await db.from("planned_sessions").select("date").eq("is_key", true).neq("status", "swapped").gte("date", addDays(today, -42)).lt("date", today);
   const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
   const block = blocks.data?.[0];
@@ -63,7 +64,6 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   // the weekly hours are spread over six days, leaving the lowest-availability day as rest.
   const estimatedDays = new Set<string>();
   // Days marked done in the app whose file hasn't arrived: count the planned session's time.
-  const marks = await db.from("ride_marks").select("date").gte("date", addDays(today, -28)).lt("date", today);
   const markedDates = (marks.data ?? []).map((m) => m.date as string).filter((d) => !byDay.has(d));
   if (markedDates.length) {
     const ps = await db.from("planned_sessions").select("date, library_id, params, status").in("date", markedDates).neq("status", "swapped");

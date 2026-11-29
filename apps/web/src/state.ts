@@ -22,7 +22,7 @@ import {
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reportRideApi, requestReplan, swapRide } from "./coachApi";
-import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
+import { currentSession, latestChangeAt, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -229,21 +229,23 @@ export function useApp() {
     void loadLevels().then((l) => l && setLevels(l));
   }, [auth]);
   refreshPlanRef.current = refreshPlan;
-  // After a re-plan request: poll until the server's plan changes (or two minutes pass).
+  // After a re-plan request: poll until the server logs a new plan change (it logs one even when
+  // nothing moved), then load the plan once. Gives up after three minutes.
   const [replanning, setReplanning] = useState(false);
-  const serverRef = useRef<string>("");
   const watchPlan = useCallback(() => {
     if (auth !== "signed_in") return;
     setReplanning(true);
-    const before = serverRef.current;
+    // Baseline: the newest change now (the rider's own swap is already logged by this point).
+    const baseline = latestChangeAt().catch(() => null);
     let n = 0;
     const tick = async () => {
-      const plan = await loadPlanned(todayLocal(), addDays(todayLocal(), 13));
-      setServer(plan);
-      if (JSON.stringify(plan) !== before || ++n >= 24) setReplanning(false);
-      else setTimeout(tick, 5000);
+      const at = await latestChangeAt().catch(() => null);
+      if ((at && at !== (await baseline)) || ++n >= 60) {
+        setServer(await loadPlanned(todayLocal(), addDays(todayLocal(), 13)));
+        setReplanning(false);
+      } else setTimeout(tick, 3000);
     };
-    setTimeout(tick, 4000);
+    setTimeout(tick, 3000);
   }, [auth]);
   const watchPlanRef = useRef(watchPlan);
   watchPlanRef.current = watchPlan;
@@ -253,7 +255,6 @@ export function useApp() {
     window.addEventListener("focus", refreshPlan);
     return () => window.removeEventListener("focus", refreshPlan);
   }, [auth, refreshPlan]);
-  serverRef.current = JSON.stringify(server);
   const derived = useMemo(() => derive(settings, server), [settings, server]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 

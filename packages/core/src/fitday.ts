@@ -126,6 +126,44 @@ export function reportedSession(kind: ReportedKind, minutes: number): { libraryI
   }
 }
 
+/** Bring loading weeks back under the 10% ramp cap (rule 6) without asking the planner again:
+ * trim extra endurance first, then shorten non-key endurance rides in 15-minute steps (down to
+ * the session's minimum), latest day first. Only days in `only` (if given) are touched. Returns
+ * the trimmed plan; the caller validates it. */
+export function fitRamp<T extends PlannedSessionInput>(plan: T[], ctx: ValidationContext, only?: string[], extensionsOnly = false): T[] {
+  const out = plan.map((s) => ({ ...s, params: { ...s.params } }));
+  const over = () => validate(out, ctx).findings.filter((f) => f.rule === 6 && f.severity === "fail" && f.message.startsWith("Week is")).map((f) => f.date!);
+  const touchable = (s: T) => s.date >= ctx.today && (!only || only.includes(s.date));
+  const stuck = new Set<string>(); // weeks with nothing left to trim: left for the planner
+  for (let guard = 0; guard < 200; guard++) {
+    const ws = over().find((w) => !stuck.has(w));
+    if (!ws) break;
+    const days = range(ws, 7);
+    const inWeek = out.filter((s) => days.includes(s.date) && touchable(s)).sort((a, b) => b.date.localeCompare(a.date));
+    const ext = inWeek.find((s) => (s.params.extend_min ?? 0) > 0);
+    if (ext) {
+      const v = (ext.params.extend_min ?? 0) - 15;
+      if (v >= 20) ext.params.extend_min = v;
+      else delete ext.params.extend_min;
+      continue;
+    }
+    // Then the longest easy ride, keeping the long ride (rule 11) for last.
+    const ride = extensionsOnly
+      ? undefined
+      : inWeek
+          .filter((s) => !LIBRARY_BY_ID[s.libraryId]?.isKey && LIBRARY_BY_ID[s.libraryId]?.params.minutes)
+          .map((s) => ({ s, spec: LIBRARY_BY_ID[s.libraryId]!.params.minutes!, m: s.params.minutes ?? LIBRARY_BY_ID[s.libraryId]!.params.minutes!.default, long: s.libraryId.startsWith("long-ride") }))
+          .filter((x) => x.m - 15 >= x.spec.min)
+          .sort((a, b) => Number(a.long) - Number(b.long) || b.m - a.m)[0];
+    if (!ride) {
+      stuck.add(ws);
+      continue;
+    }
+    ride.s.params.minutes = ride.m - 15;
+  }
+  return out;
+}
+
 /** Use spare time on key days (JOIN-style): in loading weeks below their hours target, a key
  * session with spare time that day gets easy endurance after its main set, up to the spare time,
  * the week's shortfall and two hours. The intervals don't change. Days in `only` (if given) are
@@ -154,5 +192,7 @@ export function extendKeyDays<T extends PlannedSessionInput>(plan: T[], ctx: Val
       deficit -= add;
     }
   }
-  return validate(out, ctx).ok ? out : plan;
+  // The block target can sit above the 10% ramp cap (e.g. after a light week): trim back to it.
+  const capped = fitRamp(out, ctx, only, true);
+  return validate(capped, ctx).ok ? capped : plan;
 }

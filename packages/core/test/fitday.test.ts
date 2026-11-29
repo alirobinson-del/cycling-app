@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, buildSession, buildSkeleton, DEFAULT_LEVELS, extendKeyDays, fitDay, LIBRARY_BY_ID, type PlannedSessionInput, range, sessionLevel, summarise } from "../src";
+import { addDays, buildSession, buildSkeleton, DEFAULT_LEVELS, extendKeyDays, fitDay, fitRamp, validate, LIBRARY_BY_ID, type PlannedSessionInput, range, sessionLevel, summarise } from "../src";
 
 const TODAY = "2026-11-30";
 const sk = buildSkeleton({ goal: "ftp", start: TODAY, hours: 11 });
@@ -73,5 +73,34 @@ describe("ride longer: spare time becomes easy endurance", () => {
     const only = extendKeyDays(plan, roomy, [others[0]!.date]);
     expect(only.find((s) => s.date === tue)!.params.extend_min).toBeUndefined();
     expect(plan[0]!.params.extend_min).toBeUndefined(); // input not mutated
+  });
+});
+
+describe("fitRamp: a week over the 10% ramp is trimmed locally", () => {
+  // Week 1 is a known 5 hours, so week 2 may be at most 5.5 hours; the plan asks for over 9.
+  const roomy = { ...ctx, availability: Object.fromEntries(Object.keys(ctx.availability).map((d) => [d, 300])) };
+  const w2 = (n: number) => addDays(TODAY, 7 + n);
+  const plan: PlannedSessionInput[] = [
+    { date: addDays(TODAY, 5), slot: "morning", libraryId: "z2-endurance", params: { minutes: 180 } },
+    { date: addDays(TODAY, 6), slot: "morning", libraryId: "z2-endurance", params: { minutes: 120 } },
+    { date: w2(1), slot: "morning", libraryId: "threshold-4x8", params: { extend_min: 60 } },
+    { date: w2(5), slot: "morning", libraryId: "long-ride", params: { minutes: 240 } },
+    { date: w2(6), slot: "morning", libraryId: "z2-endurance", params: { minutes: 180 } },
+  ];
+  const rampFails = (p: PlannedSessionInput[]) => validate(p, roomy).findings.some((f) => f.rule === 6 && f.severity === "fail" && f.message.startsWith("Week is"));
+  it("trims extra endurance first, then long easy rides, until rule 6 passes; keys keep their intervals", () => {
+    expect(rampFails(plan)).toBe(true);
+    const out = fitRamp(plan, roomy);
+    expect(rampFails(out)).toBe(false);
+    expect(out[2]!.params.extend_min).toBeUndefined();
+    expect(out[2]!.libraryId).toBe("threshold-4x8");
+    expect(out.slice(0, 2).map((x) => x.params.minutes)).toEqual([180, 120]); // the reference week isn't touched
+    expect(plan[2]!.params.extend_min).toBe(60); // input untouched
+  });
+  it("with extensionsOnly, only extra endurance is trimmed", () => {
+    const out = fitRamp(plan, roomy, undefined, true);
+    expect(out[2]!.params.extend_min).toBeUndefined();
+    expect(out[3]!.params.minutes).toBe(240);
+    expect(out[4]!.params.minutes).toBe(180);
   });
 });

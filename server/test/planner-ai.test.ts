@@ -74,11 +74,12 @@ describe("planWithClaude", () => {
     expect(llm.calls[1]![1]!.role).toBe("assistant"); // previous answer passed back unchanged
   });
 
-  it("rejects invented numbers in reasons", async () => {
+  it("an invented number in a reason is replaced with the session's standard purpose, without a retry", async () => {
     const llm = new FakeLlm([json(goodDays(() => "Your FTP is 412 W so go hard."))]);
     const out = await planWithClaude(llm, req(), { maxRetries: 0 });
-    expect(out.source).toBe("default");
-    expect(out.source === "default" && out.why).toContain('number "412"');
+    expect(out.source).toBe("claude");
+    expect(out.attempts).toBe(1);
+    expect(out.plan.every((s) => !s.reason.includes("412"))).toBe(true);
   });
 
   it("allows numbers from the session name and params", () => {

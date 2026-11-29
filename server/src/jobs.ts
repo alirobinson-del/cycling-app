@@ -280,8 +280,11 @@ export const handlers: Record<string, Handler> = {
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
     const levels = await d.store.levels(d.today());
     const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, required, recent, levels, ...(open ? { open } : {}) }, {
-      effort: full ? "high" : "medium",
+      // Medium effort: the validator and the local repairs check the answer, and the rider is
+      // usually waiting on a full re-plan (high effort took 40 s or more per call).
+      effort: "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
+      onRetry: (attempt, problems) => d.store.setCursor(`planner_retry_${attempt}`, JSON.stringify({ at: new Date((d.now ?? Date.now)()).toISOString(), problems })),
     });
     const r = await commitPlanChange(d.store, d.writer, {
       ftp: rider.ftp,
@@ -295,8 +298,11 @@ export const handlers: Record<string, Handler> = {
     });
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
     await d.store.setCursor("horizon_end", to);
-    await d.store.enqueue("redose", {}, { dedupeKey: `redose:nightly:${today}` });
-    await d.store.enqueue("audit", {}, { dedupeKey: `audit:${today}`, runAfter: (d.now ?? Date.now)() + 3 * 60_000 });
+    // A full re-plan doses every new key day from the levels as it plans; the nightly roll-forward
+    // keeps days already planned, so it re-checks their doses (e.g. levels easing after a break).
+    if (!full) await d.store.enqueue("redose", {}, { dedupeKey: `redose:nightly:${today}` });
+    // Check the Bolt after every re-plan, not just the first of the day.
+    await d.store.enqueue("audit", {}, { dedupeKey: `audit:plan:${job.id}`, runAfter: (d.now ?? Date.now)() + 3 * 60_000 });
     // Only automatic rule changes notify: the rider already knows about changes they asked for,
     // and the nightly roll-forward adds a new day every night.
     if (trigger && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });

@@ -155,7 +155,10 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
         message = `Intervals.icu FTP wasn't updated (${e instanceof Error ? e.message : "error"}); set it there by hand.`;
       }
     }
-    await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Math.floor(Date.now() / 60_000)}` });
+    // One full re-plan waiting is enough: it reads the latest settings when it runs. (One already
+    // running started before this change, so a new one is queued behind it.)
+    const waiting = await db.from("jobs").select("id").eq("kind", "plan-horizon").eq("status", "queued").contains("payload", { full: true }).limit(1);
+    if (!waiting.data?.length) await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Date.now()}` });
     kickWorker(env);
     return json({ ok: true, ...(message ? { message } : {}) });
   }
