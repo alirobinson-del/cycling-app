@@ -28,11 +28,14 @@ export function debriefFacts(f: RideFacts, plannedId: string | null, rpe?: numbe
     out.reps_done = String(f.reps.length);
     out.reps_in_range = String(f.reps.filter((r) => r.inRange).length);
   }
+  // Sprints are all-out efforts with a floor, judged on peak power; give them as such, or the
+  // writer reads 1,000 W against "585-780 W" as overcooked.
+  const sprints = f.reps.length > 0 && f.reps.every((r) => r.durationS < 30);
   f.reps.forEach((r, i) => {
-    out[`rep${i + 1}_w`] = `${r.avgW} W`;
-    out[`rep${i + 1}_target`] = `${r.targetLowW}-${r.targetHighW} W`;
+    out[`rep${i + 1}_w`] = r.durationS < 30 ? `${r.peak3sW} W peak` : `${r.avgW} W`;
+    out[`rep${i + 1}_target`] = r.durationS < 30 ? `at least ${r.targetLowW} W, all out` : `${r.targetLowW}-${r.targetHighW} W`;
   });
-  if (f.reps.length >= 2) {
+  if (f.reps.length >= 2 && !sprints) {
     const first = f.reps[0]!.avgW;
     const last = f.reps.at(-1)!.avgW;
     out.first_rep_w = `${first} W`;

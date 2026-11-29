@@ -48,3 +48,15 @@ describe("debrief verdicts", () => {
     expect(rulesVerdict(facts).insight).toContain("412 W to 380 W");
   });
 });
+
+describe("debrief facts for sprints", () => {
+  it("sprints are given as all-out efforts with a floor, and no fade figure", () => {
+    const rep = (avgW: number, peak: number) => ({ index: 0, targetLowW: 585, targetHighW: 780, durationS: 10, startS: 0, avgW, peak3sW: peak, inRange: true, matchedBy: "auto" as const });
+    const f = { durationS: 13800, hasPower: true, avgW: 210, reps: [rep(517, 576), rep(1007, 1095)], plannedReps: 6, bests: {}, flags: [], sessionScore: 8.3 };
+    const out = debriefFacts(f, "z2-sprint-touches");
+    expect(out.rep2_target).toBe("at least 585 W, all out");
+    expect(out.rep2_w).toBe("1095 W peak");
+    expect(out.fade_pct).toBeUndefined();
+    expect(out.score).toBe("8.3 out of 10");
+  });
+});
