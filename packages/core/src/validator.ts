@@ -79,6 +79,9 @@ function skeletonWeekFor(ctx: ValidationContext, date: string): SkeletonWeek | u
 }
 
 const LOADING: WeekType[] = ["base", "build", "specialty"];
+/** A ridden day at or under this load counts as the week's easy day (rule 5): about an hour of
+ * easy commuting, or a 45-minute recovery spin with room to spare. */
+export const EASY_DAY_TSS = 40;
 
 /** Most recent loading week that starts before `ws` (the reference week, spec section 7). */
 function referenceWeek(ctx: ValidationContext, ws: string): SkeletonWeek | undefined {
@@ -252,6 +255,10 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
         if (estimated(d)) return true; // an unrecorded day may well have been easy
         const m = minutesOn(d);
         const dl = days.get(d);
+        // A ridden day with little load was easy however long it took (e.g. commuting both ways
+        // on a rest day: an hour of riding at about 35 TSS).
+        const h = dl ? undefined : hist.get(d);
+        if (h && !h.hadKey && h.tss <= EASY_DAY_TSS) return true;
         return m === 0 || (m <= 45 && keysOn(d) === 0 && (!dl || [...dl.energy].every((e) => e === "recovery")));
       });
       if (!easy) fail(5, "No rest day or very easy day this week", ws);

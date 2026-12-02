@@ -1,7 +1,8 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext } from "@coach/core";
+import { addDays, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate,
+} from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { type AuditEvent, auditBolt, auditWahoo } from "./audit";
@@ -264,6 +265,11 @@ export const handlers: Record<string, Handler> = {
       }
     }
     if (ctx.ctl - ctx.atl < -30) trigger = trigger || "form below -30";
+    // The nightly fill only designs the newest day, so if what was really ridden has made the
+    // days already planned break a rule (e.g. the week's easy day ridden hard), it can't fix
+    // that: re-plan the whole horizon instead of failing.
+    const storedPlan = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params }));
+    if (!trigger && storedPlan.length && !validate(storedPlan, ctx).ok) trigger = "this week's rides changed its balance";
     const full = Boolean((job.payload as { full?: boolean }).full) || stored.length === 0 || trigger !== "";
     const monthStart = `${today.slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);

@@ -690,3 +690,19 @@ describe("plan-horizon dry run", () => {
     expect(log.at(-1)).toMatchObject({ route: "plan-horizon (dry run)", source: "default" });
   });
 });
+
+describe("nightly fill when the days already planned have stopped passing the rules", () => {
+  it("re-plans the whole horizon instead of failing", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    // A stored week with no easy day left (as if the easy day was ridden hard): every day 60 min.
+    const allDays = range(TODAY, 14).map((d) => ({ date: d, slot: "morning" as const, libraryId: "z2-endurance", params: { minutes: 60 }, reason: "Endurance" }));
+    await commitPlanChange(store, w, { plan: allDays, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "seed", approvedBy: "rider", forceWrite: true });
+    await store.setCursor("horizon_end", addDays(TODAY, 12));
+    const d = { store, writer: w, today: () => TODAY, now: () => Date.parse(`${TODAY}T04:00:00Z`), rider: async () => ({ ftp: 300, goal: "ftp", skeleton: sk, ctx: () => ctx() }), llm: null } as unknown as Deps;
+    await handlers["plan-horizon"]!({ id: 9, kind: "plan-horizon", payload: {}, status: "running", attempts: 1, runAfter: 0 } as never, d);
+    const last = store.changeLog.at(-1)!;
+    expect(last.rule).toBe("this week's rides changed its balance");
+    expect(validate(last.after.filter((x) => x.status === "planned"), ctx()).ok).toBe(true);
+  });
+});

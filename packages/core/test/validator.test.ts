@@ -93,6 +93,14 @@ describe("validator", () => {
     expect(rules(validate(p, ctx()))).toContain(5);
   });
 
+  it("rule 5: a ridden day with little load (commuting both ways) is the week's easy day", () => {
+    const tue = range(TODAY, 2)[1]!;
+    const rest = range(tue, 6).map((d) => s(d, "z2-endurance", { minutes: 60 }));
+    const withMonday = (minutes: number, tss: number) => ctx({ today: tue, history: [...history(600), { date: TODAY, minutes, tss, hadKey: false }] });
+    expect(rules(validate(rest, withMonday(62, 34)))).not.toContain(5);
+    expect(rules(validate(rest, withMonday(62, 90)))).toContain(5);
+  });
+
   it("rule 8: no key session the day after heavy legs, no sprints within 48 h", () => {
     const gym = [{ date: MON, type: "heavy_legs" as const, time: "evening" as const }];
     expect(rules(validate(baseline(), ctx({ gymDays: gym })))).toContain(8);

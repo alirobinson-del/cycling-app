@@ -158,10 +158,16 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     // One full re-plan waiting is enough: it reads the latest settings when it runs. (One already
     // running started before this change, so a new one is queued behind it.)
     // One waiting in a retry backoff is brought forward to now.
-    const waiting = await db.from("jobs").select("id").eq("kind", "plan-horizon").eq("status", "queued").contains("payload", { full: true }).limit(1);
+    // Re-plans never run side by side (each would overwrite the other): with one running, the
+    // new one waits behind it, and any more changes join that waiting one.
+    const [waiting, running] = await Promise.all([
+      db.from("jobs").select("id").eq("kind", "plan-horizon").eq("status", "queued").contains("payload", { full: true }).limit(1),
+      db.from("jobs").select("id").eq("kind", "plan-horizon").eq("status", "running").limit(1),
+    ]);
     const id = waiting.data?.[0]?.id as number | undefined;
-    if (id === undefined) await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Date.now()}` });
-    else await db.from("jobs").update({ run_after: new Date().toISOString() }).eq("id", id).eq("status", "queued");
+    const after = running.data?.length ? Date.now() + 45_000 : Date.now();
+    if (id === undefined) await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Date.now()}`, runAfter: after });
+    else await db.from("jobs").update({ run_after: new Date(after).toISOString() }).eq("id", id).eq("status", "queued");
     kickWorker(env);
     return json({ ok: true, ...(message ? { message } : {}) });
   }
