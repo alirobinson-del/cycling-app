@@ -7,6 +7,7 @@ import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { type AuditEvent, auditBolt, auditWahoo } from "./audit";
 import { writeVerdict } from "./debrief";
+import { EVENING_HOUR, londonNow } from "./time";
 import type { Notifier } from "./notify";
 import { planWithClaude, type PlannerLlm, type PlannerOutcome } from "./planner-ai";
 import type { IntervalsClient } from "./intervals";
@@ -182,8 +183,10 @@ export const handlers: Record<string, Handler> = {
    * today's session, never a day the rider set themselves, and only when the dose is half a
    * level or more off (so the plan doesn't churn). */
   async redose(job, d) {
-    const { systems, reason } = job.payload as { systems?: System[]; reason?: string };
+    const { systems, reason, evening } = job.payload as { systems?: System[]; reason?: string; evening?: boolean };
     const today = d.today();
+    // After 20:00 tomorrow is settled: only the evening plan's own re-check may still size it.
+    const settled = !evening && londonNow((d.now ?? Date.now)()).hour >= EVENING_HOUR ? addDays(today, 1) : today;
     const end = addDays(today, 13);
     const rider = await d.rider();
     const ctx = rider.ctx(today);
@@ -194,7 +197,7 @@ export const handlers: Record<string, Handler> = {
       const base = { date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason };
       const e = LIBRARY_BY_ID[s.libraryId];
       const sys = e ? systemOf(e.energySystem) : null;
-      if (!e?.isKey || !sys || s.date <= today || s.reason === RIDER_SWAP_REASON || (systems && !systems.includes(sys))) return base;
+      if (!e?.isKey || !sys || s.date <= settled || s.reason === RIDER_SWAP_REASON || (systems && !systems.includes(sys))) return base;
       const weekType = rider.skeleton.find((w) => w.start === weekStart(s.date))?.type ?? "base";
       const target = targetLevel(levels[sys], weekType);
       const now = sessionLevel(s.libraryId, s.params)?.level ?? target; // extra endurance doesn't change the level
@@ -249,19 +252,27 @@ export const handlers: Record<string, Handler> = {
     const stored = (await d.store.sessionsBetween(today, to)).filter((s) => s.status === "planned");
     // Adapt (spec 4.6): a missed or failed key session yesterday, or very low form, re-plans the
     // whole horizon; the missed or failed session is passed to Claude as one to repeat.
+    // The evening run (payload.review = today) checks today's ride for a failed attempt, and
+    // yesterday for a missed one: a ride after 20:00 hasn't synced yet, so "missed" waits a day.
+    // Each day is checked once for each, so a repeat is never asked for twice.
     const yesterday = addDays(today, -1);
+    const evening = (job.payload as { review?: string }).review === today;
+    const checks = evening ? [{ day: today, missed: false, failed: true }, { day: yesterday, missed: true, failed: false }] : [{ day: yesterday, missed: true, failed: true }];
     const required: { libraryId: string; reason: string }[] = [];
     let trigger = "";
-    for (const k of (await d.store.sessionsBetween(yesterday, yesterday)).filter((s) => s.isKey && s.status === "planned")) {
-      const rides = await d.store.ridesOn(yesterday);
-      const scores = rides.map((r) => r.executionScore).filter((x): x is number => x !== undefined);
-      const markedDone = (await d.store.rideMarks(yesterday, yesterday)).length > 0; // rode, file not synced yet
-      if (rides.length === 0 && !markedDone) {
-        required.push({ libraryId: k.libraryId, reason: "Missed yesterday. Repeat it when the spacing rules allow." });
-        trigger = "missed key session";
-      } else if (scores.length && Math.max(...scores) < 60) {
-        required.push({ libraryId: k.libraryId, reason: "Yesterday's attempt scored under 60. Repeat it at the same level." });
-        trigger = "failed key session";
+    for (const c of checks) {
+      for (const k of (await d.store.sessionsBetween(c.day, c.day)).filter((s) => s.isKey && s.status === "planned")) {
+        const rides = await d.store.ridesOn(c.day);
+        const scores = rides.map((r) => r.executionScore).filter((x): x is number => x !== undefined);
+        const markedDone = (await d.store.rideMarks(c.day, c.day)).length > 0; // rode, file not synced yet
+        const when = c.day === today ? "Today's" : "Yesterday's";
+        if (c.missed && rides.length === 0 && !markedDone) {
+          required.push({ libraryId: k.libraryId, reason: "Missed yesterday. Repeat it when the spacing rules allow." });
+          trigger = "missed key session";
+        } else if (c.failed && scores.length && Math.max(...scores) < 60) {
+          required.push({ libraryId: k.libraryId, reason: `${when} attempt scored under 60. Repeat it at the same level.` });
+          trigger = "failed key session";
+        }
       }
     }
     if (ctx.ctl - ctx.atl < -30) trigger = trigger || "form below -30";
@@ -318,7 +329,7 @@ export const handlers: Record<string, Handler> = {
     await d.store.setCursor("horizon_end", to);
     // A full re-plan doses every new key day from the levels as it plans; the nightly roll-forward
     // keeps days already planned, so it re-checks their doses (e.g. levels easing after a break).
-    if (!full) await d.store.enqueue("redose", {}, { dedupeKey: `redose:nightly:${today}` });
+    if (!full) await d.store.enqueue("redose", evening ? { evening: true } : {}, { dedupeKey: `redose:nightly:${today}` });
     // Check the Bolt after every re-plan, not just the first of the day.
     await d.store.enqueue("audit", {}, { dedupeKey: `audit:plan:${job.id}`, runAfter: (d.now ?? Date.now)() + 3 * 60_000 });
     // Only automatic rule changes notify: the rider already knows about changes they asked for,

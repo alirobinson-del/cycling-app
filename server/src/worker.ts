@@ -8,6 +8,9 @@ import { type Deps, runOne } from "./jobs";
 import { webPushNotifier } from "./notify";
 import { loadRider } from "./rider";
 import { SupabaseStore } from "./supabase-store";
+import { londonNow } from "./time";
+
+export { londonNow };
 
 export interface Env {
   SUPABASE_URL?: string;
@@ -19,25 +22,15 @@ export interface Env {
   CRON_SECRET?: string;
 }
 
-/** Local date and time in Europe/London. */
-export function londonNow(ms: number): { date: string; hour: number; minute: number } {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
-      .formatToParts(new Date(ms))
-      .map((p) => [p.type, p.value]),
-  );
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour), minute: Number(parts.minute) };
-}
-
 /** Scheduled jobs, deduplicated by key so a minute-by-minute cron only enqueues each once. */
 export async function enqueueScheduled(store: Pick<SupabaseStore, "enqueue">, ms: number) {
   const t = londonNow(ms);
-  // Poll every 10 minutes, all day, so late-evening rides are in before the morning plan.
+  // Poll every 10 minutes, all day, so rides are in before the evening plan.
   const slot = Math.floor(t.minute / 10) * 10;
   await store.enqueue("poll-activities", {}, { dedupeKey: `poll:${t.date}T${t.hour}:${slot}` });
-  // Plan once a day from 04:00, a few minutes after that slot's poll, so the adapt check sees
-  // every ride from yesterday.
-  if (t.hour >= 4) await store.enqueue("plan-horizon", {}, { dedupeKey: `plan:${t.date}`, runAfter: ms + 5 * 60_000 });
+  // Plan once a day at 20:00, a few minutes after that slot's poll, so tomorrow's session is
+  // settled the evening before (reviewing today's ride) rather than changing overnight.
+  if (t.hour >= 20) await store.enqueue("plan-horizon", { review: t.date }, { dedupeKey: `plan-eve:${t.date}`, runAfter: ms + 5 * 60_000 });
   // Bolt check every hour through the riding day (Intervals.icu and its Wahoo upload).
   if (t.hour >= 5 && t.hour <= 22) await store.enqueue("audit", {}, { dedupeKey: `audit:${t.date}:${t.hour}` });
 }

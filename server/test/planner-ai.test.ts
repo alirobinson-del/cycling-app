@@ -168,6 +168,43 @@ describe("adapt triggers in the nightly job", () => {
     expect(change.approvedBy).toBe("auto_rule");
     expect(change.rule).toBe("missed key session");
   });
+
+  async function evening(seed: (store: MemoryStore) => Promise<void>) {
+    const store = new MemoryStore();
+    await seed(store);
+    const llm = new FakeLlm([json(goodDays())]);
+    const d: Deps = {
+      store,
+      intervals: {} as IntervalsClient,
+      writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"],
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: () => ctx() }),
+      today: () => TODAY,
+      now: () => 0,
+      llm,
+    };
+    await store.enqueue("plan-horizon", { review: TODAY });
+    await runOne(d);
+    return { store, llm };
+  }
+  const key = (date: string) => ({ date, slot: "morning" as const, libraryId: "threshold-3x12", params: { reps: 2 }, reason: "", externalId: `coach-${date}-morning`, horizonState: "committed" as const, isKey: true, status: "planned" as const });
+
+  it("the 20:00 run reviews today's ride: a failed attempt re-plans tomorrow tonight", async () => {
+    const { store, llm } = await evening(async (s) => {
+      await s.replaceSessions(TODAY, TODAY, [key(TODAY)]);
+      s.ridesOn = async (date) => (date === TODAY ? [{ id: "r1", executionScore: 40 }] : []);
+    });
+    const sent = JSON.parse(llm.calls[0]![0]!.content as string);
+    expect(sent.required_sessions).toEqual([expect.objectContaining({ libraryId: "threshold-3x12", reason: expect.stringContaining("Today's attempt") })]);
+    expect((await store.changes()).at(-1)!.rule).toBe("failed key session");
+  });
+
+  it("the 20:00 run doesn't call today's key session missed (a late ride may not have synced), but does call yesterday's", async () => {
+    const quiet = await evening(async (s) => s.replaceSessions(TODAY, TODAY, [key(TODAY)]));
+    expect((await quiet.store.changes()).at(-1)?.rule).not.toBe("missed key session");
+    const y = addDays(TODAY, -1);
+    const missed = await evening(async (s) => s.replaceSessions(y, y, [key(y)]));
+    expect((await missed.store.changes()).at(-1)!.rule).toBe("missed key session");
+  });
 });
 
 describe("rebalance after a swap", () => {

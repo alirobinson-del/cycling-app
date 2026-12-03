@@ -570,6 +570,21 @@ describe("automatic progressive overload", () => {
     expect((await store.changes()).at(-1)!.rule).toBe("progression");
     expect(sent).toHaveLength(1);
   });
+
+  it("after 20:00 tomorrow is settled: a late level change leaves it, the evening plan's own re-check doesn't", async () => {
+    const tomorrow = addDays(TODAY, 1);
+    const run = async (payload: Record<string, unknown>) => {
+      const store = new MemoryStore();
+      store.levelState.vo2 = 6;
+      await store.replaceSessions(TODAY, addDays(TODAY, 13), [sess(tomorrow, "vo2-30-30", { sets: 2, reps: 8, on_pct: 120 })]);
+      const at2030 = Date.parse(`${TODAY}T20:30:00Z`); // GMT in winter
+      const d: Deps = { store, intervals: {} as IntervalsClient, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx }), today: () => TODAY, now: () => at2030 };
+      await handlers.redose!(job("redose", payload), d);
+      return (await store.sessionsBetween(tomorrow, tomorrow))[0]!.params;
+    };
+    expect(await run({ systems: ["vo2"] })).toEqual({ sets: 2, reps: 8, on_pct: 120 });
+    expect(await run({ evening: true })).not.toEqual({ sets: 2, reps: 8, on_pct: 120 });
+  });
 });
 
 describe("long-term use", () => {

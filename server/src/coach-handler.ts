@@ -13,7 +13,8 @@ import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider } from "./rider";
 import { SupabaseStore } from "./supabase-store";
-import { type Env, londonNow } from "./worker";
+import { londonNow } from "./time";
+import type { Env } from "./worker";
 
 /** Spec 6 spend cap for chat. */
 export const CHAT_LIMIT_GBP = 15;
