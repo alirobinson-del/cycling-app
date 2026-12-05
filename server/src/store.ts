@@ -101,6 +101,7 @@ export interface Store {
   levels(today?: string): Promise<Levels>;
   /** The level change already recorded for a date and system (a re-analysed day replaces it). */
   levelEntry(date: string, system: System): Promise<LevelEntry | null>;
+  levelEntries(from: string, to: string): Promise<LevelEntry[]>;
   saveLevel(entry: LevelEntry, levels: Levels): Promise<void>;
   /** Undo the level changes recorded for a date (e.g. the session wasn't what was ridden). */
   undoLevels(date: string): Promise<void>;
@@ -236,6 +237,9 @@ export class MemoryStore implements Store {
   }
   async levelEntry(date: string, system: System) {
     return this.levelLog.find((e) => e.date === date && e.system === system) ?? null;
+  }
+  async levelEntries(from: string, to: string) {
+    return this.levelLog.filter((e) => e.date >= from && e.date <= to);
   }
   async undoLevels(date: string) {
     for (const e of this.levelLog.filter((x) => x.date === date)) this.levelState[e.system] = e.before;

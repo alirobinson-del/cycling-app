@@ -526,6 +526,29 @@ describe("progression levels in the jobs", () => {
     expect(store.levelLog).toHaveLength(1);
   });
 
+  it("an RPE logged after the ride synced re-scores the level on the next poll, once, keeping later changes", async () => {
+    const store = new MemoryStore();
+    await keyDay(store);
+    store.levelState.threshold = 6;
+    await store.saveActivity({ intervalsId: "r1", date: TODAY, minutes: 70, tss: null, isCommute: false, hasPower: true, startLocal: `${TODAY}T08:00:00` });
+    const d = { ...deps(store, { r1: [...new Array(1200).fill(220), ...reps(4, 392), ...new Array(600).fill(200)] }), intervals: { activities: async () => [], streams: async () => ({ watts: [...new Array(1200).fill(220), ...reps(4, 392), ...new Array(600).fill(200)], heartrate: [] }) } as unknown as IntervalsClient };
+    await handlers.analyse!(job("analyse", { activityId: "r1", date: TODAY }), d);
+    const up = (await store.levels()).threshold;
+    expect(up).toBeGreaterThan(6);
+    store.levelState.vo2 = 7; // another system's later change is untouched
+    store.rpes.set("r1", 10); // far too hard: no progress, level drops
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    const down = (await store.levels()).threshold;
+    expect(down).toBeLessThan(6);
+    expect(store.levelLog[0]!.rpe).toBe(10);
+    expect((await store.levels()).vo2).toBe(7);
+    const jobs = await store.jobs();
+    expect(jobs.some((j) => j.kind === "redose" && (j.payload as { systems?: string[] }).systems?.includes("threshold"))).toBe(true);
+    expect(jobs.some((j) => j.kind === "debrief" && (j.payload as { quiet?: boolean }).quiet)).toBe(true);
+    await handlers["poll-activities"]!(job("poll-activities"), d); // nothing new: unchanged
+    expect((await store.levels()).threshold).toBe(down);
+  });
+
   it("a failed key session moves it down", async () => {
     const store = new MemoryStore();
     await keyDay(store);

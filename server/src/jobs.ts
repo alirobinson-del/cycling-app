@@ -72,6 +72,7 @@ export const handlers: Record<string, Handler> = {
       await d.store.markAlerted(m.date);
       await safeNotify(d, { title: "Ride hasn't synced", body: `Your ride on ${new Date(`${m.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })} hasn't reached Intervals.icu. Open the Wahoo app to sync it, or check the Intervals.icu connection.`, url: "/#today", tag: `sync-${m.date}` });
     }
+    await applyLateRpe(d);
   },
 
   /** Analyse a ride. A day can hold several rides (a split upload, a commute plus the session):
@@ -149,7 +150,7 @@ export const handlers: Record<string, Handler> = {
     const a = await d.store.analysis(activityId);
     if (!a) throw new Error(`No analysis for ${activityId} yet`);
     const plannedId = a.plannedExternalId ? ((await d.store.sessionsBetween(a.plannedExternalId.slice(6, 16), a.plannedExternalId.slice(6, 16))).find((s) => s.externalId === a.plannedExternalId)?.libraryId ?? null) : null;
-    const rpe = await d.store.rpeFor(activityId);
+    const rpe = await rpeOf(d, activityId, date);
     const monthStart = `${d.today().slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
     const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.debriefLlm ?? null);
@@ -442,28 +443,51 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
   }
 }
 
-/** Move the rider's level for the session's system. A re-analysed day (e.g. a second upload)
- * recomputes from the level before that day, so it never counts twice. */
+/** The rider's RPE for a ride: logged against the ride, or on the day's "done" mark. */
+async function rpeOf(d: Deps, activityId: string, date?: string): Promise<number | undefined> {
+  return (await d.store.rpeFor(activityId)) ?? (date ? (await d.store.rideMarks(date, date))[0]?.rpe ?? undefined : undefined);
+}
+
+/** Move the rider's level for the session's system. A re-scored day (a second upload, an RPE
+ * logged after the ride synced) recomputes from the level before that day, and moves the current
+ * level by the difference, so it never counts twice and keeps any later sessions' changes. */
 async function updateLevel(d: Deps, date: string, planned: StoredSession, activityId: string, facts: RideFacts) {
   const lvl = sessionLevel(planned.libraryId, planned.params);
   if (!lvl || !facts.hasPower) return;
+  const sys = lvl.system;
   const levels = await d.store.levels(d.today()); // eased off after a break, for "before"
   const stored = await d.store.levels(); // raw, for saving (decay is applied on read)
-  const prior = await d.store.levelEntry(date, lvl.system);
-  const before = prior ? prior.before : levels[lvl.system];
-  const rpe = (await d.store.rpeFor(activityId)) ?? (await d.store.rideMarks(date, date))[0]?.rpe ?? undefined;
+  const prior = await d.store.levelEntry(date, sys);
+  const before = prior ? prior.before : levels[sys];
+  const rpe = await rpeOf(d, activityId, date);
   const plannedS = durationS(buildSession(planned.libraryId, planned.params));
-  // The session score (0-10, x10) covers efforts, intensity and load for every kind of ride;
-  // rides without one (no plan match) fall back to time completed.
   // Progression is judged on what the session is for: the efforts on a key session, the time
   // ridden on an endurance one. Riding harder or longer than planned lowers the session score
   // but isn't a failure to progress (RPE still catches "far too hard").
   const isKey = Boolean(LIBRARY_BY_ID[planned.libraryId]?.isKey);
   const outcome = isKey && facts.scoreParts?.efforts !== undefined ? { score: Math.round(facts.scoreParts.efforts * 10) } : { completion: facts.durationS / plannedS };
-  const after = nextLevel(before, lvl.level, lvl.system, { ...outcome, ...(rpe ? { rpe } : {}) });
+  const after = nextLevel(before, lvl.level, sys, { ...outcome, ...(rpe ? { rpe } : {}) });
+  const now = prior ? Math.round(Math.min(10, Math.max(1, stored[sys] + after - prior.after)) * 10) / 10 : after;
   await d.store.saveLevel(
-    { date, system: lvl.system, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },
-    { ...stored, [lvl.system]: after },
+    { date, system: sys, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },
+    { ...stored, [sys]: now },
   );
-  if (Math.abs(after - levels[lvl.system]) >= 0.1) await d.store.enqueue("redose", { systems: [lvl.system], reason: `${SYSTEM_NAMES[lvl.system]} level ${after > levels[lvl.system] ? "up" : "down"} to ${after.toFixed(1)}` }, { dedupeKey: `redose:${date}:${lvl.system}:${after}` });
+  const was = prior ? stored[sys] : levels[sys];
+  if (Math.abs(now - was) >= 0.1) await d.store.enqueue("redose", { systems: [sys], reason: `${SYSTEM_NAMES[sys]} level ${now > was ? "up" : "down"} to ${now.toFixed(1)}` }, { dedupeKey: `redose:${date}:${sys}:${now}` });
+}
+
+/** RPE is usually logged after the ride has synced and moved the level, so re-score the last
+ * few days' sessions whose RPE has since been logged or changed (checked on every poll). */
+async function applyLateRpe(d: Deps) {
+  const today = d.today();
+  for (const e of await d.store.levelEntries(addDays(today, -3), today)) {
+    const rpe = await rpeOf(d, e.activityId, e.date);
+    if (rpe === undefined || rpe === e.rpe) continue;
+    const a = await d.store.analysis(e.activityId);
+    const planned = a?.plannedExternalId ? (await d.store.sessionsBetween(e.date, e.date)).find((s) => s.externalId === a.plannedExternalId) : undefined;
+    if (!a || !planned) continue;
+    await updateLevel(d, e.date, planned, e.activityId, a.facts);
+    // The debrief can now take the RPE into account; quietly, as the rider has already seen one.
+    await d.store.enqueue("debrief", { activityId: e.activityId, date: e.date, quiet: true }, { dedupeKey: `debrief:${e.activityId}:rpe:${rpe}` });
+  }
 }

@@ -208,9 +208,12 @@ export class SupabaseStore implements Store {
   }
 
   async levelEntry(date: string, system: System): Promise<LevelEntry | null> {
-    const r = this.check(await this.db.from("progression_log").select("*").eq("date", date).eq("system", system).maybeSingle()) as Row | null;
-    if (!r) return null;
-    return { date, system, activityId: r.activity_id as string, session: r.session as string, sessionLevel: Number(r.session_level), before: Number(r.before), after: Number(r.after), ...(r.score != null ? { score: r.score as number } : {}), ...(r.rpe != null ? { rpe: r.rpe as number } : {}) };
+    return (await this.levelEntries(date, date)).find((e) => e.system === system) ?? null;
+  }
+
+  async levelEntries(from: string, to: string): Promise<LevelEntry[]> {
+    const rows = this.check(await this.db.from("progression_log").select("*").gte("date", from).lte("date", to)) as Row[];
+    return rows.map((r) => ({ date: r.date as string, system: r.system as System, activityId: r.activity_id as string, session: r.session as string, sessionLevel: Number(r.session_level), before: Number(r.before), after: Number(r.after), ...(r.score != null ? { score: r.score as number } : {}), ...(r.rpe != null ? { rpe: r.rpe as number } : {}) }));
   }
 
   async undoLevels(date: string) {
