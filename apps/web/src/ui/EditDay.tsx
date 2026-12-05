@@ -1,5 +1,6 @@
-import { addDays, type Alternative, alternativesFor, buildSession, describeWorkout, type Fit, fitDay, LIBRARY_BY_ID, sessionTitle, summarise, weekStart } from "@coach/core";
-import { useCallback, useMemo, useState } from "react";
+import { addDays, buildSession, describeWorkout, type Fit, fitDay, LIBRARY_BY_ID, type MenuItem, rideMenu, sessionTitle, summarise, weekStart } from "@coach/core";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { rideOptions, type RideMenu } from "../coachApi";
 import { cue } from "../cue";
 import { type App, dayLabel, sessionName } from "../state";
 import { MinutesStepper, Segmented, Sheet } from "./Sheet";
@@ -23,8 +24,9 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   // overrides either way. (So opening the sheet never shows a change nobody made.)
   const startFill = Boolean(current?.params.extend_min);
   const [fillChoice, setFillChoice] = useState<boolean | null>(null);
-  const [picked, setPicked] = useState<Alternative | null>(null);
-  const [browse, setBrowse] = useState(false);
+  const [picked, setPicked] = useState<MenuItem | null>(null);
+  // A rest day: the ride list is open straight away (there is nothing planned to fit).
+  const [browse, setBrowse] = useState(!current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const close = useCallback(() => onClose(), [onClose]);
@@ -38,13 +40,12 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   const untouched = minutes === startMinutes && effort === 0 && !picked && (!curKey || fill === startFill);
   // Nothing changed: show what's planned. Otherwise fit the day to the new time and effort.
   const fit: Fit = picked
-    ? { libraryId: picked.libraryId, params: picked.params, minutes: picked.minutes, note: "Your choice." }
+    ? { libraryId: picked.libraryId, params: picked.params, minutes: picked.minutes, note: "Your choice. The rest of the week is rebalanced around it." }
     : untouched
       ? { libraryId: current?.libraryId ?? null, params: current?.params ?? {}, minutes: current ? Math.round(summarise(buildSession(current.libraryId, current.params)).minutes) : 0, note: "As planned." }
       : fitDay({ date, minutes, ...(current ? { current } : {}), others, ctx, levels: app.levels, weekType, effort, fill });
   const isKey = fit.libraryId ? Boolean(LIBRARY_BY_ID[fit.libraryId]?.isKey) : false;
   const w = fit.libraryId ? buildSession(fit.libraryId, fit.params) : null;
-  const alts = useMemo(() => (browse ? alternativesFor(date, [...others, ...(current ? [current] : [])], ctx, settings.ftp) : null), [browse, date, others, current, ctx, settings.ftp]);
   const changed = fit.libraryId !== (current?.libraryId ?? null) || JSON.stringify(fit.params) !== JSON.stringify(current?.params ?? {}) || minutes !== startMinutes;
 
   const save = async () => {
@@ -95,7 +96,7 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
           {w && <span className="mono small" style={{ color: "var(--text)" }}>{fit.minutes} min</span>}
         </div>
         {w && <Wave workout={w} height={34} animate={false} />}
-        <span className="small">{w ? describeWorkout(w, settings.ftp).headline : "No ride. Recovery is training too."}</span>
+        <span className="small">{w ? describeWorkout(w, settings.ftp).headline : current || !untouched ? "No ride. Recovery is training too." : "A rest day. To ride, pick one below, or change the time and a ride is fitted to it."}</span>
         {!untouched && <span className="small" style={{ color: "var(--info)" }}>{fit.note}</span>}
       </section>
 
@@ -113,27 +114,99 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
       )}
 
       <button className="expand-btn" aria-expanded={browse} onClick={() => { cue("tick"); setBrowse(!browse); }}>
-        Choose a different workout
+        Choose your ride
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
-      {browse && alts && (
-        <div className="option-list" role="radiogroup" aria-label="Other workouts">
-          {(["similar", "easier", "harder"] as const).flatMap((g) => alts[g].map((a) => ({ ...a, g }))).map((a) => {
-            const on = picked?.name === a.name && JSON.stringify(picked.params) === JSON.stringify(a.params);
-            return (
-              <button key={`${a.g}-${a.name}-${JSON.stringify(a.params)}`} role="radio" aria-checked={on} className="option press" onClick={() => { cue("tick"); setPicked(on ? null : a); }}>
-                <span className="radio" aria-hidden="true" />
-                <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={{ fontWeight: 600 }}>{a.name}</span>
-                  <span className="small">{a.headline}</span>
-                </span>
-                <span className="mono small" style={{ color: "var(--text)", flexShrink: 0 }}>{a.minutes ? `${a.minutes}m` : ""}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {browse && <RidePicker app={app} date={date} minutes={minutes} weekType={weekType} picked={picked} onPick={(x) => { cue("tick"); setPicked(x); }} />}
       {error && <span className="warn-text" role="alert">{error}</span>}
     </Sheet>
+  );
+}
+
+const GROUP_COLOURS: Record<string, string> = { recovery: "#9aa4b2", endurance: "#49c6f2", tempo: "#7bd88f", threshold: "#f5b841", vo2: "#f2665c", anaerobic: "#b48cf2" };
+const same = (a: MenuItem | null, b: MenuItem) => a?.libraryId === b.libraryId && JSON.stringify(a.params) === JSON.stringify(b.params);
+
+/** Every ride in the library for this day, grouped by what it trains and sized to your level and
+ * the time you have. Rides that can't go on this day are greyed out with the reason. */
+function RidePicker({ app, date, minutes, weekType, picked, onPick }: { app: App; date: string; minutes: number; weekType: Parameters<typeof rideMenu>[0]["weekType"]; picked: MenuItem | null; onPick: (x: MenuItem | null) => void }) {
+  const { derived, settings } = app;
+  const [menu, setMenu] = useState<RideMenu | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [filter, setFilter] = useState("all");
+  const [showBlocked, setShowBlocked] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setFailed(null);
+    const local = () => rideMenu({ date, minutes, plan: derived.horizon.flatMap((d) => d.sessions), ctx: derived.ctx, ftp: settings.ftp, levels: app.levels, weekType });
+    if (!derived.fromServer) {
+      setMenu(local());
+      return;
+    }
+    // Wait for the time stepper to settle before asking the server.
+    const t = setTimeout(() => {
+      rideOptions(date, minutes)
+        .then((r) => live && setMenu(r.groups))
+        .catch((e: unknown) => live && (setFailed(e instanceof Error ? e.message : "Couldn't load the rides."), setMenu(local())));
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [date, minutes, derived, settings.ftp, app.levels, weekType]);
+
+  if (!menu) return <span className="small" aria-live="polite">Loading rides…</span>;
+  const blockedCount = menu.reduce((t, g) => t + g.items.filter((i) => i.blocked).length, 0);
+  const groups = menu.filter((g) => filter === "all" || g.id === filter).map((g) => ({ ...g, items: g.items.filter((i) => showBlocked || !i.blocked || i.current) })).filter((g) => g.items.length > 0);
+  return (
+    <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div className="menu-filter" role="group" aria-label="Ride type">
+        <button className="chip press" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All</button>
+        {menu.map((g) => (
+          <button key={g.id} className="chip press" aria-pressed={filter === g.id} onClick={() => setFilter(filter === g.id ? "all" : g.id)}>
+            <span className="dot" style={{ width: 8, height: 8, borderRadius: 4, background: GROUP_COLOURS[g.id] }} aria-hidden="true" />
+            {g.label}
+            <span className="seg-count">{g.items.filter((i) => !i.blocked).length}</span>
+          </button>
+        ))}
+      </div>
+      {failed && <span className="small">Showing rides worked out on this phone ({failed}).</span>}
+      {groups.length === 0 && <span className="small">Nothing in this group fits {minutes} min on this day. Add time above, or show the unavailable rides to see why.</span>}
+      <div className="option-list" role="radiogroup" aria-label="Rides">
+        {groups.map((g) => (
+          <div key={g.id} className="menu-group">
+            <div className="menu-group-head">
+              <span className="dot" style={{ background: GROUP_COLOURS[g.id] }} aria-hidden="true" />
+              <span style={{ fontWeight: 700 }}>{g.label}</span>
+              <span className="small">{g.blurb}</span>
+            </div>
+            {g.items.map((a) => {
+              const on = same(picked, a);
+              return (
+                <button key={`${a.libraryId}-${JSON.stringify(a.params)}`} role="radio" aria-checked={on} aria-disabled={Boolean(a.blocked) || a.current} disabled={Boolean(a.blocked) || a.current} className="option press" onClick={() => onPick(on ? null : a)}>
+                  <span className="radio" aria-hidden="true" />
+                  <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+                    <span style={{ fontWeight: 600, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                      {a.name}
+                      {a.isKey && <span className="pill key">Key</span>}
+                      {a.current && <span className="pill">Planned</span>}
+                    </span>
+                    <span className="small clamp">{a.blocked ?? a.headline}</span>
+                  </span>
+                  <span className="mono small" style={{ color: "var(--text)", flexShrink: 0, textAlign: "right" }}>
+                    {a.minutes}m<br />
+                    <span className="small">{a.tss} TSS</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      {blockedCount > 0 && (
+        <button className="link-btn" style={{ alignSelf: "flex-start" }} onClick={() => setShowBlocked(!showBlocked)}>
+          {showBlocked ? "Hide unavailable rides" : `Show ${blockedCount} unavailable ${blockedCount === 1 ? "ride" : "rides"} and why`}
+        </button>
+      )}
+    </section>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { range } from "../src/dates";
+import { addDays, range } from "../src/dates";
 import type { SkeletonWeek } from "../src/skeleton";
 import { type ActualDay, type PlannedSessionInput, validate, type ValidationContext } from "../src/validator";
 
@@ -130,6 +130,16 @@ describe("validator", () => {
     const c = ctx({ history: history(720) });
     for (const d of range(TODAY, 7)) c.availability[d] = 300;
     expect(rules(validate(p, c))).toContain(11);
+  });
+
+  it("rule 11: estimated days (rides never synced) don't count towards the 12 h", () => {
+    // Planning from Wednesday: Monday and Tuesday were estimated at 4 h each, the rest is 6 h.
+    const wed = addDays(TODAY, 2);
+    const p = range(wed, 5).map((d) => s(d, "z2-endurance", { minutes: 72 }));
+    const est = range(TODAY, 2).map((date) => ({ date, minutes: 240, tss: 180, hadKey: false, estimated: true }));
+    const c = ctx({ today: wed, history: [...history(720), ...est] });
+    for (const d of range(TODAY, 7)) c.availability[d] = 300;
+    expect(rules(validate(p, c))).not.toContain(11);
   });
 
   it("rule 12: an active health flag blocks key sessions until cleared", () => {

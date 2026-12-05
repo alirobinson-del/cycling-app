@@ -3,6 +3,10 @@
 
 import { describeWorkout } from "./describe";
 import { buildSession, LIBRARY, resolveParams, sessionTitle } from "./library";
+import { type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
+import { fitRamp } from "./fitday";
+import { addDays, weekStart } from "./dates";
+import type { WeekType } from "./types";
 import { summarise } from "./metrics";
 import type { Params } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
@@ -100,4 +104,114 @@ export function alternativesFor(
     ],
     harder: pick(groups.harder, (a) => -a.tss), // biggest stimulus first
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The full ride menu for Edit day: every session in the library, grouped by what it trains, each
+// sized to the rider's level and the time they have, and marked as available or not (and why).
+
+export type MenuGroupId = "recovery" | "endurance" | "tempo" | "threshold" | "vo2" | "anaerobic";
+export const MENU_GROUPS: { id: MenuGroupId; label: string; blurb: string }[] = [
+  { id: "recovery", label: "Recovery", blurb: "Very easy spins" },
+  { id: "endurance", label: "Endurance", blurb: "Zone 2 and long rides" },
+  { id: "tempo", label: "Tempo & sweet spot", blurb: "Steady, comfortably hard" },
+  { id: "threshold", label: "Threshold & race pace", blurb: "Raise FTP" },
+  { id: "vo2", label: "VO2max", blurb: "Hard 30 s to 6 min reps" },
+  { id: "anaerobic", label: "Anaerobic & sprints", blurb: "Short, maximal" },
+];
+
+export interface MenuItem {
+  libraryId: string;
+  params: Params;
+  name: string;
+  headline: string;
+  minutes: number;
+  tss: number;
+  isKey: boolean;
+  current: boolean;
+  /** Undefined when it can be picked; otherwise why not, in plain words. */
+  blocked?: string;
+}
+
+export interface MenuInput {
+  date: string;
+  /** Time the rider has that day. */
+  minutes: number;
+  plan: PlannedSessionInput[];
+  ctx: ValidationContext;
+  ftp: number;
+  levels: Levels;
+  weekType: WeekType;
+}
+
+const groupOf = (es: string): MenuGroupId | null =>
+  es === "recovery" ? "recovery" : es === "endurance" ? "endurance" : es === "tempo" ? "tempo" : es === "threshold" || es === "race_pace" ? "threshold" : es === "vo2" ? "vo2" : es === "anaerobic" || es === "sprint" ? "anaerobic" : null;
+
+/** Rule messages in the rider's terms (the validator's wording is for the planner). */
+function plainReason(f: { rule: number; message: string }): string {
+  switch (f.rule) {
+    case 2: return "Your form is too low for more load right now";
+    case 3: return "This week already has its hard sessions";
+    case 7: return "Hard session the day before or after";
+    case 8: return "Too close to a leg day at the gym";
+    case 12: return "Not while a health flag is on";
+    case 6: return "Would take this week over its safe volume";
+    case 9: case 10: return "Too much for a recovery or taper week";
+    case 11: return "This week needs one ride of 3 h or more";
+    case 5: return "This week would have no easy day";
+    default: return f.message;
+  }
+}
+
+/** Parameters for a session on this day: key sessions at the rider's level within the time;
+ * time-based rides filling the time (to the session's limits); others at their default. */
+function sizeFor(id: string, minutes: number, levels: Levels, weekType: WeekType): Params {
+  const e = LIBRARY.find((x) => x.id === id)!;
+  const sys = systemOf(e.energySystem);
+  if (e.isKey && sys) return paramsForLevel(id, targetLevel(levels[sys], weekType), minutes) ?? resolveParams(e, {});
+  const p = e.params.minutes;
+  const def = resolveParams(e, {});
+  if (p && Object.keys(e.params).length === 1) return { minutes: Math.max(p.min, Math.min(p.max, Math.floor(minutes / 15) * 15)) };
+  return def;
+}
+
+/** The plan with the rider's ride on its day. A ride that leaves this week shorter can push next
+ * week over the 10% ramp cap; the later weeks' easy rides are trimmed to fit (as the rebalance
+ * after a swap would), so that never blocks the rider's choice. */
+export function withRide<T extends PlannedSessionInput>(others: T[], ride: T | null, ctx: ValidationContext): T[] {
+  const plan = ride ? [...others, ride] : [...others];
+  const day = ride?.date ?? null;
+  if (!day) return plan;
+  const later = plan.map((s) => s.date).filter((d) => d > addDays(weekStart(day), 6));
+  return later.length ? fitRamp(plan, ctx, later) : plan;
+}
+
+export function rideMenu(input: MenuInput): { id: MenuGroupId; label: string; blurb: string; items: MenuItem[] }[] {
+  const { date, minutes, plan, ftp } = input;
+  const ctx = { ...input.ctx, availability: { ...input.ctx.availability, [date]: minutes } };
+  const current = plan.find((s) => s.date === date);
+  const others = plan.filter((s) => s.date !== date);
+  const slot = current?.slot ?? "morning";
+  const items = new Map<MenuGroupId, MenuItem[]>();
+  for (const e of LIBRARY) {
+    if (e.energySystem === "test" || e.id === "openers") continue;
+    const g = groupOf(e.energySystem);
+    if (!g) continue;
+    const isCurrent = current?.libraryId === e.id;
+    const params = isCurrent ? current!.params : sizeFor(e.id, minutes, input.levels, input.weekType);
+    const w = buildSession(e.id, params);
+    const load = summarise(w);
+    let blocked: string | undefined;
+    if (load.minutes > minutes + 0.5) blocked = `Needs ${Math.ceil(load.minutes)} min`;
+    else {
+      const fail = validate(withRide(others, { date, slot, libraryId: e.id, params }, ctx), ctx).findings.find((f) => f.severity === "fail");
+      if (fail) blocked = plainReason(fail);
+    }
+    const d = describeWorkout(w, ftp);
+    const item: MenuItem = { libraryId: e.id, params, name: sessionTitle(e.id, params), headline: d.headline, minutes: Math.round(load.minutes), tss: Math.round(load.tss), isKey: e.isKey, current: isCurrent, ...(blocked ? { blocked } : {}) };
+    items.set(g, [...(items.get(g) ?? []), item]);
+  }
+  // Available first, then shortest; the planned session at the top of its group.
+  const order = (a: MenuItem, b: MenuItem) => Number(b.current) - Number(a.current) || Number(Boolean(a.blocked)) - Number(Boolean(b.blocked)) || a.minutes - b.minutes;
+  return MENU_GROUPS.map((g) => ({ ...g, items: (items.get(g.id) ?? []).sort(order) })).filter((g) => g.items.length > 0);
 }

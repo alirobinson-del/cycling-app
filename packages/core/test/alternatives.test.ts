@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { alternativesFor } from "../src/alternatives";
+import { alternativesFor, rideMenu } from "../src/alternatives";
+import { DEFAULT_LEVELS } from "../src/progression";
+import { validate } from "../src/validator";
 import { addDays, range } from "../src/dates";
 import { buildSkeleton } from "../src/skeleton";
 import type { PlannedSessionInput, ValidationContext } from "../src/validator";
@@ -48,5 +50,34 @@ describe("alternativesFor", () => {
   it("offers harder key sessions on a day where they're allowed", () => {
     const sat = alternativesFor(addDays(TODAY, 3), plan, ctx, 390);
     expect(sat.harder.some((a) => a.isKey)).toBe(true);
+  });
+});
+
+describe("rideMenu (Edit day: every ride, grouped)", () => {
+  const day = addDays(TODAY, 2);
+  const menu = rideMenu({ date: day, minutes: 90, plan, ctx, ftp: 390, levels: DEFAULT_LEVELS, weekType: "base" });
+  const items = menu.flatMap((g) => g.items);
+
+  it("lists the whole library in groups, with the planned ride marked", () => {
+    expect(menu.map((g) => g.id)).toEqual(["recovery", "endurance", "tempo", "threshold", "vo2", "anaerobic"]);
+    expect(items.length).toBeGreaterThan(40);
+    expect(items.filter((i) => i.current).map((i) => i.libraryId)).toEqual(["z2-endurance"]);
+  });
+
+  it("everything offered can be saved, and what can't says why", () => {
+    for (const i of items.filter((x) => !x.blocked && !x.current)) {
+      expect(i.minutes).toBeLessThanOrEqual(90);
+      const others = plan.filter((s) => s.date !== day);
+      expect(validate([...others, { date: day, slot: "morning", libraryId: i.libraryId, params: i.params }], { ...ctx, availability: { ...ctx.availability, [day]: 90 } }).ok).toBe(true);
+    }
+    // The day after the threshold session: key sessions are blocked, in plain words.
+    expect(items.find((i) => i.libraryId === "vo2-5x4")?.blocked).toBe("Hard session the day before or after");
+    expect(items.some((i) => i.blocked?.startsWith("Needs "))).toBe(true);
+  });
+
+  it("time-based rides fill the time you have", () => {
+    expect(items.find((i) => i.libraryId === "z2-endurance" && !i.current)).toBeUndefined(); // the planned one stands for it
+    const menu2 = rideMenu({ date: addDays(TODAY, 3), minutes: 90, plan, ctx, ftp: 390, levels: DEFAULT_LEVELS, weekType: "base" });
+    expect(menu2.flatMap((g) => g.items).find((i) => i.libraryId === "z2-endurance")!.minutes).toBe(90);
   });
 });

@@ -1,7 +1,7 @@
 // coach-chat Edge Function logic: authenticates the rider, runs a chat turn or accepts/keeps a
 // proposal, and stores the conversation. Chat history is kept verbatim (tool turns included).
 
-import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession } from "@coach/core";
+import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart, withRide } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -91,7 +91,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "resend" | "ftp" | "replan" | "progress" | "test-push"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -258,6 +258,17 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   }
 
   // One-tap swap from the ride carousel: validated and committed like any other change.
+  // Edit day's ride menu, judged on the server's own view of the plan (the same one the swap is
+  // checked against), so everything offered can be saved.
+  if (body.action === "options" && body.date) {
+    const t = today();
+    const rider = await deps.rider();
+    const ctx = rider.ctx(t);
+    const plan = (await store.sessionsBetween(t, addDays(t, 13))).filter((x) => x.status === "planned").map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params }));
+    const minutes = Math.max(0, Math.min(600, Math.round(body.minutes ?? ctx.availability[body.date] ?? 0)));
+    const weekType = rider.skeleton.find((w) => w.start === weekStart(body.date!))?.type ?? "base";
+    return json({ ok: true, minutes, groups: rideMenu({ date: body.date, minutes, plan, ctx, ftp: rider.ftp, levels: await store.levels(t), weekType }) });
+  }
   if (body.action === "swap" && body.date) {
     const t = today();
     const to = addDays(t, 13);
@@ -266,8 +277,9 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const current = (await store.sessionsBetween(t, to)).filter((x) => x.status !== "swapped");
     const kept = current.filter((x) => x.date !== body.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
     const slot = current.find((x) => x.date === body.date)?.slot ?? "morning";
-    const plan = body.libraryId ? [...kept, { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: RIDER_SWAP_REASON }] : kept;
-    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider", ftp: rider.ftp });
+    const ctx = rider.ctx(t);
+    const plan = withRide(kept, body.libraryId ? { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: RIDER_SWAP_REASON } : null, ctx);
+    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx, reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider", ftp: rider.ftp });
     if (r.ok) {
       // Rebalance the following days now, while the rider waits, so the plan updates instantly.
       // If Claude is slow or fails, the background job finishes it and notifies.

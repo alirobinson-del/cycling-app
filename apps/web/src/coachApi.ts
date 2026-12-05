@@ -1,4 +1,5 @@
 // Calls to the coach-chat Edge Function and reads of the stored conversation.
+import type { MenuItem } from "@coach/core";
 import { supabase } from "./remote";
 
 export interface ProposalCard {
@@ -46,6 +47,10 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 export const sendMessage = (text: string) => call<{ text: string; proposals: ProposalCard[]; unmatched: string[]; warning?: string }>({ action: "message", text });
 export const acceptCard = (proposalId: number) => call<{ ok: boolean; message?: string }>({ action: "accept", proposalId });
 export const keepCard = (proposalId: number) => call<{ ok: boolean }>({ action: "keep", proposalId });
+
+export type RideMenu = { id: string; label: string; blurb: string; items: MenuItem[] }[];
+/** Every ride for a day, grouped and judged on the server (so anything offered can be saved). */
+export const rideOptions = (date: string, minutes: number) => call<{ ok: boolean; minutes: number; groups: RideMenu }>({ action: "options", date, minutes });
 
 export const swapRide = (date: string, libraryId: string | null, params: Record<string, number>) => call<{ ok: boolean; message?: string; rebalancing?: boolean; rebalanced?: string[]; summary?: string }>({ action: "swap", date, libraryId, params });
 

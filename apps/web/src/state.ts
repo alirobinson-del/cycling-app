@@ -301,8 +301,12 @@ export function useApp() {
       const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
       const ctx = { ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes ?? derived.ctx.availability[date] ?? 0 } };
       const trial = libraryId ? [...others, { date, slot: cur?.slot ?? ("morning" as const), libraryId, params }] : others;
-      const r = validate(trial, ctx);
-      if (!r.ok) return { error: r.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule." };
+      // The server judges against the real history; this phone only knows the plan, so it only
+      // checks when it is working on its own.
+      if (!derived.fromServer) {
+        const r = validate(trial, ctx);
+        if (!r.ok) return { error: r.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule." };
+      }
       if (derived.fromServer) {
         try {
           const res = await swapRide(date, libraryId, params);

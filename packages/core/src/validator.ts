@@ -275,8 +275,10 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     if (sk.type === "recovery" && mins > refMinutes * 0.7 + 1) fail(9, `Recovery week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 70%)`, ws);
     if (sk.type === "taper" && mins > refMinutes * 0.6 + 1) fail(10, `Taper week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 60%)`, ws);
 
-    // Rule 11: long ride when the week is 12 h or more.
-    if (LOADING.includes(sk.type) && fullyKnown && mins >= 12 * 60) {
+    // Rule 11: long ride when the week is 12 h or more. Only real riding counts: estimated days
+    // (rides Intervals.icu never saw) can't have held a long ride, so they can't demand one.
+    const knownMins = weekDays.reduce((t, d) => t + (estimated(d) ? 0 : minutesOn(d)), 0);
+    if (LOADING.includes(sk.type) && fullyKnown && knownMins >= 12 * 60) {
       const longest = Math.max(...weekDays.map((d) => days.get(d)?.load.minutes ?? hist.get(d)?.minutes ?? 0));
       if (longest < 180) fail(11, "12 h+ week without a ride of 3 h or more", ws);
     }

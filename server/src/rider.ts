@@ -82,7 +82,8 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     const restDow = week.indexOf(Math.min(...week));
     const perDay = (untrackedHours * 60) / 6;
     for (const d of range(addDays(today, -28), 28)) {
-      if (byDay.has(d) || dow(d) === restDow) continue;
+      // Not on the usual rest day, or a day the rider set to no riding (they really rested).
+      if (byDay.has(d) || dow(d) === restDow || availability[d] === 0) continue;
       byDay.set(d, { minutes: perDay, tss: (perDay / 60) * 45 });
       estimatedDays.add(d);
     }
