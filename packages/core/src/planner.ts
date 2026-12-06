@@ -363,6 +363,38 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       if (!added) break;
     }
 
+    // 3. Volume: the week lands near its target hours, as TrainerRoad's Plan Builder sets a
+    // weekly volume for every week of the plan (and the evidence review's 10-15 h for this goal).
+    // The long ride grows towards the week's long-ride length first (Dynamic Endurance), then the
+    // other endurance rides by 15 minutes, never past the day's time, the long ride, or any rule.
+    // Days already ridden this week count. (Done before tempo, which keeps a ride's length.)
+    const targetMin = week.targetHours * 60;
+    const done = ctx.history.filter((h) => inWeek(h.date) && h.date < ctx.today).reduce((t, h) => t + h.minutes, 0);
+    for (let guard = 0; guard < 16; guard++) {
+      const days = plan.filter((s) => inWeek(s.date) && s.date >= ctx.today);
+      const total = done + days.reduce((t, s) => t + minutesOf(s.libraryId, s.params), 0);
+      if (total >= targetMin - 20) break;
+      const longest = Math.max(0, ...days.map((s) => minutesOf(s.libraryId, s.params)));
+      const stretchable = days
+        .filter((s) => changeable(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && s.libraryId !== "recovery-spin" && typeof s.params.minutes === "number")
+        .sort((a, b) => minutesOf(b.libraryId, b.params) - minutesOf(a.libraryId, a.params));
+      const before = failKeys(plan, ctx);
+      let grew = false;
+      for (const day of stretchable) {
+        const mins = minutesOf(day.libraryId, day.params);
+        const cap = Math.min(ctx.availability[day.date] ?? 0, mins === longest ? Math.max(week.longRideMin ?? 180, mins) : longest - 15);
+        if (mins + 15 > cap) continue;
+        const grown = { ...day, params: { ...day.params, minutes: day.params.minutes! + 15 } };
+        const trial = plan.map((s) => (s === day ? grown : s));
+        if (noWorse(trial, before, ctx)) {
+          plan = trial;
+          grew = true;
+          break;
+        }
+      }
+      if (!grew) break;
+    }
+
     // 2. Middle-intensity riding: a week with almost none gets tempo (a tempo finish on the long
     // ride first, then a tempo ride), never the day before a quality session, until the week is
     // near its share (at most two changes).

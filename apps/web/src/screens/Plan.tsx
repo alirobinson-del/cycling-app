@@ -1,4 +1,4 @@
-import { buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { blockOf, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
 import { Wave } from "../ui/Wave";
@@ -32,6 +32,57 @@ export function Plan({ app }: { app: App }) {
   return <Horizon app={app} open={setView} />;
 }
 
+const PHASE_COLOUR = (t: string) => (t === "recovery" || t === "taper" || t === "race" ? "var(--line-2)" : t === "base" ? "var(--z2)" : t === "build" ? "var(--z4)" : "var(--z5)");
+const PHASE_NAME: Record<string, string> = { base: "Base", build: "Build", specialty: "Race-specific", recovery: "Easier week", taper: "Taper", race: "Race week" };
+const hrs = (m: number) => `${Math.round(m / 6) / 10} h`;
+
+/** The whole block at a glance (like TrainerRoad's plan calendar): each week's phase, target
+ * hours and long ride, with the hours planned so far for the weeks in the 14-day plan. */
+function BlockOutlook({ app }: { app: App }) {
+  const { derived } = app;
+  const [open, setOpen] = useState(false);
+  const block = blockOf(derived.skeleton, derived.today);
+  const ahead = block.filter((w) => w.start >= weekStart(derived.today));
+  if (ahead.length === 0) return null;
+  const planned = (ws: string) => derived.horizon.filter((d) => weekStart(d.date) === ws).flatMap((d) => d.sessions).reduce((t, s) => t + summarise(buildSession(s.libraryId, s.params)).minutes, 0);
+  const inHorizon = (ws: string) => derived.horizon.some((d) => weekStart(d.date) === ws);
+  const shown = open ? ahead : ahead.slice(0, 3);
+  const max = Math.max(...block.map((w) => w.targetHours));
+  return (
+    <div className="card">
+      <div className="section-head">
+        <span className="section-title">Your block, week by week</span>
+        <span className="small">week {ahead[0]!.weekNo} of {block.length}</span>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {shown.map((w) => {
+          const p = inHorizon(w.start) ? planned(w.start) : null;
+          const current = w.start === weekStart(derived.today);
+          return (
+            <div key={w.weekNo} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4 }}>
+              <span style={{ fontSize: 14, fontWeight: 600 }}>
+                Week {w.weekNo} · <span style={{ color: PHASE_COLOUR(w.type) === "var(--line-2)" ? "var(--muted)" : PHASE_COLOUR(w.type) }}>{PHASE_NAME[w.type] ?? w.type}</span>
+              </span>
+              <span className="mono small" style={{ textAlign: "right" }}>{w.targetHours} h target</span>
+              <div style={{ gridColumn: "1 / -1", position: "relative", height: 8, borderRadius: 4, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`Week ${w.weekNo}: target ${w.targetHours} hours${p !== null ? `, ${hrs(p)} planned` : ""}`}>
+                <div style={{ position: "absolute", inset: 0, width: `${(w.targetHours / max) * 100}%`, background: PHASE_COLOUR(w.type), opacity: 0.35 }} />
+                {p !== null && <div className="arrive" style={{ position: "absolute", inset: 0, width: `${Math.min(100, (p / 60 / max) * 100)}%`, background: PHASE_COLOUR(w.type) }} />}
+              </div>
+              <span className="small" style={{ gridColumn: "1 / -1" }}>
+                {w.keyDefault} key session{w.keyDefault === 1 ? "" : "s"} · long ride {hrs(w.longRideMin ?? 180)}
+                {p !== null ? ` · ${hrs(p)} planned${current ? " from today" : ""}` : ""}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {ahead.length > 3 && (
+        <button className="btn press" style={{ minHeight: 40 }} onClick={() => { cue("tick"); setOpen(!open); }}>{open ? "Show less" : `Show all ${ahead.length} weeks`}</button>
+      )}
+    </div>
+  );
+}
+
 const ZONE_COLOURS = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "var(--z5)", "var(--z5)", "var(--z5)"];
 
 function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "event" | "setup-menu") => void }) {
@@ -57,6 +108,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           {msg ?? <><span style={{ color: "var(--info)", fontWeight: 600 }}>{auto!.rule === "rebalance after swap" ? "Rebalanced after your change" : `Adjusted: ${auto!.rule}`}</span> · {auto!.reason}</>}
         </div>
       )}
+      <BlockOutlook app={app} />
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {derived.horizon.map((d, i) => {
           const s = d.sessions[0];

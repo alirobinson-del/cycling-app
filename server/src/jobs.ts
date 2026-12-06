@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate,
+import { addDays, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
 } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -41,7 +41,39 @@ const shortDay = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("e
 
 export type Handler = (job: Job, d: Deps) => Promise<void>;
 
+export interface SwapRequest {
+  date: string;
+  /** Absent: make the day a rest day. */
+  libraryId?: string;
+  params?: Record<string, number>;
+}
+
+/** The rider's own change to one day (Edit day, or asked for through the coach): kept through
+ * every re-plan, today included. Returns the commit result and what the rebalance needs. */
+export async function riderSwap(d: Deps, body: SwapRequest) {
+  const t = d.today();
+  const to = addDays(t, 13);
+  if (body.date < t || body.date > to) return { ok: false as const, message: "That day isn't in the current plan." };
+  const rider = await d.rider();
+  const current = (await d.store.sessionsBetween(t, to)).filter((x) => x.status !== "swapped");
+  const kept = current.filter((x) => x.date !== body.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
+  const slot = current.find((x) => x.date === body.date)?.slot ?? "morning";
+  const ctx = rider.ctx(t);
+  const plan = withRide(kept, body.libraryId ? { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: RIDER_SWAP_REASON } : null, ctx);
+  const r = await commitPlanChange(d.store, d.writer, { plan, from: t, to, ctx, reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider", ftp: rider.ftp });
+  if (!r.ok) return { ok: false as const, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message };
+  const was = current.find((x) => x.date === body.date);
+  const payload: RebalancePayload = { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : null };
+  return { ok: true as const, payload };
+}
+
 export const handlers: Record<string, Handler> = {
+  /** A rider's change queued from outside the app (e.g. by the coach on the rider's word). */
+  swap: async (job, d) => {
+    const r = await riderSwap(d, job.payload as unknown as SwapRequest);
+    if (!r.ok) throw new Error(r.message);
+    await rebalanceAfterSwap(d, r.payload, { notify: true });
+  },
   /** Spec 4.2: the guaranteed path. List rides since the cursor and queue an analysis for each new one. */
   async "poll-activities"(_job, d) {
     const today = d.today();

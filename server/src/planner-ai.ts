@@ -70,7 +70,8 @@ The aim is the rider's best long-term improvement: progressive overload, enough 
 How to plan (from the evidence review the app is built on):
 - Mostly easy riding (75-85% of time below the first threshold): pyramidal in base, moving towards polarised before racing (Rosenblat 2025; Filipas 2022). Base weeks include a controlled middle of about 5-10% of the week at tempo, as a tempo ride or a tempo finish to the long ride; build and specialty weeks keep the middle small. Time between 76% and 95% of FTP stays at or under 25% of the week.
 - Key sessions: each week's keyDefault in block_weeks. Two is the evidence default (Seiler 2013; Sylta 2016): one longer threshold interval session (4 × 8, 3 × 12, 2 × 15, 4 × 16) and one short VO2 interval session (30/15s, 40/20s, 5 × 4). Three only where keyDefault says so, a short overload in build (Rønnestad 2014/2020); 1 in recovery weeks. From build, the long ride can be one of them, with late efforts for durability (Spragg 2022). Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
-- Weekly hours: plan close to the block's target for the week, using the rider's available time.
+- The whole block, not just this fortnight (as TrainerRoad's Plan Builder lays out a plan): block_outlook lists every remaining week of the block with its phase, target hours, key sessions and long-ride length. Plan these 14 days as the next steps of that arc. Each week's riding (what this_week_so_far shows already ridden, plus what you plan) lands within about half an hour of its target_hours where the rider's time allows; add time to endurance rides rather than intensity to get there.
+- Long ride: about the week's long_ride_min, which grows by 15 minutes each loading week (Dynamic Endurance) within 3-5 hours, and is shorter in recovery weeks.
 - At least one rest day, or a day of 45 minutes or less of recovery riding, every calendar week.
 - Weekly hours follow the block's target for that week, but a loading week is never more than 10% above the previous loading week's hours (last_28_days shows recent weeks). Every session must fit the minutes available that day.
 - Long ride of 3 to 5 hours when the week is 12 hours or more.
@@ -194,6 +195,8 @@ function userMessage(r: PlanRequest, open: string[]): string {
       gym_days: r.ctx.gymDays.filter((g) => g.date >= addDays(r.today, -2) && g.date <= dates.at(-1)!),
       events: r.ctx.events.filter((e) => e.date >= r.today && e.date <= dates.at(-1)!),
       block_weeks: weeks,
+      block_outlook: r.skeleton.filter((w) => w.start >= weekStart(r.today) && (w.blockNo ?? 1) === (weeks[0]?.blockNo ?? 1)).map((w) => ({ week: w.weekNo, start: w.start, phase: w.type, target_hours: w.targetHours, key_sessions: w.keyDefault, long_ride_min: w.longRideMin })),
+      this_week_so_far: { minutes_ridden: Math.round(r.ctx.history.filter((h) => h.date >= weekStart(r.today) && h.date < r.today).reduce((t, h) => t + h.minutes, 0)), target_hours: weeks[0]?.targetHours },
       health: r.ctx.healthFlags.filter((f) => !f.clearedAt).map((f) => f.kind),
       last_28_days: hist.map((h) => ({ date: h.date, minutes: Math.round(h.minutes), tss: Math.round(h.tss), key: h.hadKey })),
       recent_debriefs: r.recentDebriefs ?? [],

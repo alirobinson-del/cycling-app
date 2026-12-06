@@ -183,3 +183,32 @@ describe("evidence-led quality sessions", () => {
     for (const k of keys) expect(LIBRARY_BY_ID[k.libraryId]!.evidenceGrade, k.libraryId).not.toBe("weak");
   });
 });
+
+describe("plan-wide volume (Plan Builder style)", () => {
+  it("the long ride grows 15 min a loading week, within 3-5 h and a third of the week", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 14 });
+    const loading = sk.filter((w) => ["base", "build", "specialty"].includes(w.type));
+    for (let i = 1; i < loading.length; i++) expect(loading[i]!.longRideMin!).toBeGreaterThanOrEqual(loading[i - 1]!.longRideMin!);
+    for (const w of loading) {
+      expect(w.longRideMin!).toBeGreaterThanOrEqual(150);
+      expect(w.longRideMin!).toBeLessThanOrEqual(Math.max(150, 14 * 60 * 0.32));
+    }
+    for (const w of sk.filter((x) => x.type === "recovery")) expect(w.longRideMin!).toBeLessThanOrEqual(150);
+  });
+
+  it("a short week is filled towards its target hours with longer endurance rides", async () => {
+    const { strengthenWeeks } = await import("../src/planner");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const w = sk[0]!;
+    const c = ctx(w.start, sk, { availability: Object.fromEntries(range(w.start, 7).map((d, i) => [d, i >= 5 ? 240 : 120])) });
+    const s = (d: number, libraryId: string, params: Record<string, number> = {}) => ({ date: addDays(w.start, d), slot: "morning" as const, libraryId, params });
+    const plan = [s(0, "recovery-spin", { minutes: 30 }), s(1, "threshold-3x12", { reps: 2 }), s(2, "z2-endurance", { minutes: 60 }), s(3, "z2-endurance", { minutes: 60 }), s(4, "vo2-30-15"), s(5, "z2-endurance", { minutes: 60 }), s(6, "long-ride", { minutes: 150 })];
+    const mins = (p: typeof plan) => p.reduce((t, x) => t + summarise(buildSession(x.libraryId, x.params)).minutes, 0);
+    const out = strengthenWeeks(plan, c, { goal: "ftp" }) as typeof plan;
+    expect(mins(out)).toBeGreaterThan(mins(plan) + 60);
+    expect(mins(out)).toBeLessThanOrEqual(w.targetHours * 60 + 15);
+    const long = out.find((x) => x.date === addDays(w.start, 6))!;
+    expect(long.params.minutes).toBeLessThanOrEqual(w.longRideMin!);
+    expect(long.params.minutes).toBeGreaterThan(150);
+  });
+});

@@ -1,14 +1,14 @@
 // coach-chat Edge Function logic: authenticates the rider, runs a chat turn or accepts/keeps a
 // proposal, and stores the conversation. Chat history is kept verbatim (tool turns included).
 
-import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart, withRide } from "@coach/core";
+import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
-import { type Deps, type RebalancePayload, rebalanceAfterSwap, REPORTED_REASON, RIDER_SWAP_REASON } from "./jobs";
+import { type Deps, type RebalancePayload, rebalanceAfterSwap, REPORTED_REASON, riderSwap } from "./jobs";
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider } from "./rider";
@@ -286,22 +286,12 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     return json({ ok: true, minutes, groups: rideMenu({ date: body.date, minutes, plan, ctx, ftp: rider.ftp, levels: await store.levels(t), weekType }) });
   }
   if (body.action === "swap" && body.date) {
-    const t = today();
-    const to = addDays(t, 13);
-    if (body.date < t || body.date > to) return json({ ok: false, message: "That day isn't in the current plan." });
-    const rider = await deps.rider();
-    const current = (await store.sessionsBetween(t, to)).filter((x) => x.status !== "swapped");
-    const kept = current.filter((x) => x.date !== body.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
-    const slot = current.find((x) => x.date === body.date)?.slot ?? "morning";
-    const ctx = rider.ctx(t);
-    const plan = withRide(kept, body.libraryId ? { date: body.date, slot, libraryId: body.libraryId, params: body.params ?? {}, reason: RIDER_SWAP_REASON } : null, ctx);
-    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx, reason: body.libraryId ? `Swapped ${body.date} to ${body.libraryId}` : `Made ${body.date} a rest day`, rule: "swap", approvedBy: "rider", ftp: rider.ftp });
+    const jobDeps: Deps = { store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+    const r = await riderSwap(jobDeps, { date: body.date, ...(body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : {}) });
     if (r.ok) {
       // Rebalance the following days now, while the rider waits, so the plan updates instantly.
       // If Claude is slow or fails, the background job finishes it and notifies.
-      const was = current.find((x) => x.date === body.date);
-      const payload: RebalancePayload = { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : null };
-      const jobDeps: Deps = { store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+      const payload = r.payload;
       try {
         const done = await Promise.race([rebalanceAfterSwap(jobDeps, payload, { notify: false }), new Promise<null>((res) => setTimeout(() => res(null), 75_000))]);
         if (done) return json({ ok: true, rebalanced: done.moved, summary: done.summary });
@@ -312,7 +302,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       await store.enqueue("rebalance", { ...payload, queuedAt: new Date().toISOString() } as unknown as Record<string, unknown>, { dedupeKey: `rebalance:${body.date}:${Math.floor(Date.now() / 60_000)}`, runAfter: Date.now() + 90_000 });
       return json({ ok: true, rebalancing: true });
     }
-    return json(r.ok ? { ok: true } : { ok: false, message: r.reason === "invalid" ? (r.validation.findings.find((f) => f.severity === "fail")?.message ?? "That breaks a training rule.") : r.message });
+    return json({ ok: false, message: r.message });
   }
   if (body.action === "keep" && body.proposalId) {
     await deps.coachStore.setProposalStatus(body.proposalId, "kept");

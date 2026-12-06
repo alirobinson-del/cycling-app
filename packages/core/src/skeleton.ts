@@ -41,12 +41,18 @@ export const KEY_MAX_BY_TYPE: Record<WeekType, number> = {
   race: 3,
 };
 
+const LOADING: WeekType[] = ["base", "build", "specialty"];
+
 export interface SkeletonWeek {
   weekNo: number;
   start: string; // Monday
   type: WeekType;
   targetHours: number;
   keyDefault: number;
+  /** The week's long ride in minutes. Grows by 15 min each loading week (TrainerRoad's Dynamic
+   * Endurance) within the 3-5 h the evidence review sets for durability (Spragg 2022), and never
+   * more than about a third of the block's weekly hours; shorter in recovery, taper and race weeks. */
+  longRideMin?: number;
   /** 1 for the block the rider set up; 2, 3... for blocks that roll on automatically after it. */
   blockNo?: number;
 }
@@ -118,6 +124,8 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
 
   const h = input.hours;
   let mesoPos = 0;
+  let loadIdx = 0;
+  const r15 = (m: number) => Math.floor(m / 15) * 15;
   return types.map((type, i) => {
     let targetHours: number;
     const overload = mesoPos >= 1;
@@ -130,11 +138,16 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
       targetHours = h * [0.9, 0.95, 1][Math.min(mesoPos, 2)]!;
       mesoPos++;
     }
+    const hours = Math.round(targetHours * 2) / 2;
+    const longRideMin = LOADING.includes(type)
+      ? Math.max(150, Math.min(300, 180 + 15 * loadIdx++, r15(h * 60 * 0.32)))
+      : type === "recovery" ? Math.max(90, Math.min(150, r15(hours * 60 * 0.3))) : type === "taper" ? 120 : 90;
     return {
       weekNo: i + 1,
       start: addDays(first, i * 7),
       type,
-      targetHours: Math.round(targetHours * 2) / 2,
+      targetHours: hours,
+      longRideMin,
       // Quality sessions a week: two, the evidence default (Seiler 2013; Sylta 2016); three in the
       // second and third weeks of a build mesocycle, a short overload (Rønnestad 2014/2020); one in
       // recovery and race weeks.
