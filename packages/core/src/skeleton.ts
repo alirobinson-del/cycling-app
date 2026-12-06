@@ -134,7 +134,9 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
       start: addDays(first, i * 7),
       type,
       targetHours: Math.round(targetHours * 2) / 2,
-      keyDefault: type === "recovery" || type === "race" ? 1 : 2,
+      // Quality sessions a week: three in build and specialty (one can be the long ride with
+      // efforts), two in base and taper, one in recovery and race weeks.
+      keyDefault: type === "recovery" || type === "race" ? 1 : type === "build" || type === "specialty" ? 3 : 2,
     };
   });
 }

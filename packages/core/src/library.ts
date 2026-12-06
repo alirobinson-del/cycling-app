@@ -664,3 +664,11 @@ export function buildSession(id: string, given: Params = {}): Workout {
   const blocks = last && /cool/i.test(last.title ?? "") ? [...w.blocks.slice(0, -1), extra, last] : [...w.blocks, extra];
   return { ...w, blocks };
 }
+
+/** Same parameters, whatever the key order (the database stores JSON keys in its own order, so a
+ * plain JSON.stringify comparison saw a change that wasn't there). */
+export function sameParams(a: Record<string, number> | undefined, b: Record<string, number> | undefined): boolean {
+  const ka = Object.keys(a ?? {}).sort();
+  const kb = Object.keys(b ?? {}).sort();
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a![k] === b![k]);
+}

@@ -1,4 +1,4 @@
-import { addDays, buildSession, describeWorkout, type Fit, fitDay, LIBRARY_BY_ID, type MenuItem, rideMenu, sessionTitle, summarise, weekStart } from "@coach/core";
+import { addDays, buildSession, describeWorkout, type Fit, fitDay, LIBRARY_BY_ID, type MenuItem, rideMenu, sameParams, sessionTitle, summarise, weekStart } from "@coach/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { rideOptions, type RideMenu } from "../coachApi";
 import { cue } from "../cue";
@@ -46,7 +46,7 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
       : fitDay({ date, minutes, ...(current ? { current } : {}), others, ctx, levels: app.levels, weekType, effort, fill });
   const isKey = fit.libraryId ? Boolean(LIBRARY_BY_ID[fit.libraryId]?.isKey) : false;
   const w = fit.libraryId ? buildSession(fit.libraryId, fit.params) : null;
-  const changed = fit.libraryId !== (current?.libraryId ?? null) || JSON.stringify(fit.params) !== JSON.stringify(current?.params ?? {}) || minutes !== startMinutes;
+  const changed = fit.libraryId !== (current?.libraryId ?? null) || !sameParams(fit.params, current?.params) || minutes !== startMinutes;
 
   const save = async () => {
     setBusy(true);
@@ -124,7 +124,7 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
 }
 
 const GROUP_COLOURS: Record<string, string> = { recovery: "#9aa4b2", endurance: "#49c6f2", tempo: "#7bd88f", threshold: "#f5b841", vo2: "#f2665c", anaerobic: "#b48cf2" };
-const same = (a: MenuItem | null, b: MenuItem) => a?.libraryId === b.libraryId && JSON.stringify(a.params) === JSON.stringify(b.params);
+const same = (a: MenuItem | null, b: MenuItem) => a?.libraryId === b.libraryId && sameParams(a.params, b.params);
 
 /** Every ride in the library for this day, grouped by what it trains and sized to your level and
  * the time you have. Rides that can't go on this day are greyed out with the reason. */

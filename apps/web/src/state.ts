@@ -12,6 +12,7 @@ import {
   planHorizon,
   type PlannedSessionInput,
   range,
+  sameParams,
   sessionTitle,
   type SkeletonWeek,
   withRollingBlocks,
@@ -21,7 +22,7 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { planStatus, reportRideApi, requestReplan, swapRide } from "./coachApi";
+import { planStatus, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
 import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
 
 export interface PlanSettings {
@@ -210,13 +211,17 @@ export function useApp() {
       // Compare values, not object layout (key order differs between the server and this device).
       const stable = (v: unknown): string => (v && typeof v === "object" ? (Array.isArray(v) ? `[${v.map(stable).join(",")}]` : `{${Object.keys(v).sort().map((k) => `${k}:${stable((v as Record<string, unknown>)[k])}`).join(",")}}`) : JSON.stringify(v ?? null));
       const changed = (k: keyof Settings) => stable(prev?.[k]) !== stable(settings[k]);
-      if (prev && (changed("ftp") || changed("untrackedHours") || changed("plan") || changed("week") || changed("gym") || changed("events"))) {
+      // Only changes to the plan's shape re-plan it. An FTP change re-sends the week with new
+      // watts; "riding not on Intervals.icu" only changes the history, which the 8 pm update reads.
+      if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events"))) {
         try {
           await requestReplan();
           watchPlanRef.current();
         } catch {
-          // The nightly run will pick the change up.
+          // The evening update will pick the change up.
         }
+      } else if (prev && changed("ftp")) {
+        void syncFtp().catch(() => undefined);
       }
     }, 1500);
     return () => clearTimeout(t);
@@ -297,7 +302,7 @@ export function useApp() {
         return { ...s, dayMinutes };
       });
       const cur = derived.horizon.find((d) => d.date === date)?.sessions[0];
-      if ((cur?.libraryId ?? null) === libraryId && JSON.stringify(cur?.params ?? {}) === JSON.stringify(params)) return { error: null };
+      if ((cur?.libraryId ?? null) === libraryId && sameParams(cur?.params, params)) return { error: null };
       const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
       const ctx = { ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes ?? derived.ctx.availability[date] ?? 0 } };
       const trial = libraryId ? [...others, { date, slot: cur?.slot ?? ("morning" as const), libraryId, params }] : others;

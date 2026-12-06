@@ -81,3 +81,12 @@ describe("rideMenu (Edit day: every ride, grouped)", () => {
     expect(menu2.flatMap((g) => g.items).find((i) => i.libraryId === "z2-endurance")!.minutes).toBe(90);
   });
 });
+
+describe("sameParams", () => {
+  it("ignores key order (the database reorders JSON keys)", async () => {
+    const { sameParams } = await import("../src/library");
+    expect(sameParams({ reps: 2, rep_min: 10 }, { rep_min: 10, reps: 2 })).toBe(true);
+    expect(sameParams({ reps: 2 }, { reps: 3 })).toBe(false);
+    expect(sameParams({ reps: 2 }, { reps: 2, extend_min: 30 })).toBe(false);
+  });
+});

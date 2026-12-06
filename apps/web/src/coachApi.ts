@@ -76,6 +76,7 @@ export const boltStatus = () => call<{ ok: boolean | null; issues?: string[]; ch
 export const resendToBolt = () => call<{ ok: boolean; message?: string; written?: number }>({ action: "resend" });
 export const planStatus = () => call<{ busy: boolean }>({ action: "plan-status" });
 export const requestReplan = () => call<{ ok: boolean; message?: string }>({ action: "replan" });
+export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });
 
 export interface ProgressData {
   curves: Record<string, Record<string, number | null>>;

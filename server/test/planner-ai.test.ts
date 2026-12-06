@@ -1,4 +1,4 @@
-import { addDays, buildSkeleton, range, type ValidationContext } from "@coach/core";
+import { addDays, buildSkeleton, LIBRARY_BY_ID, range, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
 import { fillReason, type LlmReply, type LlmTurn, planWithClaude, type PlannerLlm, type PlanRequest } from "../src/planner-ai";
 import { type Deps, RIDER_SWAP_REASON, runOne } from "../src/jobs";
@@ -104,7 +104,7 @@ describe("planWithClaude", () => {
     const out = await planWithClaude(new FakeLlm([json(answer)]), req({ fixed, open: [addDays(TODAY, 13)] }), { effort: "medium" });
     expect(out.source).toBe("claude");
     expect(out.plan.filter((p) => p.reason === "kept")).toHaveLength(fixed.length);
-    expect(out.plan.find((p) => p.date === addDays(TODAY, 13))!.libraryId).toBe("z2-endurance");
+    expect(out.plan.find((p) => p.date === addDays(TODAY, 13))!.reason).not.toBe("kept");
   });
 });
 
@@ -142,6 +142,49 @@ describe("plan-horizon job with Claude", () => {
     expect(store.usage).toHaveLength(1);
     expect(store.usage[0]!.costGbp).toBeGreaterThan(0);
     expect((await store.changes())[0]!.reason).toBe("Two key sessions a week, long ride on Saturday.");
+  });
+});
+
+describe("long-term rules and a steady next two days", () => {
+  function deps(store: MemoryStore, llm: FakeLlm): Deps {
+    return {
+      store,
+      intervals: {} as IntervalsClient,
+      writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"],
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: () => ctx() }),
+      today: () => TODAY,
+      now: () => 0,
+      llm,
+    };
+  }
+
+  it("a light answer from the planner still gets the week's quality sessions and some tempo", async () => {
+    // Only one key session a week and no tempo at all.
+    const light = goodDays().map((d) => (d.session === "sprints-30s" ? { ...d, session: "z2-endurance", params: [{ name: "minutes", value: 120 }] } : d));
+    const out = await planWithClaude(new FakeLlm([json(light)]), req());
+    expect(out.source).toBe("claude");
+    expect(out.validation.ok).toBe(true);
+    const wk1 = out.plan.filter((p) => p.date <= addDays(TODAY, 6));
+    const keys = wk1.filter((p) => LIBRARY_BY_ID[p.libraryId]!.isKey);
+    expect(keys.length).toBeGreaterThanOrEqual(sk[0]!.keyDefault);
+    expect(wk1.some((p) => ["tempo", "tempo-long", "long-ride-tempo-finish"].includes(p.libraryId) || LIBRARY_BY_ID[p.libraryId]!.energySystem === "tempo")).toBe(true);
+  });
+
+  it("the rider's own re-plan keeps tomorrow and the day after as they were, rest days included", async () => {
+    const store = new MemoryStore();
+    await store.enqueue("plan-horizon");
+    await runOne(deps(store, new FakeLlm([json(goodDays())])));
+    const before = await store.sessionsBetween(addDays(TODAY, 1), addDays(TODAY, 2));
+    // The re-plan's answer would change every day.
+    const other = goodDays().map((d) => (d.session === "rest" ? d : { ...d, session: "recovery-spin", params: [{ name: "minutes", value: 45 }] }));
+    const llm = new FakeLlm([json(other)]);
+    await store.enqueue("plan-horizon", { full: true });
+    await runOne(deps(store, llm));
+    const sent = JSON.parse(llm.calls[0]![0]!.content as string);
+    expect(sent.dates_to_plan).not.toContain(addDays(TODAY, 1));
+    expect(sent.dates_to_plan).not.toContain(addDays(TODAY, 2));
+    const after = await store.sessionsBetween(addDays(TODAY, 1), addDays(TODAY, 2));
+    expect(after.filter((x) => x.status === "planned").map((x) => [x.date, x.libraryId])).toEqual(before.filter((x) => x.status === "planned").map((x) => [x.date, x.libraryId]));
   });
 });
 
@@ -250,7 +293,8 @@ describe("rebalance after a swap", () => {
     expect(change.approvedBy).toBe("auto_rule");
     expect(change.rule).toBe("rebalance after swap");
     expect(sent.at(-1)!.title).toBe("Week rebalanced");
-    expect(sent.at(-1)!.body).toMatch(/^Wed: Endurance to Threshold 3 × 12/);
+    expect(sent.at(-1)!.body).toMatch(/^Wed: [A-Za-z ]+ to Threshold 3 × 12/);
+    expect(sent.at(-1)!.body).not.toMatch(/30-second sprints to 30-second sprints/); // a re-sized dose with the same name isn't a move
   });
 
   it("changes nothing if Claude is unavailable, rather than undoing the swap with a standard week", async () => {

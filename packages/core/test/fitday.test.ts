@@ -84,7 +84,8 @@ describe("ride longer: spare time becomes easy endurance", () => {
 
 describe("fitRamp: a week over the 10% ramp is trimmed locally", () => {
   // Week 1 is a known 5 hours, so week 2 may be at most 5.5 hours; the plan asks for over 9.
-  const roomy = { ...ctx, availability: Object.fromEntries(Object.keys(ctx.availability).map((d) => [d, 300])) };
+  // (Week 1's own target is set under 5 hours, so its real riding sets the cap.)
+  const roomy = { ...ctx, skeleton: ctx.skeleton.map((w) => ({ ...w, targetHours: Math.min(w.targetHours, 4) })), availability: Object.fromEntries(Object.keys(ctx.availability).map((d) => [d, 300])) };
   const w2 = (n: number) => addDays(TODAY, 7 + n);
   const plan: PlannedSessionInput[] = [
     { date: addDays(TODAY, 5), slot: "morning", libraryId: "z2-endurance", params: { minutes: 180 } },

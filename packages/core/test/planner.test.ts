@@ -139,7 +139,9 @@ describe("regression: high levels never drop key sessions", () => {
       const av = availability(w.start, 7);
       const s = planWeek({ week: w, goal: "ftp", availability: av, gymDays: [], events: [], levels });
       const keys = s.filter((x) => LIBRARY_BY_ID[x.libraryId]!.isKey);
-      expect(keys.length, `week ${w.weekNo}`).toBe(w.keyDefault);
+      // planWeek places the goal's two interval sessions; a build week's third quality session
+      // (often the long ride with efforts) is added by strengthenWeeks in planHorizon.
+      expect(keys.length, `week ${w.weekNo}`).toBe(Math.min(w.keyDefault, 2));
       for (const k of keys) expect(summarise(buildSession(k.libraryId, k.params)).minutes).toBeLessThanOrEqual(av[k.date]!);
     }
   });

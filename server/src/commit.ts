@@ -12,6 +12,7 @@ import {
   estimateTss,
   LIBRARY_BY_ID,
   type PlannedSessionInput,
+  sameParams,
   sessionTitle,
   validate,
   type ValidationContext,
@@ -80,7 +81,7 @@ function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): Inter
   };
 }
 
-const sameSession = (a: StoredSession, b: StoredSession) => a.libraryId === b.libraryId && JSON.stringify(a.params) === JSON.stringify(b.params) && a.reason === b.reason;
+const sameSession = (a: StoredSession, b: StoredSession) => a.libraryId === b.libraryId && sameParams(a.params, b.params) && a.reason === b.reason;
 
 export async function commitPlanChange(store: Store, writer: Pick<IntervalsWriter, "upsertEvents" | "deleteEvent">, inputIn: CommitInput): Promise<CommitResult> {
   let input = inputIn;

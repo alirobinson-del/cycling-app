@@ -8,6 +8,7 @@ import {
   daysBetween,
   LIBRARY,
   extendKeyDays,
+  strengthenWeeks,
   fitRamp,
   PURPOSE,
   LIBRARY_BY_ID,
@@ -64,9 +65,12 @@ function catalogue(): string {
 export const SYSTEM_PROMPT = `You are the planning engine of a personal cycling coach for one amateur road and time-trial rider who trains outdoors on a Wahoo Bolt.
 You design the rider's next 14 days by choosing sessions from the library below and setting their parameters inside the listed ranges. You never invent sessions.
 
+The aim is the rider's best long-term improvement: progressive overload, enough quality to drive adaptation, enough easy riding and recovery to absorb it, and consistency week after week. A plan that is too easy wastes the rider's time as surely as one that is too hard; use the time the rider has.
+
 How to plan (from the evidence review the app is built on):
-- Mostly easy riding: pyramidal in base, moving towards polarised before racing. Time between 76% and 95% of FTP stays at or under 25% of the week.
-- Key sessions: 2 a week by default, 3 at most in base, build and specialty weeks, 1 in recovery weeks. Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
+- Mostly easy riding: pyramidal in base, moving towards polarised before racing. Every base and build week includes some tempo or sweet spot (about 12% of the week's time), as a tempo ride or a tempo finish to the long ride. Time between 76% and 95% of FTP stays at or under 25% of the week.
+- Key sessions: each week's keyDefault in block_weeks (2 in base, 3 in build and specialty, where one can be the long ride with late efforts; 1 in recovery weeks). Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
+- Weekly hours: plan close to the block's target for the week, using the rider's available time.
 - At least one rest day, or a day of 45 minutes or less of recovery riding, every calendar week.
 - Weekly hours follow the block's target for that week, but a loading week is never more than 10% above the previous loading week's hours (last_28_days shows recent weeks). Every session must fit the minutes available that day.
 - Long ride of 3 to 5 hours when the week is 12 hours or more.
@@ -308,7 +312,13 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
     // are left as they are).
     // A week over the 10% ramp is trimmed here rather than sent back (the planner can't count
     // hours reliably); then spare time on key days becomes easy endurance up to the cap.
-    if (parsed && problems.length === 0) plan.splice(0, plan.length, ...extendKeyDays(fitRamp(plan, r.ctx, open), r.ctx, open, dates.at(-1)));
+    // Then each loading week gets its quality sessions and some tempo (checked changes only).
+    if (parsed && problems.length === 0) {
+      const ramped = fitRamp(plan, r.ctx, open);
+      // (Not on a rebalance after a swap: that changes only what the swap needs.)
+      const strong = r.situation || r.ctx.healthFlags.some((x) => !x.clearedAt) ? ramped : (strengthenWeeks(ramped, r.ctx, { goal: r.goal, only: open, ...(r.levels ? { levels: r.levels } : {}) }) as typeof plan);
+      plan.splice(0, plan.length, ...extendKeyDays(strong, r.ctx, open, dates.at(-1)));
+    }
     const validation = validate(plan, r.ctx);
     for (const fnd of validation.findings) if (fnd.severity === "fail") problems.push(`Rule ${fnd.rule}${fnd.date ? ` (${fnd.date})` : ""}: ${fnd.message}`);
 

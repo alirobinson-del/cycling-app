@@ -63,7 +63,14 @@ describe("validator", () => {
   });
 
   it("rule 6: weekly hours no more than 10% above the reference week", () => {
-    expect(rules(validate(baseline(), ctx({ history: history(300) })))).toContain(6);
+    const c = ctx({ history: history(300) });
+    c.skeleton = c.skeleton.map((w) => ({ ...w, targetHours: 4 }));
+    expect(rules(validate(baseline(), c))).toContain(6);
+  });
+
+  it("rule 6: a short reference week doesn't cap the next one below the block's own target", () => {
+    // 5 h ridden against a 10 h target (illness, rides never synced): the cap is 11 h, not 5.5.
+    expect(rules(validate(baseline(), ctx({ history: history(300) })))).not.toContain(6);
   });
 
   it("rule 7: no key sessions on consecutive days", () => {

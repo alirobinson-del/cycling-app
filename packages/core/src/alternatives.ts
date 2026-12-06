@@ -2,7 +2,7 @@
 // available time and keeps the whole plan valid, so picking one can go straight to commit.
 
 import { describeWorkout } from "./describe";
-import { buildSession, LIBRARY, resolveParams, sessionTitle } from "./library";
+import { buildSession, LIBRARY, resolveParams, sameParams, sessionTitle } from "./library";
 import { type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
 import { fitRamp } from "./fitday";
 import { addDays, weekStart } from "./dates";
@@ -72,7 +72,7 @@ export function alternativesFor(
   for (const e of LIBRARY) {
     if (e.energySystem === "test" || e.id === "openers") continue; // tests and race openers are planned, not swapped in
     for (const params of variants(e.id)) {
-      if (current && e.id === current.libraryId && JSON.stringify(params) === JSON.stringify(current.params)) continue;
+      if (current && e.id === current.libraryId && sameParams(params, current.params)) continue;
       const w = buildSession(e.id, params);
       const load = summarise(w);
       if (load.minutes > avail) continue;

@@ -3,11 +3,12 @@
 // It places key sessions, the long ride and endurance riding into the rider's availability.
 
 import { addDays, daysBetween, range, weekStart } from "./dates";
+import { PURPOSE } from "./describe";
 import { buildSession, LIBRARY_BY_ID } from "./library";
 import { summarise } from "./metrics";
 import { extendKeyDays } from "./fitday";
-import { type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
-import type { GoalType, SkeletonWeek } from "./skeleton";
+import { DEFAULT_LEVELS, type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
+import { type GoalType, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
 import type { GymDay, Params, TrainingEvent, WeekType } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
 
@@ -211,7 +212,9 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
     // Only a whole week planned inside this horizon is a fair reference; a part-week (horizon
     // starting mid-week) would squeeze the next week to almost nothing.
     const plannedIn = (start: string) => (weeks.includes(start) && start >= h.today ? sessions.filter((x) => weekStart(x.date) === start).reduce((t, x) => t + minutesOf(x.libraryId, x.params), 0) : 0);
-    const refMinutes = ref ? histMinutes(ref.start) || plannedIn(ref.start) || ref.targetHours * 60 : undefined;
+    // Never below the reference week's own target: a short week (illness, riding never synced)
+    // doesn't hold the next one back; fitness and form rules (1 and 2) guard the ramp instead.
+    const refMinutes = ref ? Math.max(histMinutes(ref.start) || plannedIn(ref.start), ref.targetHours * 60) : undefined;
     const prevKeys = sessions.filter((x) => LIBRARY_BY_ID[x.libraryId]?.isKey).map((x) => x.date);
     const weekSessions = planWeek({
       fromDate: h.today,
@@ -232,9 +235,130 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
   // Spare time on key days becomes easy endurance, up to each week's hours target (pinned days
   // are left alone).
   const pinnedDates = new Set((h.pinned ?? []).map((x) => x.date));
-  const extended = extendKeyDays(sessions, h.ctx, sessions.map((x) => x.date).filter((d) => !pinnedDates.has(d)), addDays(h.today, n - 1));
+  const free = range(h.today, n).filter((d) => !pinnedDates.has(d));
+  const strong = h.ctx.healthFlags.some((f) => !f.clearedAt) ? sessions : (strengthenWeeks(sessions, h.ctx, { goal: h.goal, only: free, ...(h.levels ? { levels: h.levels } : {}) }) as PlannedSessionInput[]);
+  const extended = extendKeyDays(strong, h.ctx, free, addDays(h.today, n - 1));
   sessions.splice(0, sessions.length, ...extended);
   const result = validate(sessions, h.ctx);
   const days = range(h.today, n).map((date, i) => ({ date, state: (i < 7 ? "committed" : "draft") as HorizonDay["state"], sessions: sessions.filter((s) => s.date === date) }));
   return { days, result };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Long-term improvement (applied to every plan, Claude's or the standard one): each loading week
+// gets its quality sessions and some middle-intensity riding. The evidence for trained riders on
+// 10-14 h: two or three quality sessions a week (more in build than in base), most of the rest
+// easy, and some tempo/sweet spot so the time between easy and hard isn't empty (pyramidal).
+// Done as checked repairs rather than as rules the planner must get right first time: each change
+// is kept only if the whole plan still passes every rule, so this can only add training, never
+// break the plan.
+
+/** Quality sessions per week type: what the week should hold (the skeleton's keyDefault). */
+export const KEY_TARGET: Record<WeekType, number> = { base: 2, build: 3, specialty: 3, recovery: 1, taper: 2, race: 0 };
+const LOADING_TYPES: WeekType[] = ["base", "build", "specialty"];
+
+export interface StrengthenInput {
+  goal: GoalType;
+  levels?: Levels;
+  /** Only these dates may change (open days); default every date in the plan from today. */
+  only?: string[];
+}
+
+type Session = PlannedSessionInput & { reason?: string };
+
+const failKeys = (plan: PlannedSessionInput[], ctx: ValidationContext) => new Set(validate(plan, ctx).findings.filter((f) => f.severity === "fail").map((f) => `${f.rule}|${f.date ?? ""}`));
+
+/** Accept `trial` only if it adds no rule failure the plan didn't already have. */
+function noWorse(trial: PlannedSessionInput[], before: Set<string>, ctx: ValidationContext): boolean {
+  for (const k of failKeys(trial, ctx)) if (!before.has(k)) return false;
+  return true;
+}
+
+export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationContext, input: StrengthenInput): (T | Session)[] {
+  let plan: (T | Session)[] = planIn.map((s) => ({ ...s }));
+  const levels = input.levels ?? DEFAULT_LEVELS;
+  const changeable = (s: Session) => s.date >= ctx.today && (!input.only || input.only.includes(s.date));
+  const weeks = [...new Set(plan.map((s) => weekStart(s.date)))];
+  for (const ws of weeks) {
+    const week = ctx.skeleton.find((w) => w.start === ws);
+    if (!week || !LOADING_TYPES.includes(week.type)) continue;
+    const inWeek = (d: string) => d >= ws && d <= addDays(ws, 6);
+    const isKey = (s: Session) => Boolean(LIBRARY_BY_ID[s.libraryId]?.isKey);
+    const histKeys = ctx.history.filter((h) => inWeek(h.date) && h.date < ctx.today && h.hadKey).length;
+
+    // 1. Quality sessions: up to the week's target.
+    const target = Math.max(week.keyDefault, KEY_TARGET[week.type]);
+    for (let guard = 0; guard < 3; guard++) {
+      const have = histKeys + plan.filter((s) => inWeek(s.date) && isKey(s)).length;
+      if (have >= target) break;
+      const usedIds = new Set(plan.filter((s) => inWeek(s.date) && isKey(s)).map((s) => s.libraryId));
+      const longest = Math.max(0, ...plan.filter((s) => inWeek(s.date)).map((s) => minutesOf(s.libraryId, s.params)));
+      const choices = [...(KEYS[input.goal][week.type] ?? []), ...(KEYS[input.goal].build ?? [])].map((k) => rotate(k, week)).filter((k) => !usedIds.has(k.id));
+      const candidates = plan.filter((s) => inWeek(s.date) && changeable(s) && !isKey(s) && ["endurance", "tempo"].includes(LIBRARY_BY_ID[s.libraryId]?.energySystem ?? "") && (ctx.availability[s.date] ?? 0) >= 60).sort((a, b) => (ctx.availability[b.date] ?? 0) - (ctx.availability[a.date] ?? 0));
+      const before = failKeys(plan, ctx);
+      let added = false;
+      for (const day of candidates) {
+        const avail = ctx.availability[day.date] ?? 0;
+        const mins = minutesOf(day.libraryId, day.params);
+        // The long ride becomes a long ride with late efforts; other days take an interval session.
+        const options: KeyChoice[] = mins >= 180 && mins === longest ? [K("long-ride-late-efforts", { minutes: Math.min(300, Math.max(180, Math.round(mins / 15) * 15)) })] : choices;
+        for (const k of options) {
+          const sys = systemOf(LIBRARY_BY_ID[k.id]!.energySystem);
+          const params = k.id === "long-ride-late-efforts" ? { ...k.params! } : sys ? paramsForLevel(k.id, targetLevel(levels[sys], week.type), avail) : null;
+          if (!params || minutesOf(k.id, params) > avail) continue;
+          const swapped: Session = { date: day.date, slot: day.slot, libraryId: k.id, params, reason: k.id === "long-ride-late-efforts" ? "The long ride carries some race-pace work late on, when you're tired: the week's extra quality session." : (PURPOSE[k.id]?.why ?? "An extra quality session: two or three a week is what moves FTP in the long run.") };
+          const trial = plan.map((s) => (s === day ? swapped : s));
+          if (noWorse(trial, before, ctx)) {
+            plan = trial;
+            added = true;
+            break;
+          }
+        }
+        if (added) break;
+      }
+      if (!added) break;
+    }
+
+    // 2. Middle-intensity riding: a week with almost none gets tempo (a tempo finish on the long
+    // ride first, then a tempo ride), never the day before a quality session, until the week is
+    // near its share (at most two changes).
+    const split = SPLIT_BY_TYPE[week.type];
+    if (!split) continue;
+    for (let guard = 0; guard < 2; guard++) {
+      const days = plan.filter((s) => inWeek(s.date));
+      const load = days.reduce((t, s) => { const z = summarise(buildSession(s.libraryId, s.params)).zones; return { all: t.all + z.low + z.mid + z.high, mid: t.mid + z.mid }; }, { all: 0, mid: 0 });
+      if (load.all === 0 || (100 * load.mid) / load.all >= split.mid - 5) break;
+      const keyDates = new Set(days.filter(isKey).map((s) => s.date));
+      const longest = Math.max(0, ...days.map((s) => minutesOf(s.libraryId, s.params)));
+      const easyDays = days
+        .filter((s) => changeable(s) && !isKey(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && s.libraryId !== "long-ride-tempo-finish" && !keyDates.has(addDays(s.date, 1)) && minutesOf(s.libraryId, s.params) >= 60)
+        .sort((a, b) => minutesOf(b.libraryId, b.params) - minutesOf(a.libraryId, a.params));
+      const before = failKeys(plan, ctx);
+      let done = false;
+      for (const day of easyDays) {
+        const mins = minutesOf(day.libraryId, day.params);
+        const options: Session[] = mins >= 150 && mins === longest
+          ? [{ date: day.date, slot: day.slot, libraryId: "long-ride-tempo-finish", params: { minutes: Math.min(300, Math.round(mins / 15) * 15), finish_min: 30 }, reason: "The long ride finishes with 30 minutes of tempo: steady, comfortably hard riding on tired legs." }]
+          : TEMPO_OPTIONS.filter((p) => minutesOf(p.libraryId, p.params) <= mins).map((p) => ({ date: day.date, slot: day.slot, ...p, reason: "Tempo: steady, comfortably hard blocks between your easy riding and the hard sessions. It builds the engine that holds your FTP for longer." }));
+        const pick = options.find((o) => noWorse(plan.map((s) => (s === day ? o : s)), before, ctx));
+        if (pick) {
+          plan = plan.map((s) => (s === day ? pick : s));
+          done = true;
+          break;
+        }
+      }
+      if (!done) break;
+    }
+  }
+  return plan.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** Tempo sessions from longest to shortest, so the ride keeps most of its time. */
+const TEMPO_OPTIONS: { libraryId: string; params: Params }[] = [
+  { libraryId: "tempo-long", params: { reps: 2, rep_min: 40 } },
+  { libraryId: "tempo-long", params: { reps: 2, rep_min: 30 } },
+  { libraryId: "tempo-long", params: { reps: 2, rep_min: 25 } },
+  { libraryId: "tempo", params: { reps: 3, rep_min: 15, rest_min: 5 } },
+  { libraryId: "tempo", params: { reps: 3, rep_min: 10, rest_min: 5 } },
+];
+

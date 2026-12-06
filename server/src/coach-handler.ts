@@ -91,7 +91,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -144,6 +144,22 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   }
 
   // The rider changed their plan, week, gym days or events: re-plan the fortnight now.
+  // An FTP edit alone: the plan's shape doesn't change (targets are % of FTP), so instead of a
+  // full re-plan, Intervals.icu's FTP is updated and the week is re-sent with the new watts.
+  if (body.action === "ftp-sync") {
+    const ftp = Number(prof?.ftp_w);
+    let message: string | undefined;
+    if (ftp > 0) {
+      try {
+        if ((await intervals.rideFtp()) !== ftp) await (deps.writer as IntervalsWriter).setRideFtp(ftp);
+      } catch (e) {
+        message = `Intervals.icu FTP wasn't updated (${e instanceof Error ? e.message : "error"}); set it there by hand.`;
+      }
+    }
+    await store.enqueue("refresh-bolt", {}, { dedupeKey: `refresh:ftp:${ftp}:${Math.floor(Date.now() / 60_000)}` });
+    kickWorker(env);
+    return json({ ok: true, ...(message ? { message } : {}) });
+  }
   if (body.action === "replan") {
     // A manual FTP edit in Settings: keep Intervals.icu (and so the Bolt's targets) in step.
     const ftp = Number(prof?.ftp_w);
