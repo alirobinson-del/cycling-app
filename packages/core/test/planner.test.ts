@@ -146,3 +146,40 @@ describe("regression: high levels never drop key sessions", () => {
     }
   });
 });
+
+describe("evidence-led quality sessions", () => {
+  it("two key sessions a week by default; three only in build overload weeks", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    for (const w of sk) {
+      if (w.type === "build") {
+        const prev = sk[w.weekNo - 2];
+        expect(w.keyDefault, `week ${w.weekNo}`).toBe(prev && prev.type === "build" ? 3 : 2);
+      } else if (["base", "specialty", "taper"].includes(w.type)) expect(w.keyDefault, `week ${w.weekNo}`).toBe(2);
+    }
+  });
+
+  it("weak-evidence key sessions are swapped for evidenced ones of the same energy system", async () => {
+    const { strengthenWeeks } = await import("../src/planner");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const w = sk.find((x) => x.type === "build")!;
+    const c = ctx(w.start, sk);
+    const s = (d: number, libraryId: string, params: Record<string, number> = {}) => ({ date: addDays(w.start, d), slot: "morning" as const, libraryId, params });
+    const plan = [s(1, "threshold-cruise"), s(2, "z2-endurance", { minutes: 60 }), s(3, "vo2-pyramid"), s(5, "long-ride", { minutes: 180 }), s(6, "z2-endurance", { minutes: 120 })];
+    const out = strengthenWeeks(plan, c, { goal: "ftp" });
+    const tue = out.find((x) => x.date === addDays(w.start, 1))!;
+    const thu = out.find((x) => x.date === addDays(w.start, 3))!;
+    expect(LIBRARY_BY_ID[tue.libraryId]!.energySystem).toBe("threshold");
+    expect(LIBRARY_BY_ID[tue.libraryId]!.evidenceGrade).not.toBe("weak");
+    expect(LIBRARY_BY_ID[thu.libraryId]!.energySystem).toBe("vo2");
+    expect(LIBRARY_BY_ID[thu.libraryId]!.evidenceGrade).not.toBe("weak");
+    expect((tue as { reason?: string }).reason).toMatch(/Evidence:/);
+  });
+
+  it("every key session a 12-week horizon plans has moderate or strong evidence (ftp goal)", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const { days } = planHorizon({ today: START, goal: "ftp", skeleton: sk, ctx: ctx(START, sk) });
+    const keys = days.flatMap((d) => d.sessions).filter((x) => LIBRARY_BY_ID[x.libraryId]!.isKey);
+    expect(keys.length).toBeGreaterThan(0);
+    for (const k of keys) expect(LIBRARY_BY_ID[k.libraryId]!.evidenceGrade, k.libraryId).not.toBe("weak");
+  });
+});

@@ -21,7 +21,7 @@ const K = (id: string, params?: Params): KeyChoice => (params ? { id, params } :
 
 /** Key sessions by goal and week type, in priority order. */
 const KEYS: Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>> = {
-  ftp: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-4x8"), K("vo2-30-15")], specialty: [K("threshold-2x20"), K("threshold-4x8")] },
+  ftp: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-4x8"), K("vo2-30-15")], specialty: [K("threshold-4x8"), K("vo2-5x4")] },
   tt10: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("vo2-5x4"), K("threshold-4x8")], specialty: [K("race-pace-1x40", { rep_min: 25, work_pct: 100 }), K("vo2-30-15")] },
   tt25: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-4x8"), K("threshold-2x20")], specialty: [K("race-pace-1x40"), K("threshold-4x8")] },
   tt50: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-2x20"), K("threshold-4x8")], specialty: [K("race-pace-1x40", { rep_min: 50, work_pct: 92 }), K("threshold-2x20")] },
@@ -31,19 +31,34 @@ const KEYS: Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>> = {
 };
 /** Variety (spec 4.4 v2): each planned key session rotates week to week through a family of
  * sessions that train the same thing at a similar dose, so the stimulus stays on plan but the
- * rides don't repeat. The first member is the original choice. Base weeks use lighter families. */
+ * rides don't repeat. The first member is the original choice. Base weeks use lighter families.
+ * Rotations hold only sessions with moderate or strong evidence (library evidenceGrade): the
+ * long-interval threshold formats of Seiler 2013 and the short-interval VO2 formats of
+ * Rønnestad 2014/2020. Sweet spot has no trial behind it, so it is never rotated in. */
 const FAMILY: Record<string, KeyChoice[]> = {
-  "base:threshold-3x12": [K("threshold-3x12", { reps: 2 }), K("sweet-spot"), K("sweet-spot-progressive", { reps: 2 }), K("sweet-spot-hills", { reps: 3 })],
-  "threshold-3x12": [K("threshold-3x12"), K("threshold-2x15"), K("threshold-ladder"), K("climb-repeats-threshold")],
-  "threshold-4x8": [K("threshold-4x8"), K("threshold-5x6"), K("threshold-hardstart"), K("threshold-cruise"), K("climb-repeats-threshold")],
-  "threshold-2x20": [K("threshold-2x20"), K("sub-threshold-4x16"), K("threshold-2x15", { reps: 3, rep_min: 12 }), K("sweet-spot-long")],
+  "base:threshold-3x12": [K("threshold-3x12", { reps: 2 }), K("threshold-2x15", { reps: 2, rep_min: 12 }), K("sub-threshold-4x16", { reps: 3, rep_min: 12 }), K("climb-repeats-threshold", { reps: 4 })],
+  "threshold-3x12": [K("threshold-3x12"), K("threshold-2x15"), K("sub-threshold-4x16"), K("climb-repeats-threshold")],
+  "threshold-4x8": [K("threshold-4x8"), K("threshold-5x6"), K("climb-repeats-threshold"), K("threshold-2x15")],
+  "threshold-2x20": [K("threshold-2x20"), K("sub-threshold-4x16"), K("threshold-2x15", { reps: 3, rep_min: 12 })],
   "vo2-30-15": [K("vo2-30-15"), K("vo2-40-20"), K("vo2-30-30"), K("vo2-varied")],
-  "vo2-5x4": [K("vo2-5x4"), K("vo2-hardstart"), K("vo2-6x3"), K("vo2-hill-repeats"), K("vo2-pyramid"), K("vo2-descending")],
-  "sprints-30s": [K("sprints-30s"), K("sprints-standing"), K("lead-out-sprints")],
-  "sprints-short": [K("sprints-short"), K("sprints-cadence"), K("sprints-standing")],
-  "anaerobic-reps": [K("anaerobic-reps"), K("punchy-climbs"), K("pursuit-2min"), K("crit-simulation")],
-  "race-pace-1x40": [K("race-pace-1x40"), K("race-pace-3x10"), K("tt-simulation")],
+  "vo2-5x4": [K("vo2-5x4"), K("vo2-hardstart"), K("vo2-6x3"), K("vo2-hill-repeats")],
+  "sprints-30s": [K("sprints-30s"), K("sprints-standing")],
+  "sprints-short": [K("sprints-short"), K("sprints-standing")],
+  "anaerobic-reps": [K("anaerobic-reps"), K("punchy-climbs"), K("pursuit-2min")],
+  "race-pace-1x40": [K("race-pace-1x40"), K("race-pace-3x10")],
 };
+
+/** Key sessions with moderate or strong evidence, by energy system: what a weak-evidence key
+ * session is swapped for unless the goal asks for it by name (race-specific work). */
+const EVIDENCED: Record<string, string[]> = {
+  threshold: ["threshold-4x8", "threshold-3x12", "threshold-5x6", "threshold-2x15", "sub-threshold-4x16", "climb-repeats-threshold"],
+  vo2: ["vo2-30-15", "vo2-5x4", "vo2-40-20", "vo2-6x3", "vo2-30-30", "vo2-varied", "vo2-hardstart", "vo2-hill-repeats"],
+  anaerobic: ["pursuit-2min", "punchy-climbs", "tabata"],
+  sprint: ["sprints-30s", "sprints-short", "sprints-standing"],
+};
+const weak = (id: string) => LIBRARY_BY_ID[id]?.evidenceGrade === "weak";
+/** "Evidence: <source>." for a session's reason, so the rider sees what it rests on. */
+const evidenceNote = (id: string) => (LIBRARY_BY_ID[id]?.source ? ` Evidence: ${LIBRARY_BY_ID[id]!.source}.` : "");
 
 /** The family member for this week. Keeps the original's parameters when it is chosen. */
 function rotate(k: KeyChoice, week: SkeletonWeek): KeyChoice {
@@ -247,14 +262,18 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
 // ---------------------------------------------------------------------------------------------
 // Long-term improvement (applied to every plan, Claude's or the standard one): each loading week
 // gets its quality sessions and some middle-intensity riding. The evidence for trained riders on
-// 10-14 h: two or three quality sessions a week (more in build than in base), most of the rest
-// easy, and some tempo/sweet spot so the time between easy and hard isn't empty (pyramidal).
+// Evidence review (training_science_foundations rule 5; vo2_sprint_strength; threshold_tt plans):
+// at 10-15 h a week, two quality sessions a week (one longer threshold interval, one short VO2
+// interval) with the rest mostly easy; three only for a couple of overload weeks in a build phase
+// (Rønnestad 2014/2020), which the skeleton marks with keyDefault 3. A pyramidal base with a
+// controlled middle (5-10% of time at tempo/threshold) moving towards polarised before racing
+// (Rosenblat 2025; Filipas 2022). From build, the long ride carries late efforts (Spragg 2022).
 // Done as checked repairs rather than as rules the planner must get right first time: each change
-// is kept only if the whole plan still passes every rule, so this can only add training, never
-// break the plan.
+// is kept only if the whole plan still passes every rule, so this can only improve the plan,
+// never break it.
 
-/** Quality sessions per week type: what the week should hold (the skeleton's keyDefault). */
-export const KEY_TARGET: Record<WeekType, number> = { base: 2, build: 3, specialty: 3, recovery: 1, taper: 2, race: 0 };
+/** Quality sessions per week type when the skeleton asks for fewer; overload weeks ask for 3. */
+export const KEY_TARGET: Record<WeekType, number> = { base: 2, build: 2, specialty: 2, recovery: 1, taper: 2, race: 0 };
 const LOADING_TYPES: WeekType[] = ["base", "build", "specialty"];
 
 export interface StrengthenInput {
@@ -286,6 +305,31 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
     const isKey = (s: Session) => Boolean(LIBRARY_BY_ID[s.libraryId]?.isKey);
     const histKeys = ctx.history.filter((h) => inWeek(h.date) && h.date < ctx.today && h.hadKey).length;
 
+    // 0. Quality sessions rest on evidence: a weak-evidence key session (sweet spot, ladders,
+    // cruise intervals...) becomes a moderate- or strong-evidence one for the same energy system,
+    // unless the goal names it for this phase (race-specific work).
+    const named = new Set((KEYS[input.goal][week.type] ?? []).map((k) => k.id));
+    for (const day of plan.filter((s) => inWeek(s.date) && changeable(s) && isKey(s) && weak(s.libraryId) && !named.has(s.libraryId))) {
+      const lib = LIBRARY_BY_ID[day.libraryId]!;
+      const sys = systemOf(lib.energySystem);
+      const pool = EVIDENCED[lib.energySystem];
+      if (!sys || !pool) continue;
+      const used = new Set(plan.filter((s) => inWeek(s.date)).map((s) => s.libraryId));
+      const avail = ctx.availability[day.date] ?? 0;
+      const before = failKeys(plan, ctx);
+      const start = (week.weekNo - 1) % pool.length;
+      for (const id of [...pool.slice(start), ...pool.slice(0, start)].filter((id) => !used.has(id))) {
+        const params = paramsForLevel(id, targetLevel(levels[sys], week.type), avail);
+        if (!params || minutesOf(id, params) > avail) continue;
+        const swapped: Session = { date: day.date, slot: day.slot, libraryId: id, params, reason: (PURPOSE[id]?.why ?? "A quality session with research behind it.") + evidenceNote(id) };
+        const trial = plan.map((s) => (s === day ? swapped : s));
+        if (noWorse(trial, before, ctx)) {
+          plan = trial;
+          break;
+        }
+      }
+    }
+
     // 1. Quality sessions: up to the week's target.
     const target = Math.max(week.keyDefault, KEY_TARGET[week.type]);
     for (let guard = 0; guard < 3; guard++) {
@@ -301,12 +345,12 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
         const avail = ctx.availability[day.date] ?? 0;
         const mins = minutesOf(day.libraryId, day.params);
         // The long ride becomes a long ride with late efforts; other days take an interval session.
-        const options: KeyChoice[] = mins >= 180 && mins === longest ? [K("long-ride-late-efforts", { minutes: Math.min(300, Math.max(180, Math.round(mins / 15) * 15)) })] : choices;
+        const options: KeyChoice[] = week.type !== "base" && mins >= 180 && mins === longest ? [K("long-ride-late-efforts", { minutes: Math.min(300, Math.max(180, Math.round(mins / 15) * 15)) })] : choices;
         for (const k of options) {
           const sys = systemOf(LIBRARY_BY_ID[k.id]!.energySystem);
           const params = k.id === "long-ride-late-efforts" ? { ...k.params! } : sys ? paramsForLevel(k.id, targetLevel(levels[sys], week.type), avail) : null;
           if (!params || minutesOf(k.id, params) > avail) continue;
-          const swapped: Session = { date: day.date, slot: day.slot, libraryId: k.id, params, reason: k.id === "long-ride-late-efforts" ? "The long ride carries some race-pace work late on, when you're tired: the week's extra quality session." : (PURPOSE[k.id]?.why ?? "An extra quality session: two or three a week is what moves FTP in the long run.") };
+          const swapped: Session = { date: day.date, slot: day.slot, libraryId: k.id, params, reason: (k.id === "long-ride-late-efforts" ? "The long ride carries some race-pace work late on, when you're tired: it trains durability, holding power deep into a ride." : (PURPOSE[k.id]?.why ?? "A quality session: two a week, the rest mostly easy, is what the research supports.")) + evidenceNote(k.id) };
           const trial = plan.map((s) => (s === day ? swapped : s));
           if (noWorse(trial, before, ctx)) {
             plan = trial;
@@ -338,8 +382,8 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       for (const day of easyDays) {
         const mins = minutesOf(day.libraryId, day.params);
         const options: Session[] = mins >= 150 && mins === longest
-          ? [{ date: day.date, slot: day.slot, libraryId: "long-ride-tempo-finish", params: { minutes: Math.min(300, Math.round(mins / 15) * 15), finish_min: 30 }, reason: "The long ride finishes with 30 minutes of tempo: steady, comfortably hard riding on tired legs." }]
-          : TEMPO_OPTIONS.filter((p) => minutesOf(p.libraryId, p.params) <= mins).map((p) => ({ date: day.date, slot: day.slot, ...p, reason: "Tempo: steady, comfortably hard blocks between your easy riding and the hard sessions. It builds the engine that holds your FTP for longer." }));
+          ? [{ date: day.date, slot: day.slot, libraryId: "long-ride-tempo-finish", params: { minutes: Math.min(300, Math.round(mins / 15) * 15), finish_min: 30 }, reason: "The long ride finishes with 30 minutes of tempo: steady, comfortably hard riding on tired legs." + evidenceNote("long-ride-tempo-finish") }]
+          : week.type !== "base" ? [] : TEMPO_OPTIONS.filter((p) => minutesOf(p.libraryId, p.params) <= mins).map((p) => ({ date: day.date, slot: day.slot, ...p, reason: "Tempo: steady, comfortably hard blocks between your easy riding and the hard sessions, the controlled middle of a pyramidal base. Evidence: Rosenblat et al. 2025 (pyramidal and polarised equal); Filipas et al. 2022 (pyramidal, then polarised)." }));
         const pick = options.find((o) => noWorse(plan.map((s) => (s === day ? o : s)), before, ctx));
         if (pick) {
           plan = plan.map((s) => (s === day ? pick : s));

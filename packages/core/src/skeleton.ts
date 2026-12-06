@@ -120,6 +120,7 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
   let mesoPos = 0;
   return types.map((type, i) => {
     let targetHours: number;
+    const overload = mesoPos >= 1;
     if (type === "recovery") {
       targetHours = h * 0.65;
       mesoPos = 0;
@@ -134,9 +135,10 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
       start: addDays(first, i * 7),
       type,
       targetHours: Math.round(targetHours * 2) / 2,
-      // Quality sessions a week: three in build and specialty (one can be the long ride with
-      // efforts), two in base and taper, one in recovery and race weeks.
-      keyDefault: type === "recovery" || type === "race" ? 1 : type === "build" || type === "specialty" ? 3 : 2,
+      // Quality sessions a week: two, the evidence default (Seiler 2013; Sylta 2016); three in the
+      // second and third weeks of a build mesocycle, a short overload (Rønnestad 2014/2020); one in
+      // recovery and race weeks.
+      keyDefault: type === "recovery" || type === "race" ? 1 : type === "build" && overload ? 3 : 2,
     };
   });
 }
