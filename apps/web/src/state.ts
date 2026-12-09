@@ -221,7 +221,10 @@ export function useApp() {
       // watts; "riding not on Intervals.icu" only changes the history, which the 8 pm update reads.
       if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events"))) {
         try {
-          await requestReplan();
+          // Days in the next three whose usual time changed are re-designed, not held steady.
+          const dow = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7;
+          const soon = range(todayLocal(), 3).filter((d) => settings.dayMinutes[d] === undefined && prev.week[dow(d)] !== settings.week[dow(d)]);
+          await requestReplan(soon);
           watchPlanRef.current();
         } catch {
           // The evening update will pick the change up.
@@ -310,7 +313,21 @@ export function useApp() {
         return { ...s, dayMinutes };
       });
       const cur = derived.horizon.find((d) => d.date === date)?.sessions[0];
-      if ((cur?.libraryId ?? null) === libraryId && sameParams(cur?.params, params)) return { error: null };
+      if ((cur?.libraryId ?? null) === libraryId && sameParams(cur?.params, params)) {
+        // Only the time changed: the day and the rest of its week are re-planned to the new time.
+        const before = derived.ctx.availability[date];
+        const after = minutes ?? settings.week[(new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0;
+        if (derived.fromServer && before !== after) {
+          try {
+            await requestReplan([date]);
+            watchPlan();
+            return { error: null, note: "Re-planning this day and the rest of the week to the new time; it'll appear here shortly." };
+          } catch (e) {
+            return { error: e instanceof Error ? e.message : "Couldn't reach the server." };
+          }
+        }
+        return { error: null };
+      }
       const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
       const ctx = { ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes ?? derived.ctx.availability[date] ?? 0 } };
       const trial = libraryId ? [...others, { date, slot: cur?.slot ?? ("morning" as const), libraryId, params }] : others;
@@ -334,7 +351,7 @@ export function useApp() {
       update((s) => ({ ...s, swaps: { ...s.swaps, [date]: { date, slot: cur?.slot ?? "morning", libraryId: libraryId ?? "rest", params } } }));
       return { error: null };
     },
-    [derived, update, refreshPlan, watchPlan],
+    [derived, update, refreshPlan, watchPlan, settings],
   );
 
   /** "I did something else": record what was ridden; the server rebalances the next days. */

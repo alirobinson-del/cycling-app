@@ -319,3 +319,25 @@ describe("goal profiles and placement (report P1)", () => {
     expect(out[1]!.libraryId).toBe("threshold-4x8");
   });
 });
+
+describe("long-ride variety", () => {
+  it("weekend long rides change format week to week and differ within the weekend", async () => {
+    const { fitToAvailability } = await import("../src/skeleton");
+    const RIDER = [75, 90, 75, 90, 90, 180, 180];
+    const sk0 = buildSkeleton({ goal: "ftp", start: START, hours: 13 });
+    const av = Object.fromEntries(range(START, sk0.length * 7 + 14).map((d, i) => [d, RIDER[i % 7]!]));
+    const sk = fitToAvailability(sk0, av);
+    const gym = range(START, sk.length * 7).filter((_, i) => i % 7 === 0).map((date) => ({ date, type: "heavy_legs" as const, time: "evening" as const }));
+    const weekends: string[][] = [];
+    for (const w of sk.slice(0, 4)) {
+      const c = ctx(w.start, sk, { availability: av, gymDays: gym });
+      const { days, result } = planHorizon({ today: w.start, days: 7, goal: "ftp", skeleton: sk, ctx: c });
+      expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+      const we = days.slice(5).flatMap((d) => d.sessions).filter((s) => !LIBRARY_BY_ID[s.libraryId]!.isKey && summarise(buildSession(s.libraryId, s.params)).minutes >= 120).map((s) => s.libraryId);
+      weekends.push(we);
+    }
+    const all = weekends.flat();
+    expect(new Set(all).size).toBeGreaterThanOrEqual(3);
+    for (const we of weekends) if (we.length === 2) expect(we[0]).not.toBe(we[1]);
+  });
+});

@@ -84,7 +84,7 @@ export interface ReadinessStatus {
   cadence?: import("@coach/core").Cadence;
 }
 export const readinessStatus = () => call<ReadinessStatus>({ action: "readiness" });
-export const requestReplan = () => call<{ ok: boolean; message?: string }>({ action: "replan" });
+export const requestReplan = (dates?: string[]) => call<{ ok: boolean; message?: string }>({ action: "replan", ...(dates?.length ? { dates } : {}) });
 export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });
 
 export interface ProgressData {

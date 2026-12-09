@@ -91,7 +91,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -183,8 +183,14 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     ]);
     const id = waiting.data?.[0]?.id as number | undefined;
     const after = running.data?.length ? Date.now() + 45_000 : Date.now();
-    if (id === undefined) await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:${Date.now()}`, runAfter: after });
-    else await db.from("jobs").update({ run_after: new Date(after).toISOString() }).eq("id", id).eq("status", "queued");
+    // Days whose time the rider changed: designed afresh, not held steady (merged into a waiting re-plan).
+    const changed = (body.dates ?? []).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)).slice(0, 14);
+    if (id === undefined) await store.enqueue("plan-horizon", { full: true, ...(changed.length ? { timeChanged: changed } : {}) }, { dedupeKey: `replan:${Date.now()}`, runAfter: after });
+    else {
+      const prevPayload = (await db.from("jobs").select("payload").eq("id", id).maybeSingle()).data?.payload as { timeChanged?: string[] } | undefined;
+      const merged = [...new Set([...(prevPayload?.timeChanged ?? []), ...changed])];
+      await db.from("jobs").update({ run_after: new Date(after).toISOString(), ...(merged.length ? { payload: { ...prevPayload, full: true, timeChanged: merged } } : {}) }).eq("id", id).eq("status", "queued");
+    }
     kickWorker(env);
     return json({ ok: true, ...(message ? { message } : {}) });
   }

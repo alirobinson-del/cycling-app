@@ -419,14 +419,22 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       const keyDates = new Set(days.filter(isKey).map((s) => s.date));
       const longest = Math.max(0, ...days.map((s) => minutesOf(s.libraryId, s.params)));
       const easyDays = days
-        .filter((s) => changeable(s) && !isKey(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && s.libraryId !== "long-ride-tempo-finish" && !keyDates.has(addDays(s.date, 1)) && minutesOf(s.libraryId, s.params) >= 60)
+        .filter((s) => changeable(s) && !isKey(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && s.libraryId !== "long-ride-tempo-finish" && s.libraryId !== "long-ride-tempo-blocks" && !keyDates.has(addDays(s.date, 1)) && minutesOf(s.libraryId, s.params) >= 60)
         .sort((a, b) => minutesOf(b.libraryId, b.params) - minutesOf(a.libraryId, a.params));
       const before = failKeys(plan, ctx);
       let done = false;
       for (const day of easyDays) {
         const mins = minutesOf(day.libraryId, day.params);
         const options: Session[] = mins >= 150 && mins === longest
-          ? [{ date: day.date, slot: day.slot, libraryId: "long-ride-tempo-finish", params: { minutes: Math.min(300, Math.round(mins / 15) * 15), finish_min: 30 }, reason: "The long ride finishes with 30 minutes of tempo: steady, comfortably hard riding on tired legs." + evidenceNote("long-ride-tempo-finish") }]
+          ? (() => {
+              // The long ride's tempo alternates week to week: a tempo finish, or tempo blocks mid-ride.
+              const finish: Session = { date: day.date, slot: day.slot, libraryId: "long-ride-tempo-finish", params: { minutes: Math.min(300, Math.round(mins / 15) * 15), finish_min: 30 }, reason: "The long ride finishes with 30 minutes of tempo: steady, comfortably hard riding on tired legs." + evidenceNote("long-ride-tempo-finish") };
+              const blocks: Session = { date: day.date, slot: day.slot, libraryId: "long-ride-tempo-blocks", params: { minutes: Math.max(150, Math.min(300, Math.round(mins / 15) * 15)), blocks: 2, block_min: 15 }, reason: (PURPOSE["long-ride-tempo-blocks"]?.why ?? "") + evidenceNote("long-ride-tempo-blocks") };
+              // Every third base week the tempo goes in a midweek ride instead, and the long ride
+              // takes another format (step 5).
+              if (week.type === "base" && week.weekNo % 3 === 0) return [];
+              return week.weekNo % 2 === 0 ? [blocks, finish] : [finish, blocks];
+            })()
           : week.type !== "base" ? [] : TEMPO_OPTIONS.filter((p) => minutesOf(p.libraryId, p.params) <= mins && (week.recommendedHours === undefined || minutesOf(p.libraryId, p.params) >= mins - 20)).map((p) => ({ date: day.date, slot: day.slot, ...p, reason: "Tempo: steady, comfortably hard blocks between your easy riding and the hard sessions, the controlled middle of a pyramidal base. Evidence: Rosenblat et al. 2025 (pyramidal and polarised equal); Filipas et al. 2022 (pyramidal, then polarised)." }));
         // Never past the phase's middle-zone share (step 4 would only take it out again).
         const midOk = (trial: Session[]) => { const z = trial.filter((s) => inWeek(s.date)).reduce((t, s) => { const q = summarise(buildSession(s.libraryId, s.params)).zones; return { all: t.all + q.low + q.mid + q.high, mid: t.mid + q.mid }; }, { all: 0, mid: 0 }); return z.all === 0 || (100 * z.mid) / z.all <= split.mid; };
@@ -448,13 +456,13 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       const load = days.reduce((t, s) => { const z = summarise(buildSession(s.libraryId, s.params)).zones; return { all: t.all + z.low + z.mid + z.high, mid: t.mid + z.mid }; }, { all: 0, mid: 0 });
       if (load.all === 0 || (100 * load.mid) / load.all <= split.mid) break;
       const midDays = days
-        .filter((s) => changeable(s) && !isKey(s) && (LIBRARY_BY_ID[s.libraryId]?.energySystem === "tempo" || s.libraryId === "long-ride-tempo-finish"))
+        .filter((s) => changeable(s) && !isKey(s) && (LIBRARY_BY_ID[s.libraryId]?.energySystem === "tempo" || s.libraryId === "long-ride-tempo-finish" || s.libraryId === "long-ride-tempo-blocks"))
         .sort((a, b) => summarise(buildSession(b.libraryId, b.params)).zones.mid - summarise(buildSession(a.libraryId, a.params)).zones.mid);
       const before = failKeys(plan, ctx);
       let eased = false;
       for (const day of midDays) {
         const mins = Math.max(60, Math.round(minutesOf(day.libraryId, day.params) / 15) * 15);
-        const easy: Session = day.libraryId === "long-ride-tempo-finish"
+        const easy: Session = day.libraryId === "long-ride-tempo-finish" || day.libraryId === "long-ride-tempo-blocks"
           ? { date: day.date, slot: day.slot, libraryId: "long-ride", params: { minutes: Math.max(150, mins) }, reason: "A steady long ride: the week already has its share of tempo." + evidenceNote("long-ride") }
           : { date: day.date, slot: day.slot, libraryId: "z2-endurance", params: { minutes: mins }, reason: "Steady endurance: the week already has its share of tempo, so this stays easy." + evidenceNote("z2-endurance") };
         const trial = plan.map((s) => (s === day ? easy : s));
@@ -466,8 +474,52 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       }
       if (!eased) break;
     }
+
+    // 5. Long-ride variety: the weekend's long easy rides rotate through formats with the same easy
+    // dose (rolling, sprints, late sprints, building, fast spin, tempo blocks), never the same on
+    // both days of a pair and never past the phase's middle-zone share or any rule.
+    plan = varyLongRides(plan, ctx, week, changeable, split);
   }
   return plan.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** Long-ride formats in rotation order; "long-ride" itself stays in so the plain ride still comes up. */
+export const LONG_RIDE_ROTATION = ["long-ride-rolling", "long-ride-sprints", "long-ride-progressive", "long-ride", "long-ride-tempo-blocks", "long-ride-late-sprints", "long-ride-cadence"];
+
+const LONG_REASON: Record<string, string> = {
+  "long-ride": "A steady long ride: plain easy volume, the base the key sessions sit on.",
+};
+
+function varyLongRides<T extends Session>(planIn: T[], ctx: ValidationContext, week: SkeletonWeek, changeable: (s: Session) => boolean, split: { mid: number }): (T | Session)[] {
+  let plan: (T | Session)[] = planIn;
+  const ws = week.start;
+  const inWeek = (d: string) => d >= ws && d <= addDays(ws, 6);
+  const plainLong = (s: Session) => (s.libraryId === "long-ride" || s.libraryId === "z2-endurance") && minutesOf(s.libraryId, s.params) >= 120;
+  // The week's two longest easy rides (the weekend pair for a rider with long weekend slots).
+  const longs = plan.filter((s) => inWeek(s.date) && changeable(s) && plainLong(s)).sort((a, b) => minutesOf(b.libraryId, b.params) - minutesOf(a.libraryId, a.params)).slice(0, 2).sort((a, b) => a.date.localeCompare(b.date));
+  const midShare = (trial: Session[]) => { const z = trial.filter((s) => inWeek(s.date)).reduce((t, s) => { const q = summarise(buildSession(s.libraryId, s.params)).zones; return { all: t.all + q.low + q.mid + q.high, mid: t.mid + q.mid }; }, { all: 0, mid: 0 }); return z.all === 0 ? 0 : (100 * z.mid) / z.all; };
+  const used = new Set(plan.filter((s) => inWeek(s.date)).map((s) => s.libraryId));
+  longs.forEach((day, i) => {
+    const mins = Math.round(minutesOf(day.libraryId, day.params) / 15) * 15;
+    const start = (week.weekNo * 2 + i) % LONG_RIDE_ROTATION.length;
+    const order = [...LONG_RIDE_ROTATION.slice(start), ...LONG_RIDE_ROTATION.slice(0, start)];
+    const before = failKeys(plan, ctx);
+    for (const id of order) {
+      if (id !== "long-ride" && used.has(id)) continue;
+      const spec = LIBRARY_BY_ID[id]!.params.minutes!;
+      if (mins < spec.min || mins > spec.max) continue;
+      if ((id === "long-ride-sprints" || id === "long-ride-late-sprints") && blockedForSprint(day.date, ctx.gymDays)) continue;
+      const ride: Session = { date: day.date, slot: day.slot, libraryId: id, params: { minutes: mins }, reason: (LONG_REASON[id] ?? `${PURPOSE[id]?.why ?? "Easy volume in a different shape."}`) + evidenceNote(id) };
+      const trial = plan.map((s) => (s === day ? ride : s));
+      // Formats with middle-zone time only when the week has room for it.
+      if (midShare(trial) > split.mid && midShare(trial) > midShare(plan)) continue;
+      if (!noWorse(trial, before, ctx)) continue;
+      plan = trial;
+      used.add(id);
+      break;
+    }
+  });
+  return plan;
 }
 
 /** Volume: the week lands near its target hours (the rider's available time when the plan is

@@ -608,6 +608,61 @@ export const LIBRARY: LibraryEntry[] = [
     variants: { easier: "vo2-5x4" },
     build: (x) => ({ name: "Pmax intervals", blocks: [warmup(true), rep(x.reps!, "Pmax", sec(x.rep_s!, x.work_pct! - 3, x.work_pct! + 3, "Press lap"), sec(x.rep_s! * 2, 45, 55)), cooldown()] }),
   }),
+  // Long-ride formats (variety for the weekend rides; same easy dose, different shape).
+  entry({
+    id: "long-ride-rolling", name: "Rolling long ride", energySystem: "endurance", isKey: false,
+    evidenceGrade: "weak", source: "Durability (Spragg et al. 2022); outdoor terrain variety within a pyramidal distribution (Rosenblat et al. 2025)", terrain: "any",
+    outdoorNotes: "A hilly or rolling route. Ride each climb at the top of endurance, never into tempo; spin the descents and eat on them.", abortRules: [],
+    params: { minutes: p(120, 300, 180, "min"), climbs: p(4, 8, 6) },
+    variants: { easier: "long-ride" },
+    build: (x) => ({ name: "Rolling long ride", blocks: [once("Settle in", st(20, 56, 68)), rep(x.climbs!, "Climbs", st(5, 70, 76, "Climb steady"), st(Math.max(5, Math.floor((x.minutes! - 30 - x.climbs! * 5) / x.climbs!)), 58, 70)), once("Steady", st(10, 56, 66))] }),
+  }),
+  entry({
+    id: "long-ride-sprints", name: "Long ride with sprints", energySystem: "endurance", isKey: false,
+    evidenceGrade: "moderate", source: "Almquist et al. 2020 (sprints inside endurance rides kept sprint power and 20-min power)", terrain: "any",
+    outdoorNotes: "A 10-15 second sprint on a quiet straight every 20 minutes or so; everything else easy. Stop the sprints if they get slower.", abortRules: STD_ABORT_SPRINT,
+    params: { minutes: p(120, 300, 180, "min"), reps: p(4, 8, 6) },
+    variants: { easier: "long-ride" },
+    build: (x) => {
+      const gap = Math.max(5, Math.floor((x.minutes! - 30) / x.reps!) - 1);
+      return { name: "Long ride with sprints", blocks: [once("Settle in", st(20, 56, 68)), rep(x.reps!, "Sprints", sec(12, 150, 200, "Sprint"), st(gap, 58, 70)), once("Steady", st(Math.max(5, x.minutes! - 20 - x.reps! * (gap + 0.2)), 56, 68))] };
+    },
+  }),
+  entry({
+    id: "long-ride-late-sprints", name: "Long ride with late sprints", energySystem: "endurance", isKey: false,
+    evidenceGrade: "moderate", source: "Almquist et al. 2020; sprint power when fatigued decides races (van Erp et al. 2022)", terrain: "any",
+    outdoorNotes: "All easy for the first two hours, eating well, then a handful of 15-second sprints on tired legs with 5 minutes easy between.", abortRules: STD_ABORT_SPRINT,
+    params: { minutes: p(150, 300, 180, "min"), reps: p(4, 6, 5) },
+    variants: { easier: "long-ride" },
+    build: (x) => ({ name: "Long ride with late sprints", blocks: [once("Steady", st(Math.max(60, x.minutes! - x.reps! * 5.25 - 10), 58, 72)), rep(x.reps!, "Late sprints", sec(15, 150, 200, "Sprint"), st(5, 55, 65)), once("Cool down", st(10, 50, 60))] }),
+  }),
+  entry({
+    id: "long-ride-progressive", name: "Progressive long ride", energySystem: "endurance", isKey: false,
+    evidenceGrade: "weak", source: "Durability: holding power late in long rides (Spragg et al. 2022; Leo et al. 2024); coaching practice for the shape", terrain: "any",
+    outdoorNotes: "Start properly easy and build through the ride, finishing at the top of endurance. Never into tempo. Eat from the first hour.", abortRules: [],
+    params: { minutes: p(120, 300, 180, "min") },
+    variants: { easier: "long-ride" },
+    build: (x) => {
+      const t = Math.floor(x.minutes! / 3);
+      return { name: "Progressive long ride", blocks: [once("Easy", st(t, 55, 63)), once("Steady", st(t, 62, 69)), once("Strong", st(x.minutes! - 2 * t, 68, 75, "Top of endurance"))] };
+    },
+  }),
+  entry({
+    id: "long-ride-cadence", name: "Long ride with cadence work", energySystem: "endurance", isKey: false,
+    evidenceGrade: "practice_only", source: "Coaching practice (pedalling skill); endurance volume per Seiler 2010", terrain: "flat_loop",
+    outdoorNotes: "Every half hour, a few minutes spinning fast (100-110 rpm) at the same easy power, then back to your normal cadence.", abortRules: [],
+    params: { minutes: p(120, 300, 180, "min"), blocks: p(3, 6, 4) },
+    variants: { easier: "long-ride" },
+    build: (x) => ({ name: "Long ride with cadence work", blocks: [once("Settle in", st(20, 56, 68)), rep(x.blocks!, "Fast spin", st(4, 60, 70, "100-110 rpm, same easy power"), st(Math.max(5, Math.floor((x.minutes! - 30) / x.blocks!) - 4), 58, 70)), once("Steady", st(10, 56, 66))] }),
+  }),
+  entry({
+    id: "long-ride-tempo-blocks", name: "Long ride with tempo blocks", energySystem: "endurance", isKey: false,
+    evidenceGrade: "moderate", source: "Durability (Spragg et al. 2023); pyramidal distribution (Rosenblat et al. 2025)", terrain: "any",
+    outdoorNotes: "After an hour of easy riding, two or three blocks of steady tempo with easy riding between; then home easy. Eat through the tempo.", abortRules: ["Skip the last block if you've under-fuelled or feel dizzy."],
+    params: { minutes: p(150, 300, 180, "min"), blocks: p(2, 3, 2), block_min: p(10, 20, 15, "min") },
+    variants: { easier: "long-ride" },
+    build: (x) => ({ name: "Long ride with tempo blocks", blocks: [once("Steady", st(60, 58, 70)), rep(x.blocks!, "Tempo", st(x.block_min!, 78, 86, "Steady tempo"), st(10, 56, 66)), once("Steady", st(Math.max(10, x.minutes! - 60 - x.blocks! * (x.block_min! + 10)), 56, 68))] }),
+  }),
   entry({
     id: "race-pace-long", name: "Long race pace", energySystem: "race_pace", isKey: true,
     evidenceGrade: "practice_only", source: "50-mile TT pacing (88-92% for 1 h 45-2 h); durability (Barsumyan 2025) and fuelling 60-90 g/h (Jeukendrup 2014); no trial of the format", terrain: "flat_loop",

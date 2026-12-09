@@ -326,15 +326,17 @@ export const handlers: Record<string, Handler> = {
     // The rider's own choices (swaps, Edit day, reported rides) survive every re-plan, full ones
     // included; only an active health flag overrides them (rest comes first when ill).
     const ill = ctx.healthFlags.some((f) => !f.clearedAt);
-    const chosen = ill ? [] : stored.filter((s) => (s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)) && !pins.some((p) => p.date === s.date)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    const chosen = ill ? [] : stored.filter((s) => (s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)) && !pins.some((p) => p.date === s.date) && !(((job.payload as { timeChanged?: string[] }).timeChanged ?? []).includes(s.date) && durationS(buildSession(s.libraryId, s.params)) / 60 > (ctx.availability[s.date] ?? 0) + 1)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
     // Today is locked on automatic re-plans (commit keeps it as it is), so the planner is told so
     // and plans the rest around it, rather than around a today that would be thrown away.
-    const todayKept = ill ? [] : stored.filter((s) => s.date === today && !pins.some((p) => p.date === today) && !chosen.some((c) => c.date === today)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    // Days whose time the rider just changed are designed afresh (today included), never held.
+    const timeChanged = new Set(((job.payload as { timeChanged?: string[] }).timeChanged ?? []).filter((x) => x >= today && x <= to));
+    const todayKept = ill || timeChanged.has(today) ? [] : stored.filter((s) => s.date === today && !pins.some((p) => p.date === today) && !chosen.some((c) => c.date === today)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
     // A full re-plan with no adapt reason (a settings change, the rider's own re-plan) leaves the
     // next two days as they are, rest days included, so tomorrow's ride doesn't change under the
     // rider. Only days that still fit the time available and pass the rules are kept, and if the
     // plan can't be built around them it is built without them.
-    const steadyDates = [addDays(today, 1), addDays(today, 2)].filter((x) => !pins.some((p) => p.date === x) && !chosen.some((c) => c.date === x));
+    const steadyDates = [addDays(today, 1), addDays(today, 2)].filter((x) => !pins.some((p) => p.date === x) && !chosen.some((c) => c.date === x) && !timeChanged.has(x));
     const holdNext = full && !trigger && !ill && stored.length > 0; // not the very first plan
     let steady = holdNext ? stored.filter((s) => steadyDates.includes(s.date) && durationS(buildSession(s.libraryId, s.params)) / 60 <= (ctx.availability[s.date] ?? 0) + 1).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason })) : [];
     let steadyRest = holdNext ? steadyDates.filter((x) => !stored.some((s) => s.date === x)) : [];
@@ -382,7 +384,8 @@ export const handlers: Record<string, Handler> = {
       ctx,
       reason: outcome.source === "claude" ? outcome.summary : `Standard week: ${outcome.why}`,
       ...(trigger ? { rule: trigger } : {}),
-      approvedBy: trigger ? "auto_rule" : "planner",
+      // The rider changing today's time is the rider's own change, so today may change too.
+      approvedBy: timeChanged.has(today) ? "rider" : trigger ? "auto_rule" : "planner",
     });
     let r = await commit();
     if (!r.ok && full && (steady.length || steadyRest.length)) {
