@@ -260,3 +260,12 @@ describe("planned to the rider's time (JOIN / TrainerRoad style)", () => {
     expect((100 * z.mid) / z.all).toBeLessThanOrEqual(12.5);
   });
 });
+
+describe("fitToAvailability: the short day", () => {
+  it("a week with a day off already keeps all its other time", async () => {
+    const { fitToAvailability } = await import("../src/skeleton");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const av = Object.fromEntries(range(START, 7).map((d, i) => [d, [0, 90, 75, 90, 90, 180, 180][i]!]));
+    expect(fitToAvailability(sk, av)[0]!.targetHours).toBe(11.75);
+  });
+});

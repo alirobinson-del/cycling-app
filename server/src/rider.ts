@@ -84,9 +84,12 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   if (untrackedOn) {
     const restDow = week.indexOf(Math.min(...week));
     const perDay = (untrackedHours * 60) / 6;
+    // Only before the first ride Intervals.icu has: from then on, a day with no synced ride really
+    // had none (a gym day, a rest day), so it counts as no riding rather than an estimate.
+    const firstSynced = (acts.data ?? []).map((a) => String(a.start_utc).slice(0, 10)).sort()[0] ?? today;
     for (const d of range(addDays(today, -28), 28)) {
       // Not on the usual rest day, or a day the rider set to no riding (they really rested).
-      if (byDay.has(d) || dow(d) === restDow || availability[d] === 0) continue;
+      if (d >= firstSynced || byDay.has(d) || dow(d) === restDow || availability[d] === 0) continue;
       byDay.set(d, { minutes: perDay, tss: (perDay / 60) * 45 });
       estimatedDays.add(d);
     }

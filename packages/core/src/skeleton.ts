@@ -184,7 +184,7 @@ export function blockOf(sk: SkeletonWeek[], date: string): SkeletonWeek[] {
 
 /** Fit each week to the time the rider has (as JOIN and TrainerRoad plan within your schedule):
  * loading weeks and recovery weeks aim at every available minute except one short day (the
- * shortest day is cut to 45 min, the week's easy day). Recovery weeks keep those hours as easy
+ * shortest day is cut to 45 min, the week's easy day, unless a day is already 45 min or less). Recovery weeks keep those hours as easy
  * riding (easyVolume). Taper and race weeks keep the plan's own volume cut. The plan's
  * recommendation stays on each week as recommendedHours. */
 export function fitToAvailability(sk: SkeletonWeek[], availability: Record<string, number>): SkeletonWeek[] {
@@ -193,8 +193,9 @@ export function fitToAvailability(sk: SkeletonWeek[], availability: Record<strin
     const riding = days.filter((m) => m > 0);
     const recommendedHours = w.recommendedHours ?? w.targetHours;
     if (riding.length === 0 || w.type === "taper" || w.type === "race") return { ...w, recommendedHours };
-    const short = Math.max(0, Math.min(...riding) - 45);
-    const hours = Math.floor(((days.reduce((t, m) => t + m, 0) - short) / 60) * 2) / 2;
+    // A week that already has a day of 45 min or less (or none) has its short day.
+    const short = Math.min(...days) <= 45 ? 0 : Math.min(...riding) - 45;
+    const hours = Math.floor(((days.reduce((t, m) => t + m, 0) - short) / 60) * 4) / 4;
     return { ...w, recommendedHours, targetHours: hours, ...(w.type === "recovery" ? { easyVolume: true } : {}) };
   });
 }

@@ -367,7 +367,13 @@ export const handlers: Record<string, Handler> = {
       return outcome;
     };
     let outcome = await plan(fixed, open);
-    if (dry) return; // a test of the planner: nothing is saved or sent to the Bolt
+    if (dry) {
+      // A test of the planner: nothing is saved or sent to the Bolt. What it would plan, and the
+      // numbers it planned from, are kept for diagnosis.
+      const wk = rider.skeleton.filter((w) => w.start >= weekStart(today) && w.start <= to).map((w) => ({ start: w.start, type: w.type, target: w.targetHours, rec: w.recommendedHours }));
+      await d.store.setCursor("planner_dry", JSON.stringify({ at: new Date((d.now ?? Date.now)()).toISOString(), source: outcome.source, ctl: Math.round(ctx.ctl), atl: Math.round(ctx.atl), weeks: wk, history: ctx.history.filter((h) => h.date >= weekStart(today)), open: open ?? null, fixed: fixed.map((f) => [f.date, f.libraryId]), plan: outcome.plan.map((p) => [p.date, p.libraryId, p.params]), fails: outcome.validation.findings.map((f) => `${f.rule} ${f.date ?? ""} ${f.message}`) }));
+      return;
+    }
     const commit = () => commitPlanChange(d.store, d.writer, {
       ftp: rider.ftp,
       plan: outcome.plan,
