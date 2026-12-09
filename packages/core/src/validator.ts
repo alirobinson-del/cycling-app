@@ -275,7 +275,12 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     const refMinutes = ref ? (refKnown ? Math.max(weekMinutes(ref.start), ref.targetHours * 60) : ref.targetHours * 60) : sk.targetHours * 60;
     const mins = weekMinutes(ws);
     if (LOADING.includes(sk.type) && ref && mins > refMinutes * 1.1 + 1) fail(6, `Week is ${(mins / 60).toFixed(1)} h, over 10% above the reference week (${(refMinutes / 60).toFixed(1)} h)`, ws);
-    if (sk.type === "recovery" && mins > refMinutes * 0.7 + 1) fail(9, `Recovery week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 70%)`, ws);
+    // A recovery week the rider keeps at full hours (easyVolume) takes the load out instead:
+    // nothing above tempo beyond its one light key session, and little middle-zone time.
+    if (sk.type === "recovery" && sk.easyVolume) {
+      const hard = load.minutes > 0 ? (100 * (load.zones.mid + load.zones.high)) / load.minutes : 0;
+      if (ws >= ctx.today && hard > 10) fail(9, `Easy recovery week has ${hard.toFixed(0)}% of its time at tempo or harder (max 10%)`, ws);
+    } else if (sk.type === "recovery" && mins > refMinutes * 0.7 + 1) fail(9, `Recovery week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 70%)`, ws);
     if (sk.type === "taper" && mins > refMinutes * 0.6 + 1) fail(10, `Taper week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 60%)`, ws);
 
     // Rule 11: long ride when the week is 12 h or more. Only real riding counts: estimated days

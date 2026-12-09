@@ -1,5 +1,5 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { addDays, buildSession, clampParams, buildSkeleton, withRollingBlocks, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { addDays, buildSession, clampParams, buildSkeleton, fitToAvailability, withRollingBlocks, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
 
@@ -28,7 +28,7 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
   const block = blocks.data?.[0];
   const goal = (block?.goals?.kind ?? "ftp") as GoalType;
-  const skeleton = withRollingBlocks(buildSkeleton({
+  const planSkeleton = withRollingBlocks(buildSkeleton({
     goal,
     start: block?.start_date ?? weekStart(today),
     hours: Number(block?.hours ?? 11),
@@ -37,10 +37,13 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
 
   const week: number[] = [75, 90, 90, 90, 60, 240, 180];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
-  const span = range(addDays(skeleton[0]!.start, -7), skeleton.length * 7 + 28);
+  const span = range(addDays(planSkeleton[0]!.start, -7), planSkeleton.length * 7 + 28);
   const dow = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7;
   const availability: Record<string, number> = Object.fromEntries(span.map((d) => [d, week[dow(d)] ?? 0]));
   for (const o of overrides.data ?? []) availability[o.date as string] = o.max_minutes as number; // one-off day changes win
+  // The plan uses the time the rider has (JOIN/TrainerRoad style): each week's hours come from
+  // their availability; the block's own recommendation stays on each week for display.
+  const skeleton = fitToAvailability(planSkeleton, availability);
   const gymDays: GymDay[] = span.flatMap((d) =>
     (gym.data ?? []).filter((g) => (g.date ? g.date === d : g.weekday === dow(d))).map((g) => ({ date: d, type: g.type, time: g.time })),
   );

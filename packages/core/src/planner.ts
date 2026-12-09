@@ -300,6 +300,7 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
   const weeks = [...new Set(plan.map((s) => weekStart(s.date)))];
   for (const ws of weeks) {
     const week = ctx.skeleton.find((w) => w.start === ws);
+    if (week?.type === "recovery" && week.easyVolume) plan = fillWeek(plan, ctx, week, changeable);
     if (!week || !LOADING_TYPES.includes(week.type)) continue;
     const inWeek = (d: string) => d >= ws && d <= addDays(ws, 6);
     const isKey = (s: Session) => Boolean(LIBRARY_BY_ID[s.libraryId]?.isKey);
@@ -363,37 +364,8 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       if (!added) break;
     }
 
-    // 3. Volume: the week lands near its target hours, as TrainerRoad's Plan Builder sets a
-    // weekly volume for every week of the plan (and the evidence review's 10-15 h for this goal).
-    // The long ride grows towards the week's long-ride length first (Dynamic Endurance), then the
-    // other endurance rides by 15 minutes, never past the day's time, the long ride, or any rule.
-    // Days already ridden this week count. (Done before tempo, which keeps a ride's length.)
-    const targetMin = week.targetHours * 60;
-    const done = ctx.history.filter((h) => inWeek(h.date) && h.date < ctx.today).reduce((t, h) => t + h.minutes, 0);
-    for (let guard = 0; guard < 16; guard++) {
-      const days = plan.filter((s) => inWeek(s.date) && s.date >= ctx.today);
-      const total = done + days.reduce((t, s) => t + minutesOf(s.libraryId, s.params), 0);
-      if (total >= targetMin - 20) break;
-      const longest = Math.max(0, ...days.map((s) => minutesOf(s.libraryId, s.params)));
-      const stretchable = days
-        .filter((s) => changeable(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && s.libraryId !== "recovery-spin" && typeof s.params.minutes === "number")
-        .sort((a, b) => minutesOf(b.libraryId, b.params) - minutesOf(a.libraryId, a.params));
-      const before = failKeys(plan, ctx);
-      let grew = false;
-      for (const day of stretchable) {
-        const mins = minutesOf(day.libraryId, day.params);
-        const cap = Math.min(ctx.availability[day.date] ?? 0, mins === longest ? Math.max(week.longRideMin ?? 180, mins) : longest - 15);
-        if (mins + 15 > cap) continue;
-        const grown = { ...day, params: { ...day.params, minutes: day.params.minutes! + 15 } };
-        const trial = plan.map((s) => (s === day ? grown : s));
-        if (noWorse(trial, before, ctx)) {
-          plan = trial;
-          grew = true;
-          break;
-        }
-      }
-      if (!grew) break;
-    }
+    // 3. Volume (fills the week towards its hours; see fillWeek below).
+    plan = fillWeek(plan, ctx, week, changeable);
 
     // 2. Middle-intensity riding: a week with almost none gets tempo (a tempo finish on the long
     // ride first, then a tempo ride), never the day before a quality session, until the week is
@@ -415,8 +387,10 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
         const mins = minutesOf(day.libraryId, day.params);
         const options: Session[] = mins >= 150 && mins === longest
           ? [{ date: day.date, slot: day.slot, libraryId: "long-ride-tempo-finish", params: { minutes: Math.min(300, Math.round(mins / 15) * 15), finish_min: 30 }, reason: "The long ride finishes with 30 minutes of tempo: steady, comfortably hard riding on tired legs." + evidenceNote("long-ride-tempo-finish") }]
-          : week.type !== "base" ? [] : TEMPO_OPTIONS.filter((p) => minutesOf(p.libraryId, p.params) <= mins).map((p) => ({ date: day.date, slot: day.slot, ...p, reason: "Tempo: steady, comfortably hard blocks between your easy riding and the hard sessions, the controlled middle of a pyramidal base. Evidence: Rosenblat et al. 2025 (pyramidal and polarised equal); Filipas et al. 2022 (pyramidal, then polarised)." }));
-        const pick = options.find((o) => noWorse(plan.map((s) => (s === day ? o : s)), before, ctx));
+          : week.type !== "base" ? [] : TEMPO_OPTIONS.filter((p) => minutesOf(p.libraryId, p.params) <= mins && (week.recommendedHours === undefined || minutesOf(p.libraryId, p.params) >= mins - 20)).map((p) => ({ date: day.date, slot: day.slot, ...p, reason: "Tempo: steady, comfortably hard blocks between your easy riding and the hard sessions, the controlled middle of a pyramidal base. Evidence: Rosenblat et al. 2025 (pyramidal and polarised equal); Filipas et al. 2022 (pyramidal, then polarised)." }));
+        // Never past the phase's middle-zone share (step 4 would only take it out again).
+        const midOk = (trial: Session[]) => { const z = trial.filter((s) => inWeek(s.date)).reduce((t, s) => { const q = summarise(buildSession(s.libraryId, s.params)).zones; return { all: t.all + q.low + q.mid + q.high, mid: t.mid + q.mid }; }, { all: 0, mid: 0 }); return z.all === 0 || (100 * z.mid) / z.all <= split.mid; };
+        const pick = options.find((o) => { const trial = plan.map((s) => (s === day ? o : s)); return midOk(trial) && noWorse(trial, before, ctx); });
         if (pick) {
           plan = plan.map((s) => (s === day ? pick : s));
           done = true;
@@ -425,8 +399,108 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       }
       if (!done) break;
     }
+
+    // 4. Middle zone kept controlled: a week above its phase share (pyramidal base 12.5%, build
+    // 12.5%, race-specific 7.5%; the evidence review's "controlled middle") turns tempo rides
+    // into endurance and a tempo finish into a plain long ride, same length, until it is back.
+    for (let guard = 0; guard < 4; guard++) {
+      const days = plan.filter((s) => inWeek(s.date));
+      const load = days.reduce((t, s) => { const z = summarise(buildSession(s.libraryId, s.params)).zones; return { all: t.all + z.low + z.mid + z.high, mid: t.mid + z.mid }; }, { all: 0, mid: 0 });
+      if (load.all === 0 || (100 * load.mid) / load.all <= split.mid) break;
+      const midDays = days
+        .filter((s) => changeable(s) && !isKey(s) && (LIBRARY_BY_ID[s.libraryId]?.energySystem === "tempo" || s.libraryId === "long-ride-tempo-finish"))
+        .sort((a, b) => summarise(buildSession(b.libraryId, b.params)).zones.mid - summarise(buildSession(a.libraryId, a.params)).zones.mid);
+      const before = failKeys(plan, ctx);
+      let eased = false;
+      for (const day of midDays) {
+        const mins = Math.max(60, Math.round(minutesOf(day.libraryId, day.params) / 15) * 15);
+        const easy: Session = day.libraryId === "long-ride-tempo-finish"
+          ? { date: day.date, slot: day.slot, libraryId: "long-ride", params: { minutes: Math.max(150, mins) }, reason: "A steady long ride: the week already has its share of tempo." + evidenceNote("long-ride") }
+          : { date: day.date, slot: day.slot, libraryId: "z2-endurance", params: { minutes: mins }, reason: "Steady endurance: the week already has its share of tempo, so this stays easy." + evidenceNote("z2-endurance") };
+        const trial = plan.map((s) => (s === day ? easy : s));
+        if (noWorse(trial, before, ctx)) {
+          plan = trial;
+          eased = true;
+          break;
+        }
+      }
+      if (!eased) break;
+    }
   }
   return plan.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** Volume: the week lands near its target hours (the rider's available time when the plan is
+ * fitted to it, as JOIN and TrainerRoad plan within your schedule; otherwise the block's hours).
+ * Key days use their spare time first: easy endurance after the main set (extend_min), the
+ * intervals unchanged. Then the long ride grows towards the week's long-ride length (Dynamic
+ * Endurance) and the other endurance rides by 15 minutes, never past the day's time, the long
+ * ride, or any rule. Days already ridden this week count. In an easy-volume recovery week the
+ * light key session's spare time is easy riding too. */
+function fillWeek<T extends Session>(planIn: T[], ctx: ValidationContext, week: SkeletonWeek, changeable: (s: Session) => boolean): T[] {
+  let plan = planIn;
+  const ws = week.start;
+  const inWeek = (d: string) => d >= ws && d <= addDays(ws, 6);
+  const targetMin = week.targetHours * 60;
+  const done = ctx.history.filter((h) => inWeek(h.date) && h.date < ctx.today).reduce((t, h) => t + h.minutes, 0);
+  const events = ctx.events.filter((e) => inWeek(e.date) && e.date >= ctx.today).reduce((t, e) => t + e.expectedMinutes, 0);
+  const total = () => done + events + plan.filter((s) => inWeek(s.date) && s.date >= ctx.today).reduce((t, s) => t + minutesOf(s.libraryId, s.params), 0);
+  // When the week is fitted to the rider's time, a day with time but no ride (and no event) gets an
+  // endurance ride; one easy or rest day always stays (rule 5).
+  for (const date of week.recommendedHours !== undefined ? range(ws, 7) : []) {
+    if (date < ctx.today || plan.some((s) => s.date === date) || ctx.events.some((e) => e.date === date) || total() >= targetMin - 20) continue;
+    const mins = Math.floor(Math.min(ctx.availability[date] ?? 0, 90, targetMin - total()) / 15) * 15;
+    const ride = { date, slot: "morning" as const, libraryId: "z2-endurance", params: { minutes: mins }, reason: "Steady endurance in the time you have: easy volume that supports the key sessions." + evidenceNote("z2-endurance") } as unknown as T;
+    if (mins < 45 || !changeable(ride)) continue;
+    const trial = [...plan, ride];
+    if (noWorse(trial, failKeys(plan, ctx), ctx)) plan = trial;
+  }
+  const grow = (longOnly: boolean) => {
+    for (let guard = 0; guard < 40; guard++) {
+      if (total() >= targetMin - 20) break;
+      const days = plan.filter((s) => inWeek(s.date) && s.date >= ctx.today);
+      const longest = Math.max(0, ...days.map((s) => minutesOf(s.libraryId, s.params)));
+      const stretchable = days
+        .filter((s) => changeable(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && s.libraryId !== "recovery-spin" && typeof s.params.minutes === "number")
+        .sort((a, b) => minutesOf(b.libraryId, b.params) - minutesOf(a.libraryId, a.params));
+      const before = failKeys(plan, ctx);
+      let grew = false;
+      for (const day of stretchable) {
+        const mins = minutesOf(day.libraryId, day.params);
+        const cap = Math.min(ctx.availability[day.date] ?? 0, mins === longest ? Math.max(week.longRideMin ?? 180, mins) : longest);
+        if (mins + 15 > cap || (longOnly && mins !== longest)) continue;
+        const grown = { ...day, params: { ...day.params, minutes: day.params.minutes! + 15 } };
+        const trial = plan.map((s) => (s === day ? grown : s));
+        if (noWorse(trial, before, ctx)) {
+          plan = trial;
+          grew = true;
+          break;
+        }
+      }
+      if (!grew) break;
+    }
+  };
+  // The long ride first (durability), then key days, then the other endurance rides.
+  grow(true);
+  {
+    const keys = plan.filter((s) => inWeek(s.date) && changeable(s) && LIBRARY_BY_ID[s.libraryId]?.isKey && !s.params.extend_min && LIBRARY_BY_ID[s.libraryId]?.energySystem !== "endurance");
+    for (const day of keys) {
+      const left = targetMin - total();
+      // To the nearest 5 minutes, so a 62-minute session in a 90-minute slot rides 90.
+      const add = Math.floor(Math.min((ctx.availability[day.date] ?? 0) - minutesOf(day.libraryId, day.params), left, 120) / 5) * 5;
+      if (add < 10) continue;
+      const before = failKeys(plan, ctx);
+      for (const a of [add, add - 15, add - 30].filter((x) => x >= 10)) {
+        const trial = plan.map((s) => (s === day ? { ...day, params: { ...day.params, extend_min: a } } : s));
+        if (noWorse(trial, before, ctx)) {
+          plan = trial;
+          break;
+        }
+      }
+    }
+  }
+  grow(false);
+  return plan;
 }
 
 /** Tempo sessions from longest to shortest, so the ride keeps most of its time. */

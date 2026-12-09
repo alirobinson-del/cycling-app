@@ -63,12 +63,13 @@ function BlockOutlook({ app }: { app: App }) {
               <span style={{ fontSize: 14, fontWeight: 600 }}>
                 Week {w.weekNo} · <span style={{ color: PHASE_COLOUR(w.type) === "var(--line-2)" ? "var(--muted)" : PHASE_COLOUR(w.type) }}>{PHASE_NAME[w.type] ?? w.type}</span>
               </span>
-              <span className="mono small" style={{ textAlign: "right" }}>{w.targetHours} h target</span>
-              <div style={{ gridColumn: "1 / -1", position: "relative", height: 8, borderRadius: 4, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`Week ${w.weekNo}: target ${w.targetHours} hours${p !== null ? `, ${hrs(p)} planned` : ""}`}>
+              <span className="mono small" style={{ textAlign: "right" }}>{w.targetHours} h{w.easyVolume ? " easy" : ""}</span>
+              <div style={{ gridColumn: "1 / -1", position: "relative", height: 8, borderRadius: 4, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`Week ${w.weekNo}: ${w.targetHours} hours planned to your time${w.recommendedHours !== undefined ? `, ${w.recommendedHours} recommended` : ""}${p !== null ? `, ${hrs(p)} planned` : ""}`}>
                 <div style={{ position: "absolute", inset: 0, width: `${(w.targetHours / max) * 100}%`, background: PHASE_COLOUR(w.type), opacity: 0.35 }} />
                 {p !== null && <div className="arrive" style={{ position: "absolute", inset: 0, width: `${Math.min(100, (p / 60 / max) * 100)}%`, background: PHASE_COLOUR(w.type) }} />}
               </div>
               <span className="small" style={{ gridColumn: "1 / -1" }}>
+                {w.recommendedHours !== undefined && w.recommendedHours !== w.targetHours ? `Recommended ${w.recommendedHours} h, planned to your time · ` : ""}
                 {w.keyDefault} key session{w.keyDefault === 1 ? "" : "s"} · long ride {hrs(w.longRideMin ?? 180)}
                 {p !== null ? ` · ${hrs(p)} planned${current ? " from today" : ""}` : ""}
               </span>

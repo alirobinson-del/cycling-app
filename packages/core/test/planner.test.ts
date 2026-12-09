@@ -212,3 +212,51 @@ describe("plan-wide volume (Plan Builder style)", () => {
     expect(long.params.minutes).toBeGreaterThan(150);
   });
 });
+
+describe("planned to the rider's time (JOIN / TrainerRoad style)", () => {
+  const AV = [75, 90, 75, 90, 90, 180, 180]; // 13 h
+  const av = (start: string, n: number) => Object.fromEntries(range(start, n).map((d, i) => [d, AV[i % 7]!]));
+
+  it("fits loading and recovery weeks to the time available, keeping the recommendation", async () => {
+    const { fitToAvailability } = await import("../src/skeleton");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const fit = fitToAvailability(sk, av(START, sk.length * 7));
+    const base = fit.find((w) => w.type === "base")!;
+    expect(base.targetHours).toBe(12.5); // 13 h less the short day cut to 45 min
+    expect(base.recommendedHours).toBe(sk.find((w) => w.type === "base")!.targetHours);
+    const rec = fit.find((w) => w.type === "recovery")!;
+    expect(rec.easyVolume).toBe(true);
+    expect(rec.targetHours).toBe(12.5);
+  });
+
+  it("a key session uses the day's spare time with easy riding, and empty days get a ride", async () => {
+    const { fitToAvailability } = await import("../src/skeleton");
+    const { strengthenWeeks } = await import("../src/planner");
+    const sk = fitToAvailability(buildSkeleton({ goal: "ftp", start: START, hours: 11 }), av(START, 84));
+    const w = sk[0]!;
+    const c = ctx(w.start, sk, { availability: av(START, 84), history: [] });
+    const s = (d: number, libraryId: string, params: Record<string, number> = {}) => ({ date: addDays(w.start, d), slot: "morning" as const, libraryId, params });
+    const plan = [s(0, "recovery-spin", { minutes: 45 }), s(1, "vo2-30-15", { reps: 13, sets: 2 }), s(3, "threshold-3x12", { reps: 2 }), s(5, "long-ride", { minutes: 150 }), s(6, "z2-endurance", { minutes: 120 })];
+    const out = strengthenWeeks(plan, c, { goal: "ftp" }) as typeof plan;
+    const mins = (x: (typeof plan)[number]) => summarise(buildSession(x.libraryId, x.params)).minutes;
+    const tue = out.find((x) => x.date === addDays(w.start, 1))!;
+    expect(mins(tue)).toBeGreaterThan(80);
+    expect(mins(tue)).toBeLessThanOrEqual(90);
+    expect(out.some((x) => x.date === addDays(w.start, 2))).toBe(true); // Wednesday had time and no ride
+    const total = out.reduce((t, x) => t + mins(x), 0);
+    expect(total).toBeGreaterThan(11.5 * 60);
+    expect(out.find((x) => x.date === w.start)!.params.minutes).toBe(45); // the short day stays short
+  });
+
+  it("trims a week's middle zone back to its phase share", async () => {
+    const { strengthenWeeks } = await import("../src/planner");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const w = sk[0]!;
+    const c = ctx(w.start, sk);
+    const s = (d: number, libraryId: string, params: Record<string, number> = {}) => ({ date: addDays(w.start, d), slot: "morning" as const, libraryId, params });
+    const plan = [s(1, "threshold-3x12", { reps: 2 }), s(2, "z2-endurance", { minutes: 90 }), s(3, "vo2-30-15"), s(4, "recovery-spin", { minutes: 30 }), s(5, "long-ride-tempo-finish", { minutes: 240, finish_min: 30 }), s(6, "tempo-long", { reps: 2, rep_min: 40 })];
+    const out = strengthenWeeks(plan, c, { goal: "ftp" });
+    const z = out.reduce((t, x) => { const q = summarise(buildSession(x.libraryId, x.params)).zones; return { all: t.all + q.low + q.mid + q.high, mid: t.mid + q.mid }; }, { all: 0, mid: 0 });
+    expect((100 * z.mid) / z.all).toBeLessThanOrEqual(12.5);
+  });
+});

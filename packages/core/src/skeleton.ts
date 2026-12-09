@@ -1,6 +1,6 @@
 // Block skeleton (spec 4.5 step 1): week types, target hours, key budgets and splits.
 
-import { addDays, daysBetween, weekStart } from "./dates";
+import { addDays, daysBetween, range, weekStart } from "./dates";
 import type { WeekType } from "./types";
 
 export type GoalType = "ftp" | "tt10" | "tt25" | "tt50" | "short_climb" | "long_climb" | "sprint_crit_road";
@@ -53,6 +53,12 @@ export interface SkeletonWeek {
    * Endurance) within the 3-5 h the evidence review sets for durability (Spragg 2022), and never
    * more than about a third of the block's weekly hours; shorter in recovery, taper and race weeks. */
   longRideMin?: number;
+  /** The plan's own recommendation for the week (the block's hours by phase), kept for display
+   * when the week is fitted to the rider's available time (fitToAvailability). */
+  recommendedHours?: number;
+  /** A recovery week that keeps the rider's hours but takes the load out: all easy riding and
+   * one light key session (the rider's choice instead of a 65% week). */
+  easyVolume?: boolean;
   /** 1 for the block the rider set up; 2, 3... for blocks that roll on automatically after it. */
   blockNo?: number;
 }
@@ -174,4 +180,21 @@ export function withRollingBlocks(sk: SkeletonWeek[], goal: GoalType, hours: num
 export function blockOf(sk: SkeletonWeek[], date: string): SkeletonWeek[] {
   const w = sk.find((x) => x.start <= date && date < addDays(x.start, 7)) ?? sk[0];
   return sk.filter((x) => (x.blockNo ?? 1) === (w?.blockNo ?? 1));
+}
+
+/** Fit each week to the time the rider has (as JOIN and TrainerRoad plan within your schedule):
+ * loading weeks and recovery weeks aim at every available minute except one short day (the
+ * shortest day is cut to 45 min, the week's easy day). Recovery weeks keep those hours as easy
+ * riding (easyVolume). Taper and race weeks keep the plan's own volume cut. The plan's
+ * recommendation stays on each week as recommendedHours. */
+export function fitToAvailability(sk: SkeletonWeek[], availability: Record<string, number>): SkeletonWeek[] {
+  return sk.map((w) => {
+    const days = range(w.start, 7).map((d) => availability[d] ?? 0);
+    const riding = days.filter((m) => m > 0);
+    const recommendedHours = w.recommendedHours ?? w.targetHours;
+    if (riding.length === 0 || w.type === "taper" || w.type === "race") return { ...w, recommendedHours };
+    const short = Math.max(0, Math.min(...riding) - 45);
+    const hours = Math.floor(((days.reduce((t, m) => t + m, 0) - short) / 60) * 2) / 2;
+    return { ...w, recommendedHours, targetHours: hours, ...(w.type === "recovery" ? { easyVolume: true } : {}) };
+  });
 }

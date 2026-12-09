@@ -159,3 +159,14 @@ describe("validator", () => {
     expect(validate([s("2026-11-20", "z2-endurance")], ctx()).ok).toBe(false);
   });
 });
+
+describe("easy-volume recovery week", () => {
+  it("rule 9: full hours are fine when the load comes out; intensity is not", () => {
+    const c = ctx({}, "recovery");
+    c.skeleton = c.skeleton.map((w) => (w.type === "recovery" ? { ...w, easyVolume: true } : w));
+    const easy = [s(TUE, "z2-endurance", { minutes: 90 }), s(WED, "z2-endurance", { minutes: 90 }), s(THU, "threshold-3x12", { reps: 2, rep_min: 10 }), s(FRI, "recovery-spin"), s(SAT, "long-ride", { minutes: 210 }), s(SUN, "z2-endurance", { minutes: 120 })];
+    expect(rules(validate(easy, c))).not.toContain(9);
+    const hard = easy.map((x) => (x.date === SUN ? s(SUN, "tempo-long", { reps: 2, rep_min: 40 }) : x.date === WED ? s(WED, "tempo-long", { reps: 2, rep_min: 40 }) : x));
+    expect(rules(validate(hard, c))).toContain(9);
+  });
+});
