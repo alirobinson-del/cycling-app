@@ -42,6 +42,8 @@ export const KEY_MAX_BY_TYPE: Record<WeekType, number> = {
 };
 
 const LOADING: WeekType[] = ["base", "build", "specialty"];
+/** Loading weeks between easier weeks. */
+export const LOADING_RUN = 5;
 
 export interface SkeletonWeek {
   weekNo: number;
@@ -102,10 +104,11 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
     // Sharpen mini-block: loading weeks only, then race week (spec 4.5).
     for (let i = 0; i < loading; i++) types.push("specialty");
   } else {
-    // 3:1 loading/recovery; never put a recovery week immediately before the tail.
+    // 5:1 loading/recovery (the rider found 3:1 too frequent; the evidence for 3:1 is weak, and
+    // easier weeks keep the hours as easy riding); never a recovery week right before the tail.
     let run = 0;
     for (let i = 0; i < loading; i++) {
-      if (run === 3 && i !== loading - 1) {
+      if (run === LOADING_RUN && i !== loading - 1) {
         types.push("recovery");
         run = 0;
       } else {
@@ -123,7 +126,9 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
     const filled = mesos.filter((m) => m.length > 0);
     filled.forEach((m, k) => {
       const fromEnd = filled.length - k;
-      for (const i of m) types[i] = fromEnd === 1 ? "specialty" : fromEnd === 2 ? "build" : "base";
+      // A block with no event and two mesocycles is base then build (nothing race-specific to sharpen for).
+      const phase: WeekType = fromEnd === 1 ? (hasEvent || filled.length > 2 ? "specialty" : "build") : fromEnd === 2 ? (hasEvent || filled.length > 2 ? "build" : "base") : "base";
+      for (const i of m) types[i] = phase;
     });
   }
   types.push(...tail);
@@ -134,7 +139,7 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
   const r15 = (m: number) => Math.floor(m / 15) * 15;
   return types.map((type, i) => {
     let targetHours: number;
-    const overload = mesoPos >= 1;
+    const overload = mesoPos === 1 || mesoPos === 2; // two weeks of three key sessions (Rønnestad)
     if (type === "recovery") {
       targetHours = h * 0.65;
       mesoPos = 0;
@@ -183,8 +188,8 @@ export function blockOf(sk: SkeletonWeek[], date: string): SkeletonWeek[] {
 }
 
 /** Fit each week to the time the rider has (as JOIN and TrainerRoad plan within your schedule):
- * loading weeks and recovery weeks aim at every available minute except one short day (the
- * shortest day is cut to 45 min, the week's easy day, unless a day is already 45 min or less). Recovery weeks keep those hours as easy
+ * loading weeks and recovery weeks aim at every available minute; the week's easy day is a
+ * recovery ride filling its slot. Recovery weeks keep those hours as easy
  * riding (easyVolume). Taper and race weeks keep the plan's own volume cut. The plan's
  * recommendation stays on each week as recommendedHours. */
 export function fitToAvailability(sk: SkeletonWeek[], availability: Record<string, number>): SkeletonWeek[] {
@@ -193,9 +198,8 @@ export function fitToAvailability(sk: SkeletonWeek[], availability: Record<strin
     const riding = days.filter((m) => m > 0);
     const recommendedHours = w.recommendedHours ?? w.targetHours;
     if (riding.length === 0 || w.type === "taper" || w.type === "race") return { ...w, recommendedHours };
-    // A week that already has a day of 45 min or less (or none) has its short day.
-    const short = Math.min(...days) <= 45 ? 0 : Math.min(...riding) - 45;
-    const hours = Math.floor(((days.reduce((t, m) => t + m, 0) - short) / 60) * 4) / 4;
+    // Every day as the rider set it; the week's easy day is a recovery ride in its slot.
+    const hours = Math.floor((days.reduce((t, m) => t + m, 0) / 60) * 4) / 4;
     return { ...w, recommendedHours, targetHours: hours, ...(w.type === "recovery" ? { easyVolume: true } : {}) };
   });
 }

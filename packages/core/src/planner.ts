@@ -455,13 +455,21 @@ function fillWeek<T extends Session>(planIn: T[], ctx: ValidationContext, week: 
     const trial = [...plan, ride];
     if (noWorse(trial, failKeys(plan, ctx), ctx)) plan = trial;
   }
+  // When fitted to the rider's time, the week's recovery ride fills its slot (still all easy).
+  if (week.recommendedHours !== undefined) {
+    plan = plan.map((s) => {
+      if (!inWeek(s.date) || !changeable(s) || s.libraryId !== "recovery-spin") return s;
+      const m = Math.min(LIBRARY_BY_ID["recovery-spin"]!.params.minutes!.max, Math.floor((ctx.availability[s.date] ?? 0) / 5) * 5);
+      return m > (s.params.minutes ?? 0) ? { ...s, params: { ...s.params, minutes: m } } : s;
+    });
+  }
   const grow = (longOnly: boolean) => {
     for (let guard = 0; guard < 40; guard++) {
       if (total() >= targetMin - 20) break;
       const days = plan.filter((s) => inWeek(s.date) && s.date >= ctx.today);
       const longest = Math.max(0, ...days.map((s) => minutesOf(s.libraryId, s.params)));
       const stretchable = days
-        .filter((s) => changeable(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && s.libraryId !== "recovery-spin" && typeof s.params.minutes === "number")
+        .filter((s) => changeable(s) && LIBRARY_BY_ID[s.libraryId]?.energySystem === "endurance" && typeof s.params.minutes === "number")
         .sort((a, b) => minutesOf(b.libraryId, b.params) - minutesOf(a.libraryId, a.params));
       const before = failKeys(plan, ctx);
       let grew = false;

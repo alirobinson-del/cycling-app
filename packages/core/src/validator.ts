@@ -259,7 +259,8 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
         // on a rest day: an hour of riding at about 35 TSS).
         const h = dl ? undefined : hist.get(d);
         if (h && !h.hadKey && h.tss <= EASY_DAY_TSS) return true;
-        return m === 0 || (m <= 45 && keysOn(d) === 0 && (!dl || [...dl.energy].every((e) => e === "recovery")));
+        // Rest, or recovery riding only (any length: the rider uses their whole slot).
+        return m === 0 || (dl !== undefined && keysOn(d) === 0 && [...dl.energy].every((e) => e === "recovery"));
       });
       if (!easy) fail(5, "No rest day or very easy day this week", ws);
     }

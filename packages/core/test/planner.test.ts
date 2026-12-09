@@ -150,11 +150,11 @@ describe("regression: high levels never drop key sessions", () => {
 describe("evidence-led quality sessions", () => {
   it("two key sessions a week by default; three only in build overload weeks", () => {
     const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    let run = 0;
     for (const w of sk) {
-      if (w.type === "build") {
-        const prev = sk[w.weekNo - 2];
-        expect(w.keyDefault, `week ${w.weekNo}`).toBe(prev && prev.type === "build" ? 3 : 2);
-      } else if (["base", "specialty", "taper"].includes(w.type)) expect(w.keyDefault, `week ${w.weekNo}`).toBe(2);
+      run = ["base", "build", "specialty"].includes(w.type) ? run + 1 : 0;
+      if (w.type === "build") expect(w.keyDefault, `week ${w.weekNo}`).toBe(run === 2 || run === 3 ? 3 : 2);
+      else if (["base", "specialty", "taper"].includes(w.type)) expect(w.keyDefault, `week ${w.weekNo}`).toBe(2);
     }
   });
 
@@ -222,11 +222,11 @@ describe("planned to the rider's time (JOIN / TrainerRoad style)", () => {
     const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
     const fit = fitToAvailability(sk, av(START, sk.length * 7));
     const base = fit.find((w) => w.type === "base")!;
-    expect(base.targetHours).toBe(12.5); // 13 h less the short day cut to 45 min
+    expect(base.targetHours).toBe(13); // every day as the rider set it
     expect(base.recommendedHours).toBe(sk.find((w) => w.type === "base")!.targetHours);
     const rec = fit.find((w) => w.type === "recovery")!;
     expect(rec.easyVolume).toBe(true);
-    expect(rec.targetHours).toBe(12.5);
+    expect(rec.targetHours).toBe(13);
   });
 
   it("a key session uses the day's spare time with easy riding, and empty days get a ride", async () => {
@@ -245,7 +245,7 @@ describe("planned to the rider's time (JOIN / TrainerRoad style)", () => {
     expect(out.some((x) => x.date === addDays(w.start, 2))).toBe(true); // Wednesday had time and no ride
     const total = out.reduce((t, x) => t + mins(x), 0);
     expect(total).toBeGreaterThan(11.5 * 60);
-    expect(out.find((x) => x.date === w.start)!.params.minutes).toBe(45); // the short day stays short
+    expect(out.find((x) => x.date === w.start)!.params.minutes).toBe(75); // the easy day fills its slot, all recovery riding
   });
 
   it("trims a week's middle zone back to its phase share", async () => {
