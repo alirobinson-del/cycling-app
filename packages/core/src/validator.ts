@@ -4,6 +4,7 @@
 import { addDays, daysBetween, range, weekStart } from "./dates";
 import { LIBRARY_BY_ID, ParamError, resolveParams } from "./library";
 import { addLoad, type LoadSummary, stepFitness, summarise, ZERO_LOAD } from "./metrics";
+import type { Readiness } from "./readiness";
 import { KEY_MAX_BY_TYPE, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
 import type { GymDay, HealthFlag, Params, Slot, TrainingEvent, WeekType } from "./types";
 import { compileChecked, WorkoutError } from "./workout";
@@ -38,6 +39,8 @@ export interface ValidationContext {
   /** Fitness and fatigue at the start of `today` (from Intervals.icu). */
   ctl: number;
   atl: number;
+  /** Today's readiness (readiness.ts): amber turns the next key session into easy riding. */
+  readiness?: Readiness;
 }
 
 export type Severity = "fail" | "warn";
@@ -240,7 +243,7 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
       // Judged on weeks the plan covers in full. A week already under way only has its last
       // few days in the plan, where one threshold session can't fit any percentage rule.
       if (mid > 25) (ws >= ctx.today ? fail : warn)(4, `Middle zone ${mid.toFixed(0)}% of time (max 25%)`, ws);
-      const target = SPLIT_BY_TYPE[sk.type];
+      const target = sk.split ?? SPLIT_BY_TYPE[sk.type];
       if (target && fullyKnown) {
         for (const z of ["low", "mid", "high"] as const) {
           const v = pct(load.zones[z]);

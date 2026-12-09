@@ -1,4 +1,4 @@
-import { blockOf, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { blockOf, GOAL_PROFILES, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
 import { Wave } from "../ui/Wave";
@@ -54,6 +54,8 @@ function BlockOutlook({ app }: { app: App }) {
         <span className="section-title">Your block, week by week</span>
         <span className="small">week {ahead[0]!.weekNo} of {block.length}</span>
       </div>
+      <p className="small" style={{ margin: "0 0 10px" }}>{GOAL_PROFILES[app.settings.plan.goal].method}</p>
+      {derived.readiness?.state && <ReadinessLine r={derived.readiness} next={ahead.find((w) => w.type === "recovery")} />}
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {shown.map((w) => {
           const p = inHorizon(w.start) ? planned(w.start) : null;
@@ -63,14 +65,14 @@ function BlockOutlook({ app }: { app: App }) {
               <span style={{ fontSize: 14, fontWeight: 600 }}>
                 Week {w.weekNo} · <span style={{ color: PHASE_COLOUR(w.type) === "var(--line-2)" ? "var(--muted)" : PHASE_COLOUR(w.type) }}>{PHASE_NAME[w.type] ?? w.type}</span>
               </span>
-              <span className="mono small" style={{ textAlign: "right" }}>{w.targetHours} h{w.easyVolume ? " easy" : ""}</span>
+              <span className="mono small" style={{ textAlign: "right" }}>{w.targetHours} h{w.easyVolume ? " easy" : w.unload === "triggered" ? " cut" : ""}</span>
               <div style={{ gridColumn: "1 / -1", position: "relative", height: 8, borderRadius: 4, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`Week ${w.weekNo}: ${w.targetHours} hours planned to your time${w.recommendedHours !== undefined ? `, ${w.recommendedHours} recommended` : ""}${p !== null ? `, ${hrs(p)} planned` : ""}`}>
                 <div style={{ position: "absolute", inset: 0, width: `${(w.targetHours / max) * 100}%`, background: PHASE_COLOUR(w.type), opacity: 0.35 }} />
                 {p !== null && <div className="arrive" style={{ position: "absolute", inset: 0, width: `${Math.min(100, (p / 60 / max) * 100)}%`, background: PHASE_COLOUR(w.type) }} />}
               </div>
               <span className="small" style={{ gridColumn: "1 / -1" }}>
                 {w.recommendedHours !== undefined && w.recommendedHours !== w.targetHours ? `Recommended ${w.recommendedHours} h, planned to your time · ` : ""}
-                {w.keyDefault} key session{w.keyDefault === 1 ? "" : "s"} · long ride {hrs(w.longRideMin ?? 180)}
+                {w.keyDefault} key session{w.keyDefault === 1 ? "" : "s"} · long ride {hrs(w.longRideMin ?? 180)}{w.backToBack ? " + back-to-back weekend" : ""}
                 {p !== null ? ` · ${hrs(p)} planned${current ? " from today" : ""}` : ""}
               </span>
             </div>
@@ -80,6 +82,23 @@ function BlockOutlook({ app }: { app: App }) {
       {ahead.length > 3 && (
         <button className="btn press" style={{ minHeight: 40 }} onClick={() => { cue("tick"); setOpen(!open); }}>{open ? "Show less" : `Show all ${ahead.length} weeks`}</button>
       )}
+    </div>
+  );
+}
+
+const READY_COLOUR = { green: "var(--ok)", amber: "var(--warn)", red: "var(--accent)" } as const;
+
+/** Readiness and what it did to the cadence: green extends the run a week, red brings the easier
+ * week forward, amber eases a key session today or tomorrow. */
+function ReadinessLine({ r, next }: { r: NonNullable<App["derived"]["readiness"]>; next?: { weekNo: number; start: string } }) {
+  if (!r.state) return null;
+  const what = r.state === "green" ? `Readiness good: loading runs ${(r.loadingRun ?? 4) + 1} weeks before the easier week` : r.state === "amber" ? "Readiness down: a key session today or tomorrow is eased to steady riding" : "Readiness low: the easier week comes forward, with fewer hours";
+  return (
+    <div className="small" style={{ display: "flex", gap: 8, alignItems: "baseline", margin: "0 0 12px" }}>
+      <span aria-hidden style={{ width: 8, height: 8, borderRadius: 4, background: READY_COLOUR[r.state], flex: "none", transform: "translateY(-1px)" }} />
+      <span>
+        {what}{next ? ` (week ${next.weekNo})` : ""}.{r.reasons?.length ? ` ${r.reasons[0]}.` : r.hrvBaseline === false ? " Add morning HRV and wellness in Intervals.icu to sharpen this." : ""}
+      </span>
     </div>
   );
 }

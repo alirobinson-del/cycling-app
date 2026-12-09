@@ -1,5 +1,5 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { addDays, buildSession, clampParams, buildSkeleton, fitToAvailability, withRollingBlocks, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { addDays, assessReadiness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
 
@@ -8,11 +8,13 @@ export interface Rider {
   maxHr: number;
   goal: GoalType;
   skeleton: ReturnType<typeof buildSkeleton>;
+  /** Today's readiness (HRV band, wellness, key-session outcomes) and the cadence it set. */
+  readiness: Readiness;
   ctx: (today: string) => ValidationContext;
 }
 
 export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string): Promise<Rider> {
-  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks] = await Promise.all([
+  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),
     db.from("gym_days").select("*"),
@@ -23,17 +25,41 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     db.from("availability_overrides").select("date, max_minutes").gte("date", addDays(today, -7)),
     db.from("planned_sessions").select("date").eq("is_key", true).neq("status", "swapped").gte("date", addDays(today, -42)).lt("date", today),
     db.from("ride_marks").select("date").gte("date", addDays(today, -28)).lt("date", today),
+    db.from("progression_log").select("date, system, score, rpe").gte("date", addDays(today, -14)).lt("date", today),
+    intervals.wellness(addDays(today, -35), today).catch(() => []),
+    db.from("app_state").select("value").eq("key", "cursor:readiness").maybeSingle(),
   ]);
   const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
   const block = blocks.data?.[0];
   const goal = (block?.goals?.kind ?? "ftp") as GoalType;
-  const planSkeleton = withRollingBlocks(buildSkeleton({
+  // Readiness (report P1): HRV against its 4-week band, the wellness answers in Intervals.icu, and
+  // how the last key sessions went. It sets the recovery cadence (green extends the run a week,
+  // red brings the unload forward) and turns a key session easy on an amber day.
+  const EXPECTED_RPE: Record<string, number> = { threshold: 7, vo2: 8, anaerobic: 9, sprint: 9 };
+  const readiness = assessReadiness({
+    today,
+    wellness: (wellnessLog as Awaited<ReturnType<IntervalsClient["wellness"]>>).map((w) => ({ date: w.id, hrv: w.hrv ?? null, soreness: w.soreness ?? null, fatigue: w.fatigue ?? null, stress: w.stress ?? null, mood: w.mood ?? null, motivation: w.motivation ?? null, sleepQuality: w.sleepQuality ?? null })),
+    keys: (outcomes.data ?? []).filter((o) => o.system in EXPECTED_RPE).map((o) => ({ date: o.date as string, score: o.score as number | null, rpe: o.rpe as number | null, expectedRpe: EXPECTED_RPE[o.system as string]! })),
+  });
+  const birthYear = Number(profile.data.birth_year ?? 0);
+  const loadingRun = loadingRunForAge(birthYear > 1900 ? Number(today.slice(0, 4)) - birthYear : undefined);
+  // Cadence decisions already made (a run extended last week stays extended), then today's.
+  let prior: Cadence | null = null;
+  try {
+    prior = (JSON.parse(String(lastReadiness.data?.value ?? "null")) as { cadence?: Cadence } | null)?.cadence ?? null;
+  } catch {
+    prior = null;
+  }
+  const planned = plannedSkeleton({
     goal,
     start: block?.start_date ?? weekStart(today),
     hours: Number(block?.hours ?? 11),
+    loadingRun,
     ...(block?.goals?.target_date ? { eventDate: block.goals.target_date } : {}),
-  }), goal, Number(block?.hours ?? 11), addDays(today, 28));
+  }, addDays(today, 28), today, readiness.state, prior);
+  const planSkeleton = planned.skeleton;
+  void db.from("app_state").upsert({ key: "cursor:readiness", value: JSON.stringify({ at: today, ...readiness, loadingRun, ...(planned.cadence ? { cadence: planned.cadence } : {}) }), updated_at: new Date().toISOString() }).then(() => undefined, () => undefined);
 
   const week: number[] = [75, 90, 90, 90, 60, 240, 180];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
@@ -101,14 +127,14 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   };
   const history = range(addDays(today, -42), 42).map((d) => ({ date: d, minutes: byDay.get(d)?.minutes ?? 0, tss: byDay.get(d)?.tss ?? 0, hadKey: !estimatedDays.has(d) && hadKey(d), ...(estimatedDays.has(d) ? { estimated: true } : {}) }));
 
-  const wellness = await intervals.wellness(addDays(today, -1), today);
-  const w = wellness.at(-1);
+  const w = (wellnessLog as Awaited<ReturnType<IntervalsClient["wellness"]>>).filter((x) => x.ctl !== undefined).at(-1);
 
   return {
     ftp: profile.data.ftp_w,
     maxHr: profile.data.max_hr ?? 185,
     goal,
     skeleton,
+    readiness,
     ctx: (t: string) => ({
       today: t,
       skeleton,
@@ -119,6 +145,8 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
       history,
       ctl: Math.max(w?.ctl ?? 0, floorCtl),
       atl: Math.max(w?.atl ?? 0, floorCtl),
+      // Amber only changes today and tomorrow, so it applies when planning from today.
+      ...(t === today ? { readiness } : {}),
     }),
   };
 }

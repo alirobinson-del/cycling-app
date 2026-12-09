@@ -11,7 +11,10 @@ export type EnergySystem =
   | "race_pace"
   | "test";
 
-export type EvidenceGrade = "strong" | "moderate" | "weak";
+/** Strong: several RCTs or meta-analyses in trained athletes. Moderate: one or two controlled
+ * trials in trained cyclists. Weak: a small study, another population or extrapolation.
+ * Practice-only: coaching or vendor convention with no trial behind it. */
+export type EvidenceGrade = "strong" | "moderate" | "weak" | "practice_only";
 
 export type Terrain = "any" | "flat_loop" | "steady_climb" | "quiet_sprint_road";
 

@@ -84,7 +84,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "sweet-spot", name: "Sweet spot", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Practitioner method; no RCT as a named method", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Practitioner method; no RCT as a named method", terrain: "flat_loop",
     outdoorNotes: "Steady roads with few junctions.", abortRules: STD_ABORT_LONG,
     params: { reps: p(2, 4, 3), rep_min: p(10, 20, 15, "min"), rest_min: p(3, 6, 5, "min") },
     build: (x) => ({ name: "Sweet spot", blocks: [warmup(), rep(x.reps!, "Sweet spot", st(x.rep_min!, 88, 93, "Press lap"), st(x.rest_min!, 55, 65)), cooldown()] }),
@@ -107,7 +107,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "race-pace-1x40", name: "Race pace 1 × 40", energySystem: "race_pace", isKey: true,
-    evidenceGrade: "weak", source: "TT specificity (evidence review s.3); coaching practice", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "TT specificity: long intervals at race pace (Newton, British Cycling); no trial of the format", terrain: "flat_loop",
     outdoorNotes: "Even pacing, 5-10% more into headwinds and up drags. First 3 minutes no more than 5% over target.",
     abortRules: STD_ABORT_LONG,
     params: { rep_min: p(25, 50, 40, "min"), work_pct: p(92, 100, 97, "%FTP") },
@@ -125,7 +125,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "over-unders", name: "Over-unders", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Practitioner method; no RCT in trained cyclists", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Practitioner method; no RCT in trained cyclists", terrain: "flat_loop",
     outdoorNotes: "Rolling roads suit the surges.", abortRules: STD_ABORT_LONG,
     params: { sets: p(2, 4, 3), rest_min: p(4, 6, 5, "min") },
     build: (x) => ({
@@ -187,7 +187,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "openers", name: "Openers", energySystem: "race_pace", isKey: false,
-    evidenceGrade: "weak", source: "Taper practice (openers tagged weak in evidence review)", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Taper practice (openers tagged weak in evidence review)", terrain: "flat_loop",
     outdoorNotes: "Day before a race. Short and sharp, then home.", abortRules: [],
     params: { minutes: p(40, 75, 50, "min"), reps: p(2, 4, 3) },
     build: (x) => ({
@@ -304,7 +304,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "sweet-spot-long", name: "Long sweet spot", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Practitioner method; sub-threshold long intervals per Seiler et al. 2013", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Practitioner method; sub-threshold long intervals per Seiler et al. 2013", terrain: "flat_loop",
     outdoorNotes: "Long steady roads or a long climb. Seated, even pacing.", abortRules: STD_ABORT_LONG,
     params: { reps: p(2, 3, 2), rep_min: p(20, 30, 25, "min") },
     variants: { easier: "tempo-long", harder: "threshold-2x20" },
@@ -312,7 +312,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "sweet-spot-progressive", name: "Progressive sweet spot", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Practitioner method; progressive intensity per Sylta et al. 2016", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Practitioner method; progressive intensity per Sylta et al. 2016", terrain: "flat_loop",
     outdoorNotes: "Each rep steps up a little: start at the bottom of sweet spot, finish near threshold.", abortRules: STD_ABORT_LONG,
     params: { reps: p(2, 4, 3), step_min: p(4, 6, 5, "min") },
     variants: { easier: "sweet-spot" },
@@ -320,7 +320,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "sweet-spot-hills", name: "Sweet-spot hill repeats", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Practitioner method; climbing specificity", terrain: "steady_climb",
+    evidenceGrade: "practice_only", source: "Practitioner method; climbing specificity", terrain: "steady_climb",
     outdoorNotes: "A 6-10 minute climb. Ride up at sweet spot, roll back down easy.", abortRules: STD_ABORT_LONG,
     params: { reps: p(3, 6, 4), rep_min: p(6, 10, 8, "min") },
     variants: { easier: "z2-rolling", harder: "climb-repeats-threshold" },
@@ -346,7 +346,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "threshold-ladder", name: "Threshold ladder", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Practitioner format; threshold dose per Seiler et al. 2013", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Practitioner format; threshold dose per Seiler et al. 2013", terrain: "flat_loop",
     outdoorNotes: "Reps go up then down in length. Same power on every one.", abortRules: STD_ABORT_LONG,
     params: { peak_min: p(8, 12, 10, "min") },
     variants: { easier: "threshold-3x12" },
@@ -358,7 +358,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "threshold-cruise", name: "Cruise intervals", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Daniels (cruise intervals); short-rest threshold practice", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Daniels (cruise intervals); short-rest threshold practice", terrain: "flat_loop",
     outdoorNotes: "Short rests keep you near threshold all session. Rests are easy spinning, not stopping.", abortRules: STD_ABORT_LONG,
     params: { reps: p(5, 8, 6), rep_min: p(4, 6, 5, "min") },
     variants: { easier: "sweet-spot", harder: "threshold-2x20" },
@@ -390,7 +390,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "threshold-surges", name: "Threshold with surges", energySystem: "threshold", isKey: true,
-    evidenceGrade: "weak", source: "Race-specific variability (Xert-style surges); threshold dose per Seiler et al. 2013", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Race-specific variability (Xert-style surges); threshold dose per Seiler et al. 2013", terrain: "flat_loop",
     outdoorNotes: "Every two minutes, a 15-second surge, then back to just under threshold without easing off.", abortRules: STD_ABORT_LONG,
     params: { sets: p(2, 3, 3), surges: p(3, 5, 4), rest_min: p(4, 6, 5, "min") },
     variants: { easier: "over-unders" },
@@ -410,13 +410,13 @@ export const LIBRARY: LibraryEntry[] = [
     id: "race-pace-3x10", name: "Race pace 3 × 10", energySystem: "race_pace", isKey: true,
     evidenceGrade: "moderate", source: "Specificity principle; threshold intervals per Seiler et al. 2013", terrain: "flat_loop",
     outdoorNotes: "Race position, race cadence. Practise drinking without sitting up.", abortRules: STD_ABORT_LONG,
-    params: { reps: p(2, 4, 3), rep_min: p(8, 12, 10, "min"), work_pct: p(95, 103, 100, "%FTP") },
+    params: { reps: p(2, 4, 3), rep_min: p(5, 15, 10, "min"), work_pct: p(95, 105, 100, "%FTP") },
     variants: { easier: "threshold-3x12" },
     build: (x) => ({ name: "Race pace 3 × 10", blocks: [warmup(true), rep(x.reps!, "Race pace", st(x.rep_min!, x.work_pct! - 2, x.work_pct! + 2, "Race position"), st(4, 55, 65)), cooldown()] }),
   }),
   entry({
     id: "tt-simulation", name: "TT simulation", energySystem: "race_pace", isKey: true,
-    evidenceGrade: "weak", source: "Pacing practice: even pacing is optimal for flat TTs (Abbiss & Laursen 2008)", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Pacing practice: even pacing is optimal for flat TTs (Abbiss & Laursen 2008)", terrain: "flat_loop",
     outdoorNotes: "Ride it like the event: full warm-up, controlled first five minutes, empty it in the last five.", abortRules: STD_ABORT_LONG,
     params: { minutes: p(15, 40, 25, "min"), work_pct: p(92, 102, 98, "%FTP") },
     variants: { easier: "race-pace-3x10" },
@@ -485,7 +485,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "vo2-descending", name: "VO2 descending ladder", energySystem: "vo2", isKey: true,
-    evidenceGrade: "weak", source: "Decreasing work-interval format (Mølmen & Rønnestad 2024 review)", terrain: "any",
+    evidenceGrade: "practice_only", source: "Decreasing work-interval format (Mølmen & Rønnestad 2024 review)", terrain: "any",
     outdoorNotes: "Reps get shorter and a touch harder: 5, 4, 3, 2, 1 minutes.", abortRules: STD_ABORT_VO2,
     params: { recovery_min: p(2, 4, 3, "min") },
     variants: { easier: "vo2-6x3" },
@@ -501,7 +501,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "vo2-pyramid", name: "VO2 pyramid", energySystem: "vo2", isKey: true,
-    evidenceGrade: "weak", source: "Practitioner format (Zwift and TrainerRoad pyramids); VO2 dose per Rønnestad et al. 2020", terrain: "any",
+    evidenceGrade: "practice_only", source: "Practitioner format (Zwift and TrainerRoad pyramids); VO2 dose per Rønnestad et al. 2020", terrain: "any",
     outdoorNotes: "1, 2, 3, 2, 1 minutes, then again. Recover as long as you worked.", abortRules: STD_ABORT_VO2,
     params: { sets: p(1, 2, 2) },
     variants: { easier: "vo2-6x3" },
@@ -551,7 +551,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "crit-simulation", name: "Crit simulation", energySystem: "anaerobic", isKey: true,
-    evidenceGrade: "weak", source: "Race demands of criteriums (Ebert et al. 2006); specificity", terrain: "flat_loop",
+    evidenceGrade: "practice_only", source: "Race demands of criteriums (Ebert et al. 2006); specificity", terrain: "flat_loop",
     outdoorNotes: "Repeated corner accelerations: 15 seconds hard out of the saddle, then 45 seconds holding the wheel.", abortRules: STD_ABORT_VO2,
     params: { sets: p(2, 3, 2), reps: p(8, 12, 10) },
     variants: { easier: "tempo-bursts" },
@@ -567,7 +567,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "road-race-simulation", name: "Road race simulation", energySystem: "race_pace", isKey: true,
-    evidenceGrade: "weak", source: "Road race demands (Ebert et al. 2005); specificity and durability (Spragg et al. 2023)", terrain: "any",
+    evidenceGrade: "practice_only", source: "Road race demands (Ebert et al. 2005); specificity and durability (Spragg et al. 2023)", terrain: "any",
     outdoorNotes: "Steady tempo with attacks: one minute hard, then settle back to tempo without sitting up.", abortRules: STD_ABORT_LONG,
     params: { minutes: p(75, 180, 105, "min"), attacks: p(4, 8, 6) },
     variants: { easier: "tempo-bursts" },
@@ -585,7 +585,7 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "lead-out-sprints", name: "Lead-out sprints", energySystem: "sprint", isKey: true,
-    evidenceGrade: "weak", source: "Race-finish specificity; sprint power after fatigue (Menaspà et al. 2015)", terrain: "quiet_sprint_road",
+    evidenceGrade: "practice_only", source: "Race-finish specificity; sprint power after fatigue (Menaspà et al. 2015)", terrain: "quiet_sprint_road",
     outdoorNotes: "A minute fast like a lead-out, then sprint for the line. Quiet straight road.", abortRules: STD_ABORT_SPRINT,
     params: { reps: p(4, 6, 5), sprint_s: p(12, 20, 15, "s") },
     variants: { easier: "sprints-short" },
@@ -593,11 +593,44 @@ export const LIBRARY: LibraryEntry[] = [
   }),
   entry({
     id: "sprints-cadence", name: "High-speed sprints", energySystem: "sprint", isKey: true,
-    evidenceGrade: "weak", source: "Neuromuscular practice: sprint speed from a rolling start", terrain: "quiet_sprint_road",
+    evidenceGrade: "practice_only", source: "Neuromuscular practice: sprint speed from a rolling start", terrain: "quiet_sprint_road",
     outdoorNotes: "Rolling start at speed, small gear, spin it up as fast as you can.", abortRules: STD_ABORT_SPRINT,
     params: { reps: p(5, 8, 6) },
     variants: { easier: "sprints-short" },
     build: (x) => ({ name: "High-speed sprints", blocks: [warmup(true), rep(x.reps!, "Sprints", sec(12, 150, 200, "Small gear, max cadence"), st(5, 45, 55)), cooldown()] }),
+  }),
+  // Studied sessions added from the goal-plans report (2026-12).
+  entry({
+    id: "vo2-pmax", name: "Pmax intervals", energySystem: "vo2", isKey: true,
+    evidenceGrade: "moderate", source: "Laursen et al. 2002 (8 × 60% Tmax at Pmax: 40 km TT +4.4-5.8% in highly trained cyclists)", terrain: "steady_climb",
+    outdoorNotes: "About 2.5 minutes at the power you could hold for 4-5 minutes. Rest twice as long as the work.", abortRules: STD_ABORT_VO2,
+    params: { reps: p(5, 8, 6), rep_s: p(120, 180, 150, "s"), work_pct: p(115, 125, 120, "%FTP") },
+    variants: { easier: "vo2-5x4" },
+    build: (x) => ({ name: "Pmax intervals", blocks: [warmup(true), rep(x.reps!, "Pmax", sec(x.rep_s!, x.work_pct! - 3, x.work_pct! + 3, "Press lap"), sec(x.rep_s! * 2, 45, 55)), cooldown()] }),
+  }),
+  entry({
+    id: "race-pace-long", name: "Long race pace", energySystem: "race_pace", isKey: true,
+    evidenceGrade: "practice_only", source: "50-mile TT pacing (88-92% for 1 h 45-2 h); durability (Barsumyan 2025) and fuelling 60-90 g/h (Jeukendrup 2014); no trial of the format", terrain: "flat_loop",
+    outdoorNotes: "In your race position, after an hour of steady riding. Eat and drink as you would in the race: 70-90 g of carbs an hour.", abortRules: STD_ABORT_LONG,
+    params: { rep_min: p(40, 90, 60, "min"), work_pct: p(85, 92, 89, "%FTP") },
+    variants: { easier: "race-pace-1x40" },
+    build: (x) => ({ name: "Long race pace", blocks: [warmup(), once("Race pace", st(x.rep_min!, x.work_pct! - 2, x.work_pct! + 2, "Race position, eat and drink")), cooldown()] }),
+  }),
+  entry({
+    id: "sprints-kristoffersen", name: "Maximal sprint sets", energySystem: "sprint", isKey: true,
+    evidenceGrade: "moderate", source: "Kristoffersen et al. 2019 (3 × 4 maximal sprints twice a week: 30 s power +8.0% vs +2.6% for heavy strength)", terrain: "quiet_sprint_road",
+    outdoorNotes: "Seated, rolling at about 25 km/h, then all out. Two minutes easy between sprints, five between sets. Quiet straight road.", abortRules: STD_ABORT_SPRINT,
+    params: { sets: p(2, 3, 3), reps: p(3, 4, 4), rep_s: p(4, 10, 6, "s") },
+    variants: { easier: "sprints-short" },
+    build: (x) => {
+      const blocks: Block[] = [warmup(true)];
+      for (let i = 0; i < x.sets!; i++) {
+        blocks.push(rep(x.reps!, `Sprint set ${i + 1}`, sec(x.rep_s!, 160, 200, "All out"), st(2, 45, 55)));
+        if (i < x.sets! - 1) blocks.push(once("Easy", st(3, 50, 60)));
+      }
+      blocks.push(cooldown());
+      return { name: "Maximal sprint sets", blocks };
+    },
   }),
 ];
 

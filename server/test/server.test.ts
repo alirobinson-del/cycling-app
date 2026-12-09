@@ -618,10 +618,10 @@ describe("long-term use", () => {
     const today = addDays(end, 10);
     const sk = withRollingBlocks(base, "ftp", 11, addDays(today, 28));
     expect(sk.length).toBeGreaterThan(base.length);
-    expect(blockOf(sk, today)).toHaveLength(12);
+    expect(blockOf(sk, today)).toHaveLength(15);
     expect(blockOf(sk, today)[0]!.blockNo).toBe(2);
     const T = [75, 90, 90, 90, 60, 240, 180];
-    const c = { today, skeleton: sk, availability: Object.fromEntries(range("2026-11-16", 200).map((d, i) => [d, T[i % 7]!])), gymDays: [], events: [], healthFlags: [], history: [], ctl: 60, atl: 60 };
+    const c = { today, skeleton: sk, availability: Object.fromEntries(range("2026-11-16", 260).map((d, i) => [d, T[i % 7]!])), gymDays: [], events: [], healthFlags: [], history: [], ctl: 60, atl: 60 };
     const r = planHorizon({ today, goal: "ftp", skeleton: sk, ctx: c });
     expect(r.days.flatMap((d) => d.sessions).length).toBeGreaterThan(8);
     expect(r.result.ok).toBe(true);

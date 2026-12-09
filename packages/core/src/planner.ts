@@ -8,27 +8,21 @@ import { buildSession, LIBRARY_BY_ID } from "./library";
 import { summarise } from "./metrics";
 import { extendKeyDays } from "./fitday";
 import { DEFAULT_LEVELS, type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
+import { GOAL_PROFILES, type KeyChoice } from "./goals";
 import { type GoalType, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
 import type { GymDay, Params, TrainingEvent, WeekType } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
 
-interface KeyChoice {
-  id: string;
-  params?: Params;
-}
-
 const K = (id: string, params?: Params): KeyChoice => (params ? { id, params } : { id });
 
-/** Key sessions by goal and week type, in priority order. */
-const KEYS: Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>> = {
-  ftp: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-4x8"), K("vo2-30-15")], specialty: [K("threshold-4x8"), K("vo2-5x4")] },
-  tt10: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("vo2-5x4"), K("threshold-4x8")], specialty: [K("race-pace-1x40", { rep_min: 25, work_pct: 100 }), K("vo2-30-15")] },
-  tt25: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-4x8"), K("threshold-2x20")], specialty: [K("race-pace-1x40"), K("threshold-4x8")] },
-  tt50: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-2x20"), K("threshold-4x8")], specialty: [K("race-pace-1x40", { rep_min: 50, work_pct: 92 }), K("threshold-2x20")] },
-  short_climb: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("vo2-30-15"), K("vo2-5x4")], specialty: [K("vo2-5x4", { reps: 6 }), K("anaerobic-reps")] },
-  long_climb: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-30s")], build: [K("threshold-3x12"), K("threshold-4x8")], specialty: [K("threshold-4x8", { reps: 5 }), K("threshold-2x20")] },
-  sprint_crit_road: { base: [K("threshold-3x12", { reps: 2 }), K("sprints-short")], build: [K("vo2-30-15"), K("sprints-short")], specialty: [K("anaerobic-reps"), K("sprints-30s")] },
-};
+/** Key sessions by goal and week type, in priority order (Key A, then Key B), from the goal
+ * profiles (goals.ts). */
+const KEYS: Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>> = Object.fromEntries(
+  Object.entries(GOAL_PROFILES).map(([g, p]) => [g, { base: p.keys.base, build: p.keys.build, specialty: p.keys.specialty }]),
+) as unknown as Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>>;
+/** A goal's intensity targets (%FTP parameters) stay as the goal sets them; the rider's level
+ * sets the volume. */
+const fixedPct = (k: KeyChoice): Params => Object.fromEntries(Object.entries(k.params ?? {}).filter(([n]) => /pct$/.test(n)));
 /** Variety (spec 4.4 v2): each planned key session rotates week to week through a family of
  * sessions that train the same thing at a similar dose, so the stimulus stays on plan but the
  * rides don't repeat. The first member is the original choice. Base weeks use lighter families.
@@ -45,7 +39,8 @@ const FAMILY: Record<string, KeyChoice[]> = {
   "sprints-30s": [K("sprints-30s"), K("sprints-standing")],
   "sprints-short": [K("sprints-short"), K("sprints-standing")],
   "anaerobic-reps": [K("anaerobic-reps"), K("punchy-climbs"), K("pursuit-2min")],
-  "race-pace-1x40": [K("race-pace-1x40"), K("race-pace-3x10")],
+  "sub-threshold-4x16": [K("sub-threshold-4x16"), K("threshold-2x15"), K("threshold-3x12")],
+  "threshold-2x15": [K("threshold-2x15"), K("sub-threshold-4x16"), K("threshold-3x12")],
 };
 
 /** Key sessions with moderate or strong evidence, by energy system: what a weak-evidence key
@@ -56,7 +51,7 @@ const EVIDENCED: Record<string, string[]> = {
   anaerobic: ["pursuit-2min", "punchy-climbs", "tabata"],
   sprint: ["sprints-30s", "sprints-short", "sprints-standing"],
 };
-const weak = (id: string) => LIBRARY_BY_ID[id]?.evidenceGrade === "weak";
+const weak = (id: string) => ["weak", "practice_only"].includes(LIBRARY_BY_ID[id]?.evidenceGrade ?? "");
 /** "Evidence: <source>." for a session's reason, so the rider sees what it rests on. */
 const evidenceNote = (id: string) => (LIBRARY_BY_ID[id]?.source ? ` Evidence: ${LIBRARY_BY_ID[id]!.source}.` : "");
 
@@ -65,14 +60,13 @@ function rotate(k: KeyChoice, week: SkeletonWeek): KeyChoice {
   const fam = (week.type === "base" && FAMILY[`base:${k.id}`]) || FAMILY[k.id];
   if (!fam) return k;
   const pick = fam[(week.weekNo - 1) % fam.length]!;
-  return pick.id === k.id ? k : pick;
+  return pick.id === k.id ? k : { ...pick, ...(k.role ? { role: k.role } : {}), from: k };
 }
 
 /** Supporting rides rotate too: a few endurance formats, never changing the dose much. */
 const ENDURANCE_ROTATION = ["z2-endurance", "z2-rolling", "z2-cadence-drills", "z2-endurance", "z2-progressive", "z2-sprint-touches"];
 
 const RECOVERY_KEY = K("threshold-3x12", { reps: 2, rep_min: 10 });
-const TAPER_KEYS = [K("threshold-4x8", { reps: 3, rep_min: 6 }), K("vo2-5x4", { reps: 4, rep_min: 3 })];
 
 export interface WeekPlanInput {
   week: SkeletonWeek;
@@ -96,7 +90,23 @@ export interface WeekPlanInput {
 const minutesOf = (id: string, params?: Params) => summarise(buildSession(id, params)).minutes;
 
 function blockedForKey(date: string, gym: GymDay[]): boolean {
-  return gym.some((g) => g.type === "heavy_legs" && (daysBetween(g.date, date) === 1 || (g.date === date && g.time === "morning")));
+  // The heavy-legs day itself stays easy too (ride by day, gym in the evening), as does the day after.
+  return gym.some((g) => g.type === "heavy_legs" && (daysBetween(g.date, date) === 1 || g.date === date));
+}
+
+const dowOf = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7; // Mon 0
+
+/** Day preference for a key session (lower is better), anchored on the heavy-legs day (report:
+ * Key A about 36-44 h after the gym, so Wednesday after a Monday session; Key B in the longest
+ * weekend slot, done fresh; never the day after the gym). Without a gym day: Tue, Thu, Sat. */
+export function keyPreference(d: string, role: "A" | "B" | undefined, gym: GymDay[], avail: (d: string) => number): number {
+  const heavy = gym.find((g) => g.type === "heavy_legs" && Math.abs(daysBetween(g.date, d)) <= 6 && daysBetween(g.date, d) >= 0);
+  if (role === "B") return -avail(d) * 10 + ([5, 6].includes(dowOf(d)) ? (dowOf(d) === 5 ? 0 : 1) : 5);
+  if (heavy) {
+    const off = daysBetween(heavy.date, d);
+    return off <= 1 ? 90 + off : off;
+  }
+  return [5, 0, 3, 1, 4, 2, 6][dowOf(d)]!;
 }
 
 function blockedForSprint(date: string, gym: GymDay[]): boolean {
@@ -121,30 +131,46 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
 
   // Key sessions.
   let keys: KeyChoice[];
-  if (week.type === "recovery") keys = [RECOVERY_KEY];
-  else if (week.type === "taper") keys = TAPER_KEYS;
+  // Key sessions already in this week (pinned days, key events) count against its budget.
+  const weekKeys = [...keyDays].filter((d) => days.includes(d)).length;
+  if (week.type === "recovery") keys = weekKeys >= 1 ? [] : [RECOVERY_KEY];
+  else if (week.type === "taper") keys = GOAL_PROFILES[goal].taperKeys.slice(0, Math.max(0, week.keyDefault - weekKeys));
   else if (week.type === "race") keys = [];
   else keys = (KEYS[goal][week.type] ?? []).slice(0, Math.max(0, week.keyDefault - keyDays.size)).map((k) => rotate(k, week));
 
   const isFree = (d: string) => d !== restDay && !eventDays.has(d) && !out.has(d);
   const nearKey = (d: string) => keyDays.has(addDays(d, -1)) || keyDays.has(addDays(d, 1));
-  const preference = (d: string) => [1, 3, 5, 6, 2, 4, 0][(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7]!; // Tue, Thu, Sat first
-  for (const k of keys) {
-    const entry = LIBRARY_BY_ID[k.id]!;
-    const sys = systemOf(entry.energySystem);
-    // Dose from the rider's level, sized for each candidate day's time, so a high level never
-    // makes the session too long for every weekday (it was then silently dropped).
-    const doseFor = (d: string): Params | null => {
-      if (input.levels && sys) return paramsForLevel(k.id, targetLevel(input.levels[sys], week.type), avail(d));
+  for (const k0 of keys) {
+    // Slot-aware: on each day in preference order, this week's session or, if it can't fit the
+    // day's time, the profile's own choice or another member of its family (so Wednesday's 75
+    // minutes holds a 4 × 8 or 30/15s rather than the key moving to another day).
+    const orig = k0.from ?? k0;
+    const fam = (week.type === "base" && FAMILY[`base:${orig.id}`]) || FAMILY[orig.id] || [];
+    const options: KeyChoice[] = [k0, ...(k0.from ? [k0.from] : []), ...fam.map((f) => ({ ...f, ...(orig.role ? { role: orig.role } : {}) }))].filter((o, i, a) => a.findIndex((x) => x.id === o.id) === i);
+    const doseFor = (k: KeyChoice, d: string): Params | null => {
+      const sys = systemOf(LIBRARY_BY_ID[k.id]!.energySystem);
+      // Dose from the rider's level, sized for the day's time, so a high level never makes the
+      // session too long for every weekday (it was then silently dropped).
+      if (input.levels && sys) return paramsForLevel(k.id, targetLevel(input.levels[sys], week.type), avail(d), fixedPct(k));
       return minutesOf(k.id, k.params) <= avail(d) ? (k.params ?? {}) : null;
     };
-    const d = days
-      .filter((x) => isFree(x) && !nearKey(x) && !blockedForKey(x, gymDays) && !(entry.energySystem === "sprint" && blockedForSprint(x, gymDays)))
-      .sort((a, b) => preference(a) - preference(b))
-      .find((x) => doseFor(x) !== null);
-    if (!d) continue; // can't fit: drop the lowest-priority key rather than break a rule
-    out.set(d, { date: d, slot: "morning", libraryId: k.id, params: doseFor(d)! });
-    keyDays.add(d);
+    const sprinty = LIBRARY_BY_ID[k0.id]!.energySystem === "sprint";
+    const dayList = days
+      .filter((x) => isFree(x) && !nearKey(x) && !blockedForKey(x, gymDays) && !(sprinty && blockedForSprint(x, gymDays)))
+      .sort((a, b) => keyPreference(a, k0.role, gymDays, avail) - keyPreference(b, k0.role, gymDays, avail));
+    let placed = false;
+    for (const d of dayList) {
+      for (const k of options) {
+        const params = doseFor(k, d);
+        if (!params) continue;
+        out.set(d, { date: d, slot: "morning", libraryId: k.id, params });
+        keyDays.add(d);
+        placed = true;
+        break;
+      }
+      if (placed) break;
+    }
+    // Can't fit anywhere: the lowest-priority key is dropped rather than a rule broken.
   }
 
   // Race week: openers the day before each race.
@@ -253,10 +279,22 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
   const free = range(h.today, n).filter((d) => !pinnedDates.has(d));
   const strong = h.ctx.healthFlags.some((f) => !f.clearedAt) ? sessions : (strengthenWeeks(sessions, h.ctx, { goal: h.goal, only: free, ...(h.levels ? { levels: h.levels } : {}) }) as PlannedSessionInput[]);
   const extended = extendKeyDays(strong, h.ctx, free, addDays(h.today, n - 1));
-  sessions.splice(0, sessions.length, ...extended);
+  sessions.splice(0, sessions.length, ...softenForReadiness(extended, h.ctx, free));
   const result = validate(sessions, h.ctx);
   const days = range(h.today, n).map((date, i) => ({ date, state: (i < 7 ? "committed" : "draft") as HorizonDay["state"], sessions: sessions.filter((s) => s.date === date) }));
   return { days, result };
+}
+
+/** Readiness amber (readiness.ts): a key session today or tomorrow becomes steady endurance for
+ * the same time (report: downgrade the day, keep the minutes); the week's other key sessions stay. */
+export function softenForReadiness<T extends PlannedSessionInput>(plan: T[], ctx: ValidationContext, only?: string[]): (T | PlannedSessionInput)[] {
+  if (ctx.readiness?.state !== "amber") return plan;
+  const soon = new Set([ctx.today, addDays(ctx.today, 1)]);
+  return plan.map((s) => {
+    if (!soon.has(s.date) || (only && !only.includes(s.date)) || !LIBRARY_BY_ID[s.libraryId]?.isKey) return s;
+    const minutes = Math.max(45, Math.min(180, Math.floor(minutesOf(s.libraryId, s.params) / 5) * 5));
+    return { date: s.date, slot: s.slot, libraryId: "z2-endurance", params: { minutes }, reason: `Easy today instead of the planned key session: ${ctx.readiness!.reasons[0]?.toLowerCase() ?? "readiness is down"}. Same time on the bike, all steady.` } as PlannedSessionInput;
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -309,7 +347,7 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
     // 0. Quality sessions rest on evidence: a weak-evidence key session (sweet spot, ladders,
     // cruise intervals...) becomes a moderate- or strong-evidence one for the same energy system,
     // unless the goal names it for this phase (race-specific work).
-    const named = new Set((KEYS[input.goal][week.type] ?? []).map((k) => k.id));
+    const named = new Set([...Object.values(KEYS[input.goal]).flat().map((k) => k!.id), ...GOAL_PROFILES[input.goal].taperKeys.map((k) => k.id)]);
     for (const day of plan.filter((s) => inWeek(s.date) && changeable(s) && isKey(s) && weak(s.libraryId) && !named.has(s.libraryId))) {
       const lib = LIBRARY_BY_ID[day.libraryId]!;
       const sys = systemOf(lib.energySystem);
@@ -339,7 +377,9 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       const usedIds = new Set(plan.filter((s) => inWeek(s.date) && isKey(s)).map((s) => s.libraryId));
       const longest = Math.max(0, ...plan.filter((s) => inWeek(s.date)).map((s) => minutesOf(s.libraryId, s.params)));
       const choices = [...(KEYS[input.goal][week.type] ?? []), ...(KEYS[input.goal].build ?? [])].map((k) => rotate(k, week)).filter((k) => !usedIds.has(k.id));
-      const candidates = plan.filter((s) => inWeek(s.date) && changeable(s) && !isKey(s) && ["endurance", "tempo"].includes(LIBRARY_BY_ID[s.libraryId]?.energySystem ?? "") && (ctx.availability[s.date] ?? 0) >= 60).sort((a, b) => (ctx.availability[b.date] ?? 0) - (ctx.availability[a.date] ?? 0));
+      const role = choices[0]?.role;
+      const av = (d: string) => ctx.availability[d] ?? 0;
+      const candidates = plan.filter((s) => inWeek(s.date) && changeable(s) && !isKey(s) && ["endurance", "tempo"].includes(LIBRARY_BY_ID[s.libraryId]?.energySystem ?? "") && av(s.date) >= 60 && !blockedForKey(s.date, ctx.gymDays)).sort((a, b) => keyPreference(a.date, role, ctx.gymDays, av) - keyPreference(b.date, role, ctx.gymDays, av));
       const before = failKeys(plan, ctx);
       let added = false;
       for (const day of candidates) {
@@ -349,7 +389,7 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
         const options: KeyChoice[] = week.type !== "base" && mins >= 180 && mins === longest ? [K("long-ride-late-efforts", { minutes: Math.min(300, Math.max(180, Math.round(mins / 15) * 15)) })] : choices;
         for (const k of options) {
           const sys = systemOf(LIBRARY_BY_ID[k.id]!.energySystem);
-          const params = k.id === "long-ride-late-efforts" ? { ...k.params! } : sys ? paramsForLevel(k.id, targetLevel(levels[sys], week.type), avail) : null;
+          const params = k.id === "long-ride-late-efforts" && k.params?.minutes ? { ...k.params } : sys ? paramsForLevel(k.id, targetLevel(levels[sys], week.type), avail, fixedPct(k)) : null;
           if (!params || minutesOf(k.id, params) > avail) continue;
           const swapped: Session = { date: day.date, slot: day.slot, libraryId: k.id, params, reason: (k.id === "long-ride-late-efforts" ? "The long ride carries some race-pace work late on, when you're tired: it trains durability, holding power deep into a ride." : (PURPOSE[k.id]?.why ?? "A quality session: two a week, the rest mostly easy, is what the research supports.")) + evidenceNote(k.id) };
           const trial = plan.map((s) => (s === day ? swapped : s));
@@ -370,7 +410,7 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
     // 2. Middle-intensity riding: a week with almost none gets tempo (a tempo finish on the long
     // ride first, then a tempo ride), never the day before a quality session, until the week is
     // near its share (at most two changes).
-    const split = SPLIT_BY_TYPE[week.type];
+    const split = week.split ?? SPLIT_BY_TYPE[week.type];
     if (!split) continue;
     for (let guard = 0; guard < 2; guard++) {
       const days = plan.filter((s) => inWeek(s.date));

@@ -130,13 +130,15 @@ export function targetLevel(current: number, weekType: WeekType): number {
 
 /** Parameters for this session that come closest to the target level within the time available.
  * Prefers not to overshoot by more than 0.3. Returns null if nothing fits the time. */
-export function paramsForLevel(id: string, target: number, maxMinutes = Infinity): Params | null {
+export function paramsForLevel(id: string, target: number, maxMinutes = Infinity, fixed: Params = {}): Params | null {
   // Progress volume before intensity: power targets (%FTP params) are kept near their defaults
-  // unless volume alone can't reach the level.
+  // unless volume alone can't reach the level. `fixed` holds parameters the goal sets (a race
+  // pace, say) that the level must not move.
   const e = LIBRARY_BY_ID[id]!;
-  const def = resolveParams(e, {});
+  const def = resolveParams(e, fixed);
   let best: { p: Params; score: number } | null = null;
-  for (const p of paramGrid(id, 5)) {
+  const grid = Object.keys(fixed).length ? [...new Map(paramGrid(id, 5).map((g) => resolveParams(e, { ...g, ...fixed })).map((g) => [JSON.stringify(g), g])).values()] : paramGrid(id, 5);
+  for (const p of grid) {
     if (summarise(buildSession(id, p)).minutes > maxMinutes) continue;
     const l = sessionLevel(id, p)?.level ?? 0;
     const over = l - target;

@@ -3,7 +3,6 @@
 
 import {
   addDays,
-  buildSkeleton,
   type GoalType,
   DEFAULT_LEVELS,
   type GymDay,
@@ -15,7 +14,7 @@ import {
   sameParams,
   sessionTitle,
   type SkeletonWeek,
-  withRollingBlocks,
+  plannedSkeleton,
   fitToAvailability,
   type TrainingEvent,
   validate,
@@ -23,7 +22,7 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { planStatus, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
+import { planStatus, readinessStatus, type ReadinessStatus, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
 import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
 
 export interface PlanSettings {
@@ -100,19 +99,24 @@ export interface Derived {
   currentWeek?: SkeletonWeek;
   /** True when the plan shown is the server's committed plan (the one on the Bolt). */
   fromServer: boolean;
+  /** Readiness the server last saw, and the recovery cadence it set. */
+  readiness?: ReadinessStatus | null;
 }
 
 type ServerPlan = NonNullable<Awaited<ReturnType<typeof loadPlanned>>>;
 
-function derive(s: Settings, server: ServerPlan): Derived {
+function derive(s: Settings, server: ServerPlan, readiness: ReadinessStatus | null): Derived {
   const today = todayLocal();
   let skeleton: SkeletonWeek[];
+  // The same cadence as the server: the readiness the last plan run saw sets when the unload falls.
+  // (The server's saved decisions, applied as they are; the app doesn't make new ones.)
+  const prior = readiness?.cadence ?? null;
+  const run = readiness?.loadingRun ? { loadingRun: readiness.loadingRun } : {};
   try {
-    skeleton = buildSkeleton({ goal: s.plan.goal, start: s.plan.start, hours: s.plan.hours, ...(s.plan.eventDate ? { eventDate: s.plan.eventDate } : {}) });
+    skeleton = plannedSkeleton({ goal: s.plan.goal, start: s.plan.start, hours: s.plan.hours, ...run, ...(s.plan.eventDate ? { eventDate: s.plan.eventDate } : {}) }, addDays(today, 28), today, undefined, prior).skeleton;
   } catch {
-    skeleton = buildSkeleton({ goal: s.plan.goal, start: today, hours: s.plan.hours });
+    skeleton = plannedSkeleton({ goal: s.plan.goal, start: today, hours: s.plan.hours, ...run }, addDays(today, 28), today, undefined, prior).skeleton;
   }
-  skeleton = withRollingBlocks(skeleton, s.plan.goal, s.plan.hours, addDays(today, 28));
   const span = range(skeleton[0]!.start, skeleton.length * 7 + 14);
   const availability = Object.fromEntries(span.map((d) => [d, s.dayMinutes[d] ?? s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
   const gymDays: GymDay[] = span.flatMap((d) => s.gym.filter((g) => g.weekday === (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7).map((g) => ({ date: d, type: "heavy_legs" as const, time: g.time })));
@@ -229,11 +233,13 @@ export function useApp() {
     return () => clearTimeout(t);
   }, [settings, auth]);
   const [server, setServer] = useState<ServerPlan>([]);
+  const [readiness, setReadiness] = useState<ReadinessStatus | null>(null);
   const [levels, setLevels] = useState<Levels>(DEFAULT_LEVELS);
   const refreshPlan = useCallback(() => {
     if (auth !== "signed_in") return;
     void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then((p) => p && setServer(p));
     void loadLevels().then((l) => l && setLevels(l));
+    void readinessStatus().then(setReadiness).catch(() => undefined);
   }, [auth]);
   refreshPlanRef.current = refreshPlan;
   // After a re-plan request: poll the server until no re-plan is queued or running (so it stops
@@ -263,7 +269,7 @@ export function useApp() {
     window.addEventListener("focus", refreshPlan);
     return () => window.removeEventListener("focus", refreshPlan);
   }, [auth, refreshPlan]);
-  const derived = useMemo(() => derive(settings, server), [settings, server]);
+  const derived = useMemo(() => ({ ...derive(settings, server, readiness), readiness }), [settings, server, readiness]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
   /** Swap a day's ride (or make it rest). Validated locally first; on the live plan it goes through the server's commit path. */

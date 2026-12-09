@@ -6,7 +6,8 @@ const ZONE_COLOUR = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "va
 const GRADE: Record<string, { label: string; colour: string }> = {
   strong: { label: "Strong evidence", colour: "var(--ok)" },
   moderate: { label: "Moderate evidence", colour: "var(--info)" },
-  weak: { label: "Practice-based", colour: "var(--warn)" },
+  weak: { label: "Weak evidence", colour: "var(--warn)" },
+  practice_only: { label: "Coaching practice, no trial", colour: "var(--muted)" },
 };
 
 const dur = (s: number) => (s < 60 ? `${s}s` : s % 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : `${s / 60} min`);

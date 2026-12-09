@@ -269,3 +269,53 @@ describe("fitToAvailability: the short day", () => {
     expect(fitToAvailability(sk, av)[0]!.targetHours).toBe(11.75);
   });
 });
+
+describe("goal profiles and placement (report P1)", () => {
+  const RIDER = [75, 90, 75, 90, 90, 180, 180];
+  const av = (start: string, days: number) => Object.fromEntries(range(start, days).map((d, i) => [d, RIDER[i % 7]!]));
+
+  it("with heavy legs on Monday, Key A goes on Wednesday and Key B in the long weekend slot, never Tuesday", async () => {
+    const { planWeek } = await import("../src/planner");
+    for (const goal of GOALS) {
+      const sk = buildSkeleton({ goal, start: START, hours: 13 });
+      const w = sk.find((x) => x.type === "build" && x.keyDefault === 2)!;
+      const gym = [{ date: w.start, type: "heavy_legs" as const, time: "evening" as const }];
+      const keys = planWeek({ week: w, goal, availability: av(w.start, 7), gymDays: gym, events: [] }).filter((x) => LIBRARY_BY_ID[x.libraryId]!.isKey);
+      const dows = keys.map((k) => range(w.start, 7).indexOf(k.date));
+      expect(dows, goal).toContain(2); // Wednesday
+      expect(dows.some((d) => d >= 5), goal).toBe(true); // Saturday or Sunday
+      expect(dows, goal).not.toContain(1);
+      expect(dows, goal).not.toContain(0);
+    }
+  });
+
+  it("each goal's build keys differ: TT goals ride race pace, the sprint goal sprints", async () => {
+    const { planWeek } = await import("../src/planner");
+    const ids = (goal: GoalType) => {
+      const sk = buildSkeleton({ goal, start: START, hours: 13 });
+      const w = sk.find((x) => x.type === "build")!;
+      return planWeek({ week: w, goal, availability: av(w.start, 7), gymDays: [], events: [] }).map((x) => LIBRARY_BY_ID[x.libraryId]!.energySystem);
+    };
+    expect(ids("tt10")).toContain("race_pace");
+    expect(ids("tt50")).toContain("race_pace");
+    expect(ids("sprint_crit_road")).toContain("sprint");
+  });
+
+  it("a goal's race pace stays at the goal's intensity whatever the rider's level", async () => {
+    const { planWeek } = await import("../src/planner");
+    const { DEFAULT_LEVELS } = await import("../src/progression");
+    const sk = buildSkeleton({ goal: "tt50", start: START, hours: 13 });
+    const w = sk.find((x) => x.type === "build")!;
+    const rp = planWeek({ week: w, goal: "tt50", availability: av(w.start, 7), gymDays: [], events: [], levels: { ...DEFAULT_LEVELS, threshold: 8 } }).find((x) => x.libraryId === "race-pace-long")!;
+    expect(rp.params.work_pct).toBe(90);
+  });
+
+  it("readiness amber turns a key session today into steady riding of the same length", async () => {
+    const { softenForReadiness } = await import("../src/planner");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 13 });
+    const c = ctx(START, sk, { readiness: { state: "amber", reasons: ["Legs sore"], hrvBaseline: false } });
+    const out = softenForReadiness([{ date: START, slot: "morning", libraryId: "vo2-30-15", params: {} }, { date: addDays(START, 3), slot: "morning", libraryId: "threshold-4x8", params: {} }], c);
+    expect(out[0]!.libraryId).toBe("z2-endurance");
+    expect(out[1]!.libraryId).toBe("threshold-4x8");
+  });
+});

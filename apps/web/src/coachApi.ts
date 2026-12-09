@@ -75,6 +75,15 @@ export const reportRideApi = (date: string, kind: string, minutes: number, rpe: 
 export const boltStatus = () => call<{ ok: boolean | null; issues?: string[]; checkedAt?: string; days?: number }>({ action: "bolt-status" });
 export const resendToBolt = () => call<{ ok: boolean; message?: string; written?: number }>({ action: "resend" });
 export const planStatus = () => call<{ busy: boolean }>({ action: "plan-status" });
+export interface ReadinessStatus {
+  state: "green" | "amber" | "red" | null;
+  reasons?: string[];
+  hrvBaseline?: boolean;
+  loadingRun?: number;
+  at?: string;
+  cadence?: import("@coach/core").Cadence;
+}
+export const readinessStatus = () => call<ReadinessStatus>({ action: "readiness" });
 export const requestReplan = () => call<{ ok: boolean; message?: string }>({ action: "replan" });
 export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });
 

@@ -91,7 +91,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -265,6 +265,12 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   if (body.action === "plan-status") {
     const r = await db.from("jobs").select("id").in("kind", ["plan-horizon", "rebalance"]).in("status", ["queued", "running"]).limit(1);
     return json({ busy: Boolean(r.data?.length) });
+  }
+
+  // Readiness and the recovery cadence it set (written by every plan run).
+  if (body.action === "readiness") {
+    const raw = await store.getCursor("readiness");
+    return json(raw ? JSON.parse(raw) : { state: null });
   }
 
   // Delivery to the Bolt: the last hourly check of Intervals.icu (and its Wahoo upload).

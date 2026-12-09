@@ -60,7 +60,7 @@ describe("planWithClaude", () => {
     expect(out.attempts).toBe(1);
     const tue = out.plan.find((p) => p.date === addDays(TODAY, 1))!;
     expect(tue.libraryId).toBe("threshold-3x12");
-    expect(tue.reason).toBe("Week 1 of 12; keeps you fresh at form -2.");
+    expect(tue.reason).toBe("Week 1 of 15; keeps you fresh at form -2.");
   });
 
   it("sends validator failures back and accepts the corrected plan", async () => {
@@ -138,7 +138,7 @@ describe("plan-horizon job with Claude", () => {
     await runOne(d);
     expect((await store.jobs())[0]!.status).toBe("done");
     expect(writes[0]!.length).toBe(6); // days 1-7 minus the rest day
-    expect(writes[0]![0]!.description).toContain("Week 1 of 12");
+    expect(writes[0]![0]!.description).toContain("Week 1 of 15");
     expect(store.usage).toHaveLength(1);
     expect(store.usage[0]!.costGbp).toBeGreaterThan(0);
     expect((await store.changes())[0]!.reason).toBe("Two key sessions a week, long ride on Saturday.");

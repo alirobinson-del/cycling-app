@@ -4,6 +4,8 @@
 
 import {
   addDays,
+  GOAL_PROFILES,
+  softenForReadiness,
   blockOf,
   daysBetween,
   LIBRARY,
@@ -69,16 +71,19 @@ The aim is the rider's best long-term improvement: progressive overload, enough 
 
 How to plan (from the evidence review the app is built on):
 - Mostly easy riding (75-85% of time below the first threshold): pyramidal in base, moving towards polarised before racing (Rosenblat 2025; Filipas 2022). Base weeks include a controlled middle of about 5-10% of the week at tempo, as a tempo ride or a tempo finish to the long ride; build and specialty weeks keep the middle small. Time between 76% and 95% of FTP stays at or under 25% of the week.
-- Key sessions: each week's keyDefault in block_weeks. Two is the evidence default (Seiler 2013; Sylta 2016): one longer threshold interval session (4 × 8, 3 × 12, 2 × 15, 4 × 16) and one short VO2 interval session (30/15s, 40/20s, 5 × 4). Three only where keyDefault says so, a short overload in build (Rønnestad 2014/2020); 1 in recovery weeks. From build, the long ride can be one of them, with late efforts for durability (Spragg 2022). Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
+- Key sessions: each week's keyDefault in block_weeks. Two is the evidence default (Seiler 2013; Sylta 2016). goal_profile gives this goal's Key A and Key B for each phase (the sessions that make this goal different: race pace for TT goals, sprints for crits, W′ work for short climbs, durability climbs for long climbs); use them, or a session of the same energy system and purpose. Key A goes in the shorter midweek slot and must fit it (a 75-minute slot holds 30/15s, 4 × 8 or 5 × 4, not 2 × 30); Key B goes in the longest weekend slot, done fresh, with endurance after it. Three only where keyDefault says so, a short overload in build (Rønnestad 2014/2020), and only when readiness is green; the third is a low-cost session (sprints or tempo), never an extra VO2 day. 1 in recovery weeks. Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
+- Heavy-legs gym anchors the week: the gym day itself is an easy ride, the day after is easy endurance (never a key session, never VO2 or sprints), Key A goes about 36-48 hours after the gym (Wednesday after a Monday session), sprints no sooner than 48 hours after, Key B at the weekend.
+- Readiness: readiness.state is green, amber or red, from HRV against its 4-week band, the rider's wellness answers and how the last key sessions went (reasons lists why). Amber: the app turns a key session today or tomorrow into steady endurance of the same length, so plan the week's keys on later days where you can. Red: the app has already brought the recovery week forward (block_outlook shows it, unload triggered), which cuts the hours; plan it easy and short. Never treat a high HRV as a reason to add load.
 - The whole block, not just this fortnight (as TrainerRoad's Plan Builder lays out a plan): block_outlook lists every remaining week of the block with its phase, target hours, key sessions and long-ride length. Plan these 14 days as the next steps of that arc. Each week's riding (what this_week_so_far shows already ridden, plus what you plan) lands within about half an hour of its target_hours where the rider's time allows; add time to endurance rides rather than intensity to get there.
 - Use the rider's time. The rider is experienced and wants every available minute used: target_hours is fitted to their availability (recommended_hours is what the block alone would suggest). Plan a ride on every day with time, each filling that day's available minutes. One day a week is the easy day: recovery riding only (recovery spin), filling its slot. Key sessions are the core of the plan; fill a key day's spare time with easy endurance after the main set (extend_min) rather than harder intervals.
-- Long ride: about the week's long_ride_min, which grows by 15 minutes each loading week (Dynamic Endurance) within 3-5 hours, and is shorter in recovery weeks.
+- Long ride: about the week's long_ride_min, which grows by 15 minutes each loading week (Dynamic Endurance) towards the goal's need, never past the rider's longest slot, and is shorter in recovery weeks. When a week is marked back_to_back the goal wants a longer ride than any slot: treat Saturday and Sunday as a pair of long rides, with any late efforts on Saturday.
 - At least one rest day, or a day of recovery riding only, every calendar week.
 - Weekly hours follow target_hours for that week. Every session must fit the minutes available that day.
 - Long ride of 3 to 5 hours when the week is 12 hours or more.
 - Gym (heavy legs): no key session the day after, no sprints within 48 hours after, and if the gym is in the morning that day's ride is easy.
-- Recovery weeks marked easy_volume keep the rider's hours but take the load out: all endurance and recovery riding plus one light key session, with 10% or less of the week at tempo or harder. Other recovery weeks are 60-70% of the previous loading week; taper weeks are 50-60%.
-- Key sessions must have moderate or strong evidence. Weak-evidence key sessions (sweet spot, over-unders, ladders, cruise or hard-start threshold, pyramids) are only for race-specific work the goal names; the app swaps any others for an evidenced session of the same energy system.
+- Recovery weeks marked easy_volume (a planned unload while readiness is green) keep the rider's hours but take the load out: all endurance and recovery riding plus one light key session, with 10% or less of the week at tempo or harder. A triggered unload (readiness red) and other recovery weeks are 60-70% of the previous loading week, leaving slots partly empty. Taper weeks follow goal_profile.taper: volume cut, intensity kept with short race-pace and VO2 touches.
+- Intensity distribution: each week's split in block_outlook (low / middle / high % of time) is the goal's target for that phase; extra hours become easy riding and a longer long ride, never extra hard sessions.
+- Key sessions must have moderate or strong evidence. Weak and practice-only key sessions (sweet spot, over-unders, ladders, cruise or hard-start threshold, pyramids, simulations) are only for race-specific work goal_profile names; the app swaps any others for an evidenced session of the same energy system.
 - Progress key sessions across weeks (more reps or slightly higher targets) rather than jumping.
 - Variety keeps the rider interested, but never at the cost of the plan. Don't repeat the same key session within 10 days (recent_sessions lists the last fortnight); rotate between sessions that train the same energy system at a similar dose (for example threshold 4 × 8, 5 × 6, 3 × 12, 2 × 15, threshold hill repeats; or 30/15s, 40/20s, 30/30s, varied-power VO2, 6 × 3). Rotate endurance formats too (plain, rolling, cadence drills, progressive, sprint touches). Keep the week's purpose and dose the same; change the format, not the training goal. Use hill formats only when the session's terrain suits the rider's roads.
 - Dose of key sessions: the rider has a progression level (1-10) per energy system (progression_levels). After you answer, the app sets the reps, durations and targets of each key session to match the rider's level for that week, so choose the session and the day; any key-session params you give are a starting point. Because of that, don't quote rep counts or durations of key sessions in their reasons.
@@ -187,6 +192,8 @@ function userMessage(r: PlanRequest, open: string[]): string {
     {
       today: r.today,
       goal: r.goal,
+      goal_profile: (() => { const p = GOAL_PROFILES[r.goal]; return { method: p.method, keys: Object.fromEntries(Object.entries(p.keys).map(([ph, ks]) => [ph, ks.map((k) => ({ role: k.role, session: k.id }))])), taper: { days: p.taper.days, weeks_as_share_of_hours: p.taper.weeks, race_week_share: p.taper.race, sessions: p.taperKeys.map((k) => k.id) } }; })(),
+      ...(r.ctx.readiness ? { readiness: { state: r.ctx.readiness.state, reasons: r.ctx.readiness.reasons } } : {}),
       ftp_watts: r.ftp,
       fitness: { ctl: Math.round(r.ctx.ctl), atl: Math.round(r.ctx.atl), form: Math.round(r.ctx.ctl - r.ctx.atl) },
       dates_to_plan: open,
@@ -196,7 +203,7 @@ function userMessage(r: PlanRequest, open: string[]): string {
       gym_days: r.ctx.gymDays.filter((g) => g.date >= addDays(r.today, -2) && g.date <= dates.at(-1)!),
       events: r.ctx.events.filter((e) => e.date >= r.today && e.date <= dates.at(-1)!),
       block_weeks: weeks,
-      block_outlook: r.skeleton.filter((w) => w.start >= weekStart(r.today) && (w.blockNo ?? 1) === (weeks[0]?.blockNo ?? 1)).map((w) => ({ week: w.weekNo, start: w.start, phase: w.type, target_hours: w.targetHours, recommended_hours: w.recommendedHours ?? w.targetHours, ...(w.easyVolume ? { easy_volume: true } : {}), key_sessions: w.keyDefault, long_ride_min: w.longRideMin })),
+      block_outlook: r.skeleton.filter((w) => w.start >= weekStart(r.today) && (w.blockNo ?? 1) === (weeks[0]?.blockNo ?? 1)).map((w) => ({ week: w.weekNo, start: w.start, phase: w.type, target_hours: w.targetHours, recommended_hours: w.recommendedHours ?? w.targetHours, ...(w.easyVolume ? { easy_volume: true } : {}), ...(w.unload ? { unload: w.unload } : {}), ...(w.backToBack ? { back_to_back: true } : {}), ...(w.split ? { split: w.split } : {}), key_sessions: w.keyDefault, long_ride_min: w.longRideMin })),
       this_week_so_far: { minutes_ridden: Math.round(r.ctx.history.filter((h) => h.date >= weekStart(r.today) && h.date < r.today).reduce((t, h) => t + h.minutes, 0)), target_hours: weeks[0]?.targetHours },
       health: r.ctx.healthFlags.filter((f) => !f.clearedAt).map((f) => f.kind),
       last_28_days: hist.map((h) => ({ date: h.date, minutes: Math.round(h.minutes), tss: Math.round(h.tss), key: h.hadKey })),
@@ -321,7 +328,8 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
       const ramped = fitRamp(plan, r.ctx, open);
       // (Not on a rebalance after a swap: that changes only what the swap needs.)
       const strong = r.situation || r.ctx.healthFlags.some((x) => !x.clearedAt) ? ramped : (strengthenWeeks(ramped, r.ctx, { goal: r.goal, only: open, ...(r.levels ? { levels: r.levels } : {}) }) as typeof plan);
-      plan.splice(0, plan.length, ...extendKeyDays(strong, r.ctx, open, dates.at(-1)));
+      // Readiness amber: a key session today or tomorrow becomes steady riding of the same length.
+      plan.splice(0, plan.length, ...(softenForReadiness(extendKeyDays(strong, r.ctx, open, dates.at(-1)), r.ctx, open) as typeof plan));
     }
     const validation = validate(plan, r.ctx);
     for (const fnd of validation.findings) if (fnd.severity === "fail") problems.push(`Rule ${fnd.rule}${fnd.date ? ` (${fnd.date})` : ""}: ${fnd.message}`);

@@ -34,6 +34,15 @@ export interface Wellness {
   ctl?: number;
   atl?: number;
   weight?: number | null;
+  /** Morning RMSSD (ms) and the 1-4 wellness answers (3-4 poor). */
+  hrv?: number | null;
+  restingHR?: number | null;
+  soreness?: number | null;
+  fatigue?: number | null;
+  stress?: number | null;
+  mood?: number | null;
+  motivation?: number | null;
+  sleepQuality?: number | null;
 }
 
 export interface ClientOptions {
