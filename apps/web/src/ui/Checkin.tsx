@@ -21,6 +21,7 @@ export function CheckinCard({ status, onSubmit }: { status: ReadinessStatus | nu
   const [values, setValues] = useState<Partial<Record<CheckinField, number>>>({});
   const [phase, setPhase] = useState<"idle" | "saving" | "done">("idle");
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
   useEffect(() => { if (c?.values) setValues(c.values); }, [c?.date, c?.done]);
   if (!c || (c.done && phase !== "done")) return null;
   if (phase === "done") return <div className="small arrive" role="status" style={{ color: "var(--ok-soft)" }}>Checked in. Readiness updated{status?.state ? `: ${status.state}` : ""}.</div>;
@@ -32,22 +33,37 @@ export function CheckinCard({ status, onSubmit }: { status: ReadinessStatus | nu
     setError(err);
     setPhase(err ? "idle" : "done");
   };
+  const answered = QUESTIONS.filter((q) => values[q.field]).length;
+  const summary = c.prefilled ? "Filled in from Intervals.icu. Tap to confirm." : answered ? `${answered} of 5 answered` : "Optional. Five taps on how you feel.";
   return (
-    <article className="card arrive" style={{ gap: 10 }}>
-      <span className="inset-label">Morning check-in</span>
-      <span className="small">{c.prefilled ? "Filled in from Intervals.icu: check it and confirm." : "Five taps. It tells the plan how recovered you are, alongside HRV and how sessions feel."}</span>
-      {QUESTIONS.map((q) => (
-        <div key={q.field} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <span className="small" style={{ fontWeight: 600 }}>{q.label}</span>
-          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-            {q.answers.map((a, i) => (
-              <button key={a} className="chip press" style={{ minHeight: 40 }} aria-pressed={values[q.field] === i + 1} onClick={() => { cue("tick"); setValues((v) => ({ ...v, [q.field]: i + 1 })); }}>{a}</button>
-            ))}
-          </div>
+    <article className={`checkin${open ? " open" : ""}`}>
+      <button className="checkin-head press" aria-expanded={open} aria-controls="checkin-body" onClick={() => { cue("tick"); setOpen(!open); }}>
+        <span className="checkin-pips" aria-hidden="true">
+          {QUESTIONS.map((q) => <span key={q.field} className={values[q.field] ? "on" : ""} />)}
+        </span>
+        <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1, textAlign: "left" }}>
+          <span style={{ fontWeight: 600 }}>Morning check-in</span>
+          <span className="small">{summary}</span>
+        </span>
+        <svg className="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+      </button>
+      <div className="checkin-body" id="checkin-body">
+        <div className="checkin-inner">
+          <span className="small">It tells the plan how recovered you are, alongside HRV and how sessions feel.</span>
+          {QUESTIONS.map((q) => (
+            <div key={q.field} role="group" aria-label={q.label} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="small" style={{ fontWeight: 600 }}>{q.label}</span>
+              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                {q.answers.map((a, i) => (
+                  <button key={a} className="chip press" style={{ minHeight: 40 }} aria-pressed={values[q.field] === i + 1} onClick={() => { cue("tick"); setValues((v) => ({ ...v, [q.field]: i + 1 })); }}>{a}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+          {error && <span className="small" role="alert" style={{ color: "var(--bad, #e66)" }}>{error}</span>}
+          <button className="btn primary block press" disabled={!complete || phase === "saving"} onClick={() => void send()}>{phase === "saving" ? "Saving…" : "Done"}</button>
         </div>
-      ))}
-      {error && <span className="small" role="alert" style={{ color: "var(--bad, #e66)" }}>{error}</span>}
-      <button className="btn primary block press" disabled={!complete || phase === "saving"} onClick={() => void send()}>{phase === "saving" ? "Saving…" : "Done"}</button>
+      </div>
     </article>
   );
 }
