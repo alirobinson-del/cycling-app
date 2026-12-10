@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, durabilityOf, estimateFitness, type Fitness, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
+import { addDays, blockOf, durabilityOf, estimateFitness, predictDifficulty, projectBlock, readinessFor, type Fitness, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
 } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -217,10 +217,17 @@ export const handlers: Record<string, Handler> = {
     // seen only in the CP fit). The same proposal isn't repeated for two weeks.
     if ((f.direction === "down" || f.direction === "up") && f.suggest && Math.abs(f.suggest - rider.ftp) >= 3) {
       const last = JSON.parse((await d.store.getCursor("fitness-suggested")) ?? "null") as { ftp: number; at: string } | null;
-      if (last && last.ftp === f.suggest && last.at >= addDays(today, -14)) return;
-      await d.store.suggestFtp({ ftp: f.suggest, previous: rider.ftp, source: "model", activityId: null, evidence: { direction: f.direction, reasons: f.evidence, sources: f.sources, ...(f.cp ? { cp_w: f.cp, w_prime_j: f.wPrime } : {}), date: today } });
-      await d.store.setCursor("fitness-suggested", JSON.stringify({ ftp: f.suggest, at: today }));
-      await safeNotify(d, { title: f.direction === "down" ? "Your FTP may be set too high" : "Your FTP looks higher", body: `${f.suggest} W (now ${rider.ftp} W). ${f.evidence[0]}. Open Today to accept or keep it.`, url: "/#today", tag: "ftp" });
+      if (!(last && last.ftp === f.suggest && last.at >= addDays(today, -14))) {
+        await d.store.suggestFtp({ ftp: f.suggest, previous: rider.ftp, source: "model", activityId: null, evidence: { direction: f.direction, reasons: f.evidence, sources: f.sources, ...(f.cp ? { cp_w: f.cp, w_prime_j: f.wPrime } : {}), date: today } });
+        await d.store.setCursor("fitness-suggested", JSON.stringify({ ftp: f.suggest, at: today }));
+        await safeNotify(d, { title: f.direction === "down" ? "Your FTP may be set too high" : "Your FTP looks higher", body: `${f.suggest} W (now ${rider.ftp} W). ${f.evidence[0]}. Open Today to accept or keep it.`, url: "/#today", tag: "ftp" });
+      }
+    }
+    // The projection log is a side record: a failure there never stops the FTP proposal above.
+    try {
+      await logProjection(d, today, rider);
+    } catch (e) {
+      console.error("projection log failed", e);
     }
   },
 
@@ -559,7 +566,30 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
   }
 }
 
-/** The rider's RPE for a ride: logged against the ride, or on the day's "done" mark. */
+/** The block's FTP projection, logged once a week (and when none exists for this block), and
+ * projections whose date has passed set against the FTP the rider then had. */
+async function logProjection(d: Deps, today: string, rider: Awaited<ReturnType<Deps["rider"]>>) {
+  await d.store.resolveProjections(today, rider.ftp);
+  const blockId = await d.store.activeBlockId();
+  if (blockId === null) return;
+  const block = blockOf(rider.skeleton, today);
+  // Compliance: planned key sessions in the last 4 weeks (swaps aside) that were ridden: a ride
+  // synced that day, or the session scored.
+  const from = addDays(today, -28);
+  const keyDates = new Set((await d.store.sessionsBetween(from, addDays(today, -1))).filter((s) => s.status !== "swapped" && LIBRARY_BY_ID[s.libraryId]?.isKey).map((s) => s.date));
+  const scored = new Set((await d.store.levelEntries(from, addDays(today, -1))).map((e) => e.date));
+  let ridden = 0;
+  for (const date of keyDates) if (scored.has(date) || (await d.store.dayRides(date)).length > 0) ridden++;
+  const compliance = keyDates.size >= 2 ? ridden / keyDates.size : null;
+  const p = projectBlock({ goal: rider.goal, ftp: rider.ftp, block, today, compliance });
+  if (!p) return;
+  // Weekly for the block in hand; a block that rolls on (same block row, new target date) gets
+  // its first projection straight away.
+  const last = (await d.store.projections(blockId)).at(-1);
+  if (last && last.targetDate === p.targetDate && last.madeOn > addDays(today, -7)) return;
+  await d.store.logProjection({ blockId, madeOn: today, targetDate: p.targetDate, start: p.from, low: p.low, high: p.high, basis: p.basis });
+}
+
 /** One evening nudge for how hard today's training felt (rides and gym/runs without an RPE):
  * session RPE is what readiness and the levels read when the power numbers can't say it. */
 async function remindRpe(d: Deps, today: string, now: number) {
@@ -573,6 +603,7 @@ async function remindRpe(d: Deps, today: string, now: number) {
   await safeNotify(d, { title: "How hard did it feel?", body: `Rate ${what} (1-10). It helps the plan judge your recovery.`, url: missingRides ? "/#debrief" : "/#today", tag: `rpe-${today}` });
 }
 
+/** The rider's RPE for a ride: logged against the ride, or on the day's "done" mark. */
 async function rpeOf(d: Deps, activityId: string, date?: string): Promise<number | undefined> {
   return (await d.store.rpeFor(activityId)) ?? (date ? (await d.store.rideMarks(date, date))[0]?.rpe ?? undefined : undefined);
 }
@@ -596,9 +627,13 @@ async function updateLevel(d: Deps, date: string, planned: StoredSession, activi
   const isKey = Boolean(LIBRARY_BY_ID[planned.libraryId]?.isKey);
   const outcome = isKey && facts.scoreParts?.efforts !== undefined ? { score: Math.round(facts.scoreParts.efforts * 10) } : { completion: facts.durationS / plannedS };
   const after = nextLevel(before, lvl.level, sys, { ...outcome, ...(rpe ? { rpe } : {}) });
+  // What the app would have said beforehand, from the level before the session: logged so the
+  // predictions can be scored against what happened (projection.ts).
+  const ready = date >= addDays(d.today(), -1) ? (JSON.parse((await d.store.getCursor("readiness")) ?? "null") as { state?: "green" | "amber" | "red"; at?: string } | null) : null;
+  const pred = isKey ? predictDifficulty(lvl.level, before, sys, readinessFor(date, ready)) : null;
   const now = prior ? Math.round(Math.min(10, Math.max(1, stored[sys] + after - prior.after)) * 10) / 10 : after;
   await d.store.saveLevel(
-    { date, system: sys, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}) },
+    { date, system: sys, activityId, session: planned.libraryId, sessionLevel: lvl.level, before, after, ...(facts.executionScore !== undefined ? { score: facts.executionScore } : {}), ...(rpe ? { rpe } : {}), ...(pred ? { predicted: pred.label, successPct: pred.successPct } : {}) },
     { ...stored, [sys]: now },
   );
   const was = prior ? stored[sys] : levels[sys];

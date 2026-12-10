@@ -2,6 +2,7 @@ import { addDays, blockOf, buildSession, describeWorkout, REPORTED_KINDS, type R
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
 import { CheckinCard, OffBikeCard } from "../ui/Checkin";
+import { DifficultyGauge, difficultyFor } from "../ui/Difficulty";
 import { boltStatus, requestReplan, decideFtp, resendToBolt, type FtpSuggestion, pendingFtp } from "../coachApi";
 import { cue } from "../cue";
 import { type App, dayLabel, sessionName } from "../state";
@@ -288,11 +289,12 @@ function SessionHero({ app, date, label, onEdit, onDone, bolt }: { app: App; dat
     );
   }
   const desc = describeWorkout(workout, settings.ftp);
+  const diff = settings.done[date] ? null : difficultyFor(s.libraryId, s.params, app.levelsReady ? app.levels : null, date, derived.readiness);
   return (
     <article className="card hero">
       <div className="row" style={{ gap: 8 }}>
         {label ? <span className="tag draft">{label}</span> : entry.isKey ? <span className="tag">Key session</span> : <span className="tag draft">Supporting ride</span>}
-        <span className="small" style={{ marginLeft: "auto" }}>{zoneText(desc.zone)}</span>
+        {diff ? <span style={{ marginLeft: "auto" }}><DifficultyGauge label={diff.label} successPct={diff.successPct} /></span> : <span className="small" style={{ marginLeft: "auto" }}>{zoneText(desc.zone)}</span>}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <h2 className="h2">{sessionName(s)}</h2>

@@ -549,6 +549,9 @@ describe("progression levels in the jobs", () => {
     await handlers.analyse!(job("analyse", { activityId: "r1", date: TODAY }), d);
     expect((await store.levels()).threshold).toBe(after1);
     expect(store.levelLog).toHaveLength(1);
+    // The difficulty predicted from the level before the session is logged with it.
+    expect(store.levelLog[0]!.predicted).toBeDefined();
+    expect(store.levelLog[0]!.successPct).toBeGreaterThan(0);
   });
 
   it("an RPE logged after the ride synced re-scores the level on the next poll, once, keeping later changes", async () => {
@@ -812,5 +815,36 @@ describe("fitness job", () => {
     await handlers.fitness!(job, fdeps(store, { 1200: 360, 300: 410 }));
     expect(store.ftpSuggestions).toHaveLength(0);
     expect(store.fitness.at(-1)?.direction).toBe("hold");
+  });
+});
+
+describe("projections", () => {
+  const job = { id: 0, kind: "fitness", payload: {}, status: "running" as const, attempts: 1, runAfter: 0 };
+  function pdeps(store: MemoryStore, today: string, ftp = 370) {
+    const intervals = { powerCurves: async () => ({ "42d": { 1200: 300 }, "90d": {} }) } as unknown as IntervalsClient;
+    const sk = buildSkeleton({ goal: "ftp", start: "2026-11-23", hours: 11 });
+    return { store, intervals, writer: new FakeWriter(), rider: async () => ({ ftp, maxHr: 179, goal: "ftp" as const, skeleton: sk, ctx: () => ({}) as unknown as ValidationContext }), today: () => today, now: () => 0 } as unknown as Deps;
+  }
+
+  it("logs the block projection once a week and resolves it after its date", async () => {
+    const store = new MemoryStore();
+    store.blockId = 7;
+    await handlers.fitness!(job, pdeps(store, "2026-12-10"));
+    await handlers.fitness!(job, pdeps(store, "2026-12-12"));
+    expect(store.projectionLog).toHaveLength(1);
+    const p = store.projectionLog[0]!;
+    expect(p).toMatchObject({ blockId: 7, madeOn: "2026-12-10", start: 370 });
+    expect(p.low).toBeGreaterThan(370);
+    await handlers.fitness!(job, pdeps(store, "2026-12-17"));
+    expect(store.projectionLog).toHaveLength(2);
+    // Scored against the FTP in effect on the target date (370), not one accepted afterwards.
+    await handlers.fitness!(job, pdeps(store, addDays(p.targetDate, 1), 381));
+    expect(store.projectionLog.filter((x) => x.actual === 370)).toHaveLength(2);
+  });
+
+  it("no projection without an active block", async () => {
+    const store = new MemoryStore();
+    await handlers.fitness!(job, pdeps(store, "2026-12-10"));
+    expect(store.projectionLog).toHaveLength(0);
   });
 });

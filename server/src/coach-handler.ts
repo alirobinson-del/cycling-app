@@ -1,7 +1,7 @@
 // coach-chat Edge Function logic: authenticates the rider, runs a chat turn or accepts/keeps a
 // proposal, and stores the conversation. Chat history is kept verbatim (tool turns included).
 
-import { addDays, buildSession, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart } from "@coach/core";
+import { addDays, buildSession, calibrate, cleanOutcome, type Difficulty, type System, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -128,7 +128,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   if (body.action === "progress") {
     const t = today();
     const from = addDays(t, -120);
-    const [curves, planned, acts, ftps, log, fitnessNow, fitnessLog] = await Promise.all([
+    const [curves, planned, acts, ftps, log, fitnessNow, fitnessLog, predicted] = await Promise.all([
       intervals.powerCurves(["1y", "42d"], [5, 30, 60, 180, 300, 1200, 3600]).catch(() => ({})),
       db.from("planned_sessions").select("date, is_key, status").gte("date", from).lt("date", t),
       db.from("activities").select("start_utc, is_commute").gte("start_utc", `${from}T00:00:00Z`),
@@ -136,13 +136,21 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       db.from("progression_log").select("date, system, session, session_level, before, after, score, rpe").order("date", { ascending: false }).limit(30),
       store.getCursor("fitness"),
       db.from("fitness_estimates").select("date, ftp_w, ftp_estimate, cp_w, w_prime_j, durability_pct, direction").gte("date", from).order("date"),
+      db.from("progression_log").select("date, system, predicted, success_pct, score, rpe").not("predicted", "is", null).order("date"),
     ]);
+    // How often the app's predictions came true: each key session's predicted difficulty against
+    // how it went, and the block's logged FTP projections.
+    const records = (predicted.data ?? []).flatMap((r) => {
+      const clean = cleanOutcome(r.system as System, r.score as number | null, r.rpe as number | null);
+      return clean === null ? [] : [{ date: r.date as string, system: r.system as System, predicted: r.predicted as Difficulty, successPct: Number(r.success_pct), clean }];
+    });
+    const [blockId, projections] = await Promise.all([store.activeBlockId().catch(() => null), store.projections().catch(() => [])]);
     const levels = await store.levels(today());
     const rider = await deps.rider();
     const rideDates = new Set((acts.data ?? []).filter((a) => !a.is_commute).map((a) => String(a.start_utc).slice(0, 10)));
     const weeks = weekRecords((planned.data ?? []).map((p) => ({ date: p.date, isKey: p.is_key, status: p.status })), rideDates, rider.skeleton, from, addDays(t, -1));
     const streak = streakWeeks(weeks, t);
-    return json({ fitness: fitnessNow ? JSON.parse(fitnessNow) : null, fitnessLog: fitnessLog.data ?? [], curves, weightKg: deps.weightKg, streak, levels, levelLog: log.data ?? [], badges: badges(weeks, streak, (ftps.data ?? []).map((f) => ({ source: f.source, date: String(f.decided_at).slice(0, 10) }))) });
+    return json({ calibration: calibrate(records), recentPredictions: records.slice(-8).reverse(), projections, blockId, fitness: fitnessNow ? JSON.parse(fitnessNow) : null, fitnessLog: fitnessLog.data ?? [], curves, weightKg: deps.weightKg, streak, levels, levelLog: log.data ?? [], badges: badges(weeks, streak, (ftps.data ?? []).map((f) => ({ source: f.source, date: String(f.decided_at).slice(0, 10) }))) });
   }
 
   // The rider changed their plan, week, gym days or events: re-plan the fortnight now.

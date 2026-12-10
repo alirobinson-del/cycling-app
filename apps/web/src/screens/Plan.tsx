@@ -1,6 +1,7 @@
 import { addDays, blockOf, GOAL_PROFILES, KIND_NAMES, LEG_LOAD_NAMES, type LegLoad, type TrainingPattern, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
+import { DifficultyGauge, difficultyFor } from "../ui/Difficulty";
 import { Wave } from "../ui/Wave";
 import { useEffect, useMemo, useState } from "react";
 import { cue } from "../cue";
@@ -150,6 +151,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           const done = settings.done[d.date];
           const custom = settings.dayMinutes[d.date];
           const isOpen = expanded === d.date;
+          const diff = s && !ev ? difficultyFor(s.libraryId, s.params, app.levelsReady ? app.levels : null, d.date, derived.readiness) : null;
           const weekType = derived.skeleton.find((x) => x.start === weekStart(d.date))?.type ?? "base";
           const sub = ev
             ? `${ev.kind === "race" ? `${ev.priority}-race` : ev.priority === "key" ? "Key group ride" : "Group ride"}, ${ev.expectedMinutes} min`
@@ -173,6 +175,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
                         {done ? <span className="small day-tick" style={{ marginLeft: "auto" }}>Done</span> : w && <span className="small mono" style={{ marginLeft: "auto" }}>{Math.round(m)}m</span>}
                       </div>
                       <div className="small clamp-2" style={{ marginTop: 2 }}>{sub}</div>
+                      {diff && !done && <div style={{ marginTop: 6 }}><DifficultyGauge label={diff.label} successPct={diff.successPct} /></div>}
                     </div>
                   </div>
                   {w && <div style={{ paddingLeft: 88 }}><Wave workout={w} height={28} animate={false} /></div>}

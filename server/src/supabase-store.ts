@@ -1,11 +1,11 @@
 // Store backed by Supabase Postgres (service role, server only). Single rider: rows belong
 // to the one user in `profile`.
 
-import type { Fitness } from "@coach/core";
+import type { Difficulty, Fitness } from "@coach/core";
 import type { RideFacts } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { clampParams, decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
-import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, CrossTrainingActivity, StoredSession, UsageRow } from "./store";
+import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, CrossTrainingActivity, LoggedProjection, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
 
@@ -209,6 +209,31 @@ export class SupabaseStore implements Store {
     this.check(await this.db.from("activity_analysis").update({ facts: { ...(r.facts as object), durability: d } }).eq("activity_id", activityId));
   }
 
+  async activeBlockId() {
+    const r = this.check(await this.db.from("blocks").select("id").eq("status", "active").order("start_date", { ascending: false }).limit(1).maybeSingle()) as Row | null;
+    return r ? Number(r.id) : null;
+  }
+
+  async logProjection(p: LoggedProjection) {
+    this.check(await this.db.from("predictions").upsert({ user_id: this.userId, block_id: p.blockId, metric: "ftp", made_on: p.madeOn, target_date: p.targetDate, start_value: p.start, low: p.low, high: p.high, basis: p.basis }, { onConflict: "block_id,metric,made_on" }));
+  }
+
+  async projections(blockId?: number) {
+    let q = this.db.from("predictions").select("*").eq("metric", "ftp").not("made_on", "is", null).order("made_on");
+    if (blockId !== undefined) q = q.eq("block_id", blockId);
+    const rows = this.check(await q) as Row[];
+    return rows.map((r) => ({ blockId: Number(r.block_id), madeOn: r.made_on as string, targetDate: r.target_date as string, start: Number(r.start_value), low: Number(r.low), high: Number(r.high), actual: r.actual == null ? null : Number(r.actual), basis: (r.basis as string[]) ?? [] }));
+  }
+
+  async resolveProjections(today: string, ftp: number) {
+    const open = this.check(await this.db.from("predictions").select("id, target_date").eq("metric", "ftp").lt("target_date", today).is("actual", null)) as Row[];
+    for (const r of open) {
+      const on = this.check(await this.db.from("fitness_estimates").select("ftp_w").lte("date", r.target_date as string).order("date", { ascending: false }).limit(1).maybeSingle()) as Row | null;
+      this.check(await this.db.from("predictions").update({ actual: on ? Number(on.ftp_w) : ftp }).eq("id", r.id as number));
+    }
+    return open.length;
+  }
+
   async saveFitness(f: Fitness) {
     this.check(await this.db.from("fitness_estimates").upsert({ user_id: this.userId, date: f.at, ftp_w: f.ftp, ftp_estimate: f.ftpEstimate, cp_w: f.cp, w_prime_j: f.wPrime, durability_pct: f.durability?.pct ?? null, direction: f.direction, evidence: f.evidence }));
   }
@@ -247,7 +272,7 @@ export class SupabaseStore implements Store {
 
   async levelEntries(from: string, to: string): Promise<LevelEntry[]> {
     const rows = this.check(await this.db.from("progression_log").select("*").gte("date", from).lte("date", to)) as Row[];
-    return rows.map((r) => ({ date: r.date as string, system: r.system as System, activityId: r.activity_id as string, session: r.session as string, sessionLevel: Number(r.session_level), before: Number(r.before), after: Number(r.after), ...(r.score != null ? { score: r.score as number } : {}), ...(r.rpe != null ? { rpe: r.rpe as number } : {}) }));
+    return rows.map((r) => ({ date: r.date as string, system: r.system as System, activityId: r.activity_id as string, session: r.session as string, sessionLevel: Number(r.session_level), before: Number(r.before), after: Number(r.after), ...(r.score != null ? { score: r.score as number } : {}), ...(r.rpe != null ? { rpe: r.rpe as number } : {}), ...(r.predicted != null ? { predicted: r.predicted as Difficulty, successPct: Number(r.success_pct) } : {}) }));
   }
 
   async undoLevels(date: string) {
@@ -260,7 +285,7 @@ export class SupabaseStore implements Store {
   }
 
   async saveLevel(e: LevelEntry, levels: Levels) {
-    this.check(await this.db.from("progression_log").upsert({ user_id: this.userId, date: e.date, system: e.system, activity_id: e.activityId, session: e.session, session_level: e.sessionLevel, before: e.before, after: e.after, score: e.score ?? null, rpe: e.rpe ?? null }, { onConflict: "user_id,date,system" }));
+    this.check(await this.db.from("progression_log").upsert({ user_id: this.userId, date: e.date, system: e.system, activity_id: e.activityId, session: e.session, session_level: e.sessionLevel, before: e.before, after: e.after, score: e.score ?? null, rpe: e.rpe ?? null, predicted: e.predicted ?? null, success_pct: e.successPct ?? null }, { onConflict: "user_id,date,system" }));
     this.check(await this.db.from("progression").upsert({ user_id: this.userId, levels, updated_at: new Date().toISOString() }));
   }
 

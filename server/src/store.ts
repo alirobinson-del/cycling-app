@@ -1,4 +1,4 @@
-import type { Fitness } from "@coach/core";
+import type { Difficulty, Fitness } from "@coach/core";
 import { decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
 // Persistence interface for the server. SupabaseStore implements it in production (M1 deploy);
 // MemoryStore backs the tests and local dry runs. Mirrors supabase/migrations tables.
@@ -56,6 +56,21 @@ export interface LevelEntry {
   after: number;
   score?: number;
   rpe?: number;
+  /** Difficulty predicted from the levels before the session (projection.ts), key sessions only. */
+  predicted?: Difficulty;
+  successPct?: number;
+}
+
+/** A logged block projection (projection.ts) and, once its date has passed, the FTP it met. */
+export interface LoggedProjection {
+  blockId: number;
+  madeOn: string;
+  targetDate: string;
+  start: number;
+  low: number;
+  high: number;
+  actual?: number | null;
+  basis: string[];
 }
 
 export interface CrossTrainingActivity {
@@ -110,6 +125,14 @@ export interface Store {
   durabilitySince(date: string): Promise<{ date: string; afterKj: number; best5: number; best20?: number }[]>;
   /** Add a durability measure to a ride already analysed (backfill). */
   setDurability(activityId: string, d: { afterKj: number; best5: number; best20?: number }): Promise<void>;
+  /** The active block's id, if there is one. */
+  activeBlockId(): Promise<number | null>;
+  /** Log a block projection (one per block a day; a same-day repeat replaces it). */
+  logProjection(p: LoggedProjection): Promise<void>;
+  projections(blockId?: number): Promise<LoggedProjection[]>;
+  /** Fill in the FTP on projections whose target date has passed: the FTP in effect on that date
+   * (the day's fitness record), else `ftp`. */
+  resolveProjections(today: string, ftp: number): Promise<number>;
   /** Today's fitness estimate (one row a day). */
   saveFitness(f: Fitness): Promise<void>;
   /** Rides on a date with their execution score, if analysed. */
@@ -255,6 +278,27 @@ export class MemoryStore implements Store {
   async setDurability(activityId: string, d: { afterKj: number; best5: number; best20?: number }) {
     const date = this.activities.get(activityId)?.date ?? "";
     this.durability = [...this.durability.filter((x) => x.date !== date), { date, ...d }];
+  }
+  blockId: number | null = null;
+  projectionLog: LoggedProjection[] = [];
+  async activeBlockId() {
+    return this.blockId;
+  }
+  async logProjection(p: LoggedProjection) {
+    this.projectionLog = [...this.projectionLog.filter((x) => !(x.blockId === p.blockId && x.madeOn === p.madeOn)), p];
+  }
+  async projections(blockId?: number) {
+    return this.projectionLog.filter((p) => blockId === undefined || p.blockId === blockId).sort((a, b) => a.madeOn.localeCompare(b.madeOn)).map((p) => ({ ...p }));
+  }
+  async resolveProjections(today: string, ftp: number) {
+    let n = 0;
+    for (const p of this.projectionLog) {
+      if (!p.targetDate || p.targetDate >= today || (p.actual !== undefined && p.actual !== null)) continue;
+      // The FTP in effect on the target date, from the day's fitness record if there is one.
+      p.actual = [...this.fitness].filter((f) => f.at <= p.targetDate).sort((a, b) => a.at.localeCompare(b.at)).at(-1)?.ftp ?? ftp;
+      n++;
+    }
+    return n;
   }
   async saveFitness(f: Fitness) {
     this.fitness = [...this.fitness.filter((x) => x.at !== f.at), f];

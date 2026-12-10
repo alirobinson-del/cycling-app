@@ -249,10 +249,12 @@ export function useApp() {
   const [server, setServer] = useState<ServerPlan>([]);
   const [readiness, setReadiness] = useState<ReadinessStatus | null>(null);
   const [levels, setLevels] = useState<Levels>(DEFAULT_LEVELS);
+  // Whether `levels` are the rider's own yet (not the placeholder defaults): difficulty calls wait for them.
+  const [levelsReady, setLevelsReady] = useState(false);
   const refreshPlan = useCallback(() => {
     if (auth !== "signed_in") return;
     void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then((p) => p && setServer(p));
-    void loadLevels().then((l) => l && setLevels(l));
+    void loadLevels().then((l) => { if (l) { setLevels(l); setLevelsReady(true); } });
     void readinessStatus().then(setReadiness).catch(() => undefined);
   }, [auth]);
   refreshPlanRef.current = refreshPlan;
@@ -393,7 +395,7 @@ export function useApp() {
       return e instanceof Error ? e.message : "Couldn't reach the server.";
     }
   }, [watchPlan]);
-  return { settings, update, derived, trySwap, editDay, reportRide, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan, checkIn };
+  return { settings, update, derived, trySwap, editDay, reportRide, levels, levelsReady, auth, setAuth, syncError, refreshPlan, replanning, watchPlan, checkIn };
 }
 
 export type App = ReturnType<typeof useApp>;

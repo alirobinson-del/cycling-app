@@ -110,7 +110,13 @@ export interface FitnessData {
   evidence: string[];
 }
 
+export interface LoggedProjection { blockId: number; madeOn: string; targetDate: string; start: number; low: number; high: number; actual?: number | null; basis: string[] }
 export interface ProgressData {
+  calibration?: import("@coach/core").Calibration;
+  recentPredictions?: { date: string; system: string; predicted: import("@coach/core").Difficulty; successPct: number; clean: boolean }[];
+  projections?: LoggedProjection[];
+  /** The block the server is logging projections for now. */
+  blockId?: number | null;
   fitness?: FitnessData | null;
   fitnessLog?: { date: string; ftp_w: number; ftp_estimate: number | null; cp_w: number | null; w_prime_j: number | null; durability_pct: number | null; direction: string }[];
   curves: Record<string, Record<string, number | null>>;

@@ -89,7 +89,7 @@ export function sessionLevel(id: string, params: Params = {}): { system: System;
 }
 
 /** Expected RPE for a well-judged session of each system (used to spot "much harder than it should be"). */
-const EXPECTED_RPE: Record<System, number> = { endurance: 4, tempo: 6, threshold: 7, vo2: 8, anaerobic: 9, sprint: 9 };
+export const EXPECTED_RPE: Record<System, number> = { endurance: 4, tempo: 6, threshold: 7, vo2: 8, anaerobic: 9, sprint: 9 };
 
 export interface LevelOutcome {
   /** Execution score 0-100, or undefined for rides without reps (endurance). */

@@ -15,3 +15,4 @@ export { GOAL_PROFILES, splitFor, isPhase, type GoalProfile, type KeyChoice, typ
 export * from "./readiness";
 export * from "./other";
 export * from "./fitness";
+export * from "./projection";
