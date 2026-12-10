@@ -58,8 +58,8 @@ export interface FtpSuggestion {
   id: number;
   ftp_w: number;
   previous_w: number;
-  source: "test" | "effort";
-  evidence: { best_20min_w?: number; date?: string };
+  source: "test" | "effort" | "model";
+  evidence: { best_20min_w?: number; date?: string; direction?: "up" | "down"; reasons?: string[]; cp_w?: number; w_prime_j?: number };
 }
 
 export async function pendingFtp(): Promise<FtpSuggestion | null> {
@@ -97,7 +97,22 @@ export const submitCheckin = (checkin: Partial<Record<CheckinField, number>>) =>
 export const requestReplan = (dates?: string[]) => call<{ ok: boolean; message?: string }>({ action: "replan", ...(dates?.length ? { dates } : {}) });
 export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });
 
+export interface FitnessData {
+  at: string;
+  ftp: number;
+  ftpEstimate: number | null;
+  sources: { best20?: number; best60?: number; cp?: number };
+  cp: number | null;
+  wPrime: number | null;
+  durability: { pct: number; over: 5 | 20; afterKj: number; watts: number; date: string } | null;
+  direction: "up" | "down" | "hold" | "stale";
+  suggest: number | null;
+  evidence: string[];
+}
+
 export interface ProgressData {
+  fitness?: FitnessData | null;
+  fitnessLog?: { date: string; ftp_w: number; ftp_estimate: number | null; cp_w: number | null; w_prime_j: number | null; durability_pct: number | null; direction: string }[];
   curves: Record<string, Record<string, number | null>>;
   weightKg: number;
   streak: number;

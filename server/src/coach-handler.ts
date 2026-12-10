@@ -128,19 +128,21 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   if (body.action === "progress") {
     const t = today();
     const from = addDays(t, -120);
-    const [curves, planned, acts, ftps, log] = await Promise.all([
+    const [curves, planned, acts, ftps, log, fitnessNow, fitnessLog] = await Promise.all([
       intervals.powerCurves(["1y", "42d"], [5, 30, 60, 180, 300, 1200, 3600]).catch(() => ({})),
       db.from("planned_sessions").select("date, is_key, status").gte("date", from).lt("date", t),
       db.from("activities").select("start_utc, is_commute").gte("start_utc", `${from}T00:00:00Z`),
       db.from("ftp_suggestions").select("source, decided_at").eq("status", "accepted"),
       db.from("progression_log").select("date, system, session, session_level, before, after, score, rpe").order("date", { ascending: false }).limit(30),
+      store.getCursor("fitness"),
+      db.from("fitness_estimates").select("date, ftp_w, ftp_estimate, cp_w, w_prime_j, durability_pct, direction").gte("date", from).order("date"),
     ]);
     const levels = await store.levels(today());
     const rider = await deps.rider();
     const rideDates = new Set((acts.data ?? []).filter((a) => !a.is_commute).map((a) => String(a.start_utc).slice(0, 10)));
     const weeks = weekRecords((planned.data ?? []).map((p) => ({ date: p.date, isKey: p.is_key, status: p.status })), rideDates, rider.skeleton, from, addDays(t, -1));
     const streak = streakWeeks(weeks, t);
-    return json({ curves, weightKg: deps.weightKg, streak, levels, levelLog: log.data ?? [], badges: badges(weeks, streak, (ftps.data ?? []).map((f) => ({ source: f.source, date: String(f.decided_at).slice(0, 10) }))) });
+    return json({ fitness: fitnessNow ? JSON.parse(fitnessNow) : null, fitnessLog: fitnessLog.data ?? [], curves, weightKg: deps.weightKg, streak, levels, levelLog: log.data ?? [], badges: badges(weeks, streak, (ftps.data ?? []).map((f) => ({ source: f.source, date: String(f.decided_at).slice(0, 10) }))) });
   }
 
   // The rider changed their plan, week, gym days or events: re-plan the fortnight now.

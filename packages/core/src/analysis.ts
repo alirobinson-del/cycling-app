@@ -54,6 +54,8 @@ export interface RideFacts {
   bandMinutes?: { actual: number[]; planned: number[] };
   /** Set on an extra ride that day (commute, easy spin, the other half of a split ride). */
   extraTo?: string | null;
+  /** Durability: best 5 and 20 min after the first afterKj of work (fitness.ts), on long rides. */
+  durability?: { afterKj: number; best5: number; best20?: number };
 }
 
 /** Join several rides from one day into one stream, in time order, with a short zero gap
@@ -151,6 +153,11 @@ export function analyseRide(streams: RideStreams, plan: Workout | null, rider: R
       continue; // excluded from bests until confirmed
     }
     facts.bests[d] = Math.round(b);
+  }
+  // Durability (Maunder 2021; Spragg 2023): what's left after the work of about 1.5 h at FTP.
+  if (!flags.includes("power_spike")) {
+    const d = durabilityOf(clean, rider.ftp);
+    if (d) facts.durability = d;
   }
 
   if (!plan) return facts;
@@ -360,4 +367,24 @@ export function scoreSession(facts: RideFacts, plan: Workout | null, watts: numb
   if (r > 1.2) notes.push(`load ${Math.round(r * 100)}% of plan`);
   else if (r < 0.8) notes.push(`load ${Math.round(r * 100)}% of plan`);
   facts.scoreNote = notes.join("; ") || "as planned";
+}
+
+/** Work done before the durability window opens: about 1.5 h at FTP (5.4 kJ per watt of FTP),
+ * which is near the 20-25 kJ/kg the durability studies use for a rider of this size. */
+export const durabilityKj = (ftp: number) => Math.round(ftp * 5.4);
+
+/** Best 5 and 20 min after the first durabilityKj(ftp) of work, if at least 5 min remain. */
+export function durabilityOf(watts: number[], ftp: number): { afterKj: number; best5: number; best20?: number } | null {
+  const afterKj = durabilityKj(ftp);
+  let joules = 0;
+  let start = -1;
+  for (let i = 0; i < watts.length; i++) {
+    joules += watts[i] ?? 0;
+    if (joules >= afterKj * 1000) { start = i + 1; break; }
+  }
+  if (start < 0 || watts.length - start < 300) return null;
+  const p = prefix(watts.slice(start));
+  const best5 = Math.round(bestOver(p, 300));
+  const best20 = Math.round(bestOver(p, 1200));
+  return { afterKj, best5, ...(best20 > 0 ? { best20 } : {}) };
 }

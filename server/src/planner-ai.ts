@@ -3,6 +3,7 @@
 // Numbers in reasons must come from placeholders the app fills, or from the chosen session.
 
 import {
+  type Fitness,
   legLoadOf,
   addDays,
   GOAL_PROFILES,
@@ -74,6 +75,7 @@ How to plan (from the evidence review the app is built on):
 - Mostly easy riding (75-85% of time below the first threshold): pyramidal in base, moving towards polarised before racing (Rosenblat 2025; Filipas 2022). Base weeks include a controlled middle of about 5-10% of the week at tempo, as a tempo ride or a tempo finish to the long ride; build and specialty weeks keep the middle small. Time between 76% and 95% of FTP stays at or under 25% of the week.
 - Key sessions: each week's keyDefault in block_weeks. Two is the evidence default (Seiler 2013; Sylta 2016). goal_profile gives this goal's Key A and Key B for each phase (the sessions that make this goal different: race pace for TT goals, sprints for crits, W′ work for short climbs, durability climbs for long climbs); use them, or a session of the same energy system and purpose. Key A goes in the shorter midweek slot and must fit it (a 75-minute slot holds 30/15s, 4 × 8 or 5 × 4, not 2 × 30); Key B goes in the longest weekend slot, done fresh, with endurance after it. Three only where keyDefault says so, a short overload in build (Rønnestad 2014/2020), and only when readiness is green; the third is a low-cost session (sprints or tempo), never an extra VO2 day. 1 in recovery weeks. Never on back-to-back days. A race or a group ride marked key counts as a key session; keep the day before it easy.
 - Non-bike training (other_training: gym, runs, swims, hikes) is planned around by leg_load, and the rider's routine changes through the season (heavy-legs strength in winter, maintenance later, none near races), so read the dates given rather than assuming a weekday. heavy: that day is an easy ride, the day after easy endurance (never a key session, never VO2 or sprints), sprints no sooner than 48 hours after; when there is a heavy day, Key A goes about 36-48 hours after it and Key B at the weekend. moderate (maintenance strength, an easy run): a morning session makes that day's ride easy, no sprints the next day; an evening session after a key ride is fine (hard days hard). light: no limit. Entries with done true already happened (synced from Intervals.icu, with rpe when given): an unplanned heavy session yesterday makes today easy. Without heavy training, spread the keys with two or more days between them.
+- fitness (when present) is the app's model from the last 6 weeks: ftp_estimate, critical power and W′, and durability (best late effort in a long ride as % of the fresh best). It never changes targets (those are % of FTP); use it to choose emphasis: durability under 90% favours long rides with efforts late in the ride (long-ride-tempo-finish, long-ride-late-sprints); direction "stale" means no near-maximal effort in 6 weeks, so a key session with a full-gas finish or an FTP test is worth placing on a fresh day.
 - Readiness: readiness.state is green, amber or red, from HRV against its 4-week band, the rider's wellness answers and how the last key sessions went (reasons lists why). Amber: the app turns a key session today or tomorrow into steady endurance of the same length, so plan the week's keys on later days where you can. Red: the app has already brought the recovery week forward (block_outlook shows it, unload triggered), which cuts the hours; plan it easy and short. Never treat a high HRV as a reason to add load.
 - The whole block, not just this fortnight (as TrainerRoad's Plan Builder lays out a plan): block_outlook lists every remaining week of the block with its phase, target hours, key sessions and long-ride length. Plan these 14 days as the next steps of that arc. Each week's riding (what this_week_so_far shows already ridden, plus what you plan) lands within about half an hour of its target_hours where the rider's time allows; add time to endurance rides rather than intensity to get there.
 - Use the rider's time. The rider is experienced and wants every available minute used: target_hours is fitted to their availability (recommended_hours is what the block alone would suggest). Plan a ride on every day with time, each filling that day's available minutes. One day a week is the easy day: recovery riding only (recovery spin), filling its slot. Key sessions are the core of the plan; fill a key day's spare time with easy endurance after the main set (extend_min) rather than harder intervals.
@@ -152,6 +154,8 @@ export interface PlanRequest {
   skeleton: SkeletonWeek[];
   ctx: ValidationContext;
   ftp: number;
+  /** The fitness model's latest estimate (fitness.ts). */
+  fitness?: Fitness | null;
   /** Already-planned sessions to keep unchanged (e.g. days 1-13 on the nightly run). */
   fixed: (PlannedSessionInput & { reason: string })[];
   /** Dates to design. Defaults to every day of the horizon not in `fixed`. */
@@ -195,6 +199,7 @@ function userMessage(r: PlanRequest, open: string[]): string {
       goal: r.goal,
       goal_profile: (() => { const p = GOAL_PROFILES[r.goal]; return { method: p.method, keys: Object.fromEntries(Object.entries(p.keys).map(([ph, ks]) => [ph, ks.map((k) => ({ role: k.role, session: k.id }))])), taper: { days: p.taper.days, weeks_as_share_of_hours: p.taper.weeks, race_week_share: p.taper.race, sessions: p.taperKeys.map((k) => k.id) } }; })(),
       ...(r.ctx.readiness ? { readiness: { state: r.ctx.readiness.state, reasons: r.ctx.readiness.reasons } } : {}),
+      ...(r.fitness ? { fitness: { ftp_estimate: r.fitness.ftpEstimate, cp: r.fitness.cp, w_prime_kj: r.fitness.wPrime ? Math.round(r.fitness.wPrime / 100) / 10 : null, durability_pct: r.fitness.durability?.pct ?? null, direction: r.fitness.direction } } : {}),
       ftp_watts: r.ftp,
       fitness: { ctl: Math.round(r.ctx.ctl), atl: Math.round(r.ctx.atl), form: Math.round(r.ctx.ctl - r.ctx.atl) },
       dates_to_plan: open,

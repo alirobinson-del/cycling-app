@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
+import { addDays, durabilityOf, estimateFitness, type Fitness, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
 } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -19,7 +19,7 @@ export interface Deps {
   intervals: IntervalsClient;
   writer: Pick<IntervalsWriter, "upsertEvents" | "deleteEvent">;
   /** Rider settings and plan context, loaded from the database by the caller. */
-  rider: () => Promise<{ ftp: number; maxHr: number; goal: GoalType; skeleton: SkeletonWeek[]; ctx: (today: string) => ValidationContext }>;
+  rider: () => Promise<{ ftp: number; maxHr: number; goal: GoalType; skeleton: SkeletonWeek[]; ctx: (today: string) => ValidationContext; fitness?: Fitness | null }>;
   today: () => string; // Europe/London date
   now?: () => number;
   /** Claude planner; when absent the default weeks are used (spec 4.5 fallback). */
@@ -180,6 +180,47 @@ export const handlers: Record<string, Handler> = {
         await d.store.suggestFtp({ ftp: implied, previous: rider.ftp, source: isTest ? "test" : "effort", activityId, evidence: { best_20min_w: best20, factor: 0.95, date } });
         await safeNotify(d, { title: isTest ? "FTP test result" : "Your FTP looks higher", body: `${implied} W (was ${rider.ftp} W). Open Coach to accept or keep it.`, url: "/#today", tag: "ftp" });
       }
+    }
+  },
+
+  /** One-off: durability for long rides analysed before it existed (last 6 weeks), then the model. */
+  async "backfill-durability"(_job, d) {
+    const today = d.today();
+    const rider = await d.rider();
+    for (const date of range(addDays(today, -42), 42)) {
+      for (const r of await d.store.dayRides(date)) {
+        if (r.minutes < 100 || r.isCommute) continue;
+        const dur = durabilityOf((await d.intervals.streams(r.id)).watts, rider.ftp);
+        if (dur) await d.store.setDurability(r.id, dur);
+      }
+    }
+    await d.store.enqueue("fitness", {}, { dedupeKey: `fitness:backfill:${today}` });
+  },
+
+  /** The fitness model, once a day before the evening plan (fitness.ts): FTP up or down on the
+   * evidence, CP and W′ from the power curve, durability from long rides. A changed FTP is only
+   * ever proposed; the rider accepts it. */
+  async fitness(_job, d) {
+    const today = d.today();
+    const rider = await d.rider();
+    const secs = [180, 300, 480, 600, 720, 1200, 1800, 3600];
+    const curves = await d.intervals.powerCurves(["42d", "90d"], secs);
+    const EXPECTED: Record<string, number> = { threshold: 7, vo2: 8, race_pace: 7.5 };
+    const keys = (await d.store.levelEntries(addDays(today, -28), addDays(today, -1)))
+      .filter((k) => k.system in EXPECTED)
+      .map((k) => ({ date: k.date, system: k.system, score: k.score ?? null, rpe: k.rpe ?? null, expectedRpe: EXPECTED[k.system]! }));
+    const readiness = (JSON.parse((await d.store.getCursor("readiness")) ?? "null") as { state?: "green" | "amber" | "red" } | null)?.state;
+    const f = estimateFitness({ today, ftp: rider.ftp, curve42: curves["42d"] ?? {}, curve90: curves["90d"] ?? {}, durability: await d.store.durabilitySince(addDays(today, -42)), keys, ...(readiness ? { readiness } : {}) });
+    await d.store.saveFitness(f);
+    await d.store.setCursor("fitness", JSON.stringify(f));
+    // Rides already propose increases as they come in; the model adds decreases (and increases
+    // seen only in the CP fit). The same proposal isn't repeated for two weeks.
+    if ((f.direction === "down" || f.direction === "up") && f.suggest && Math.abs(f.suggest - rider.ftp) >= 3) {
+      const last = JSON.parse((await d.store.getCursor("fitness-suggested")) ?? "null") as { ftp: number; at: string } | null;
+      if (last && last.ftp === f.suggest && last.at >= addDays(today, -14)) return;
+      await d.store.suggestFtp({ ftp: f.suggest, previous: rider.ftp, source: "model", activityId: null, evidence: { direction: f.direction, reasons: f.evidence, sources: f.sources, ...(f.cp ? { cp_w: f.cp, w_prime_j: f.wPrime } : {}), date: today } });
+      await d.store.setCursor("fitness-suggested", JSON.stringify({ ftp: f.suggest, at: today }));
+      await safeNotify(d, { title: f.direction === "down" ? "Your FTP may be set too high" : "Your FTP looks higher", body: `${f.suggest} W (now ${rider.ftp} W). ${f.evidence[0]}. Open Today to accept or keep it.`, url: "/#today", tag: "ftp" });
     }
   },
 
@@ -365,7 +406,7 @@ export const handlers: Record<string, Handler> = {
     const retries: string[][] = [];
     const t0 = (d.now ?? Date.now)();
     const plan = async (fx: typeof fixed, op: string[] | undefined) => {
-      const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed: fx, required, recent, levels, ...(op ? { open: op } : {}) }, {
+      const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, ...(rider.fitness ? { fitness: rider.fitness } : {}), fixed: fx, required, recent, levels, ...(op ? { open: op } : {}) }, {
         // Medium effort: the validator and the local repairs check the answer, and the rider is
         // usually waiting on a full re-plan (high effort took 40 s or more per call).
         effort: "medium",
@@ -494,7 +535,7 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
     const levels = await d.store.levels(d.today());
     const retries: string[][] = [];
     const t0 = (d.now ?? Date.now)();
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed, open, required, situation, recent, levels }, {
+    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, ...(rider.fitness ? { fitness: rider.fitness } : {}), fixed, open, required, situation, recent, levels }, {
       effort: "medium",
       logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
       onRetry: (_attempt, problems) => void retries.push(problems),

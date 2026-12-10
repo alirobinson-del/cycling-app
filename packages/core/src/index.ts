@@ -14,3 +14,4 @@ export * from "./fitday";
 export { GOAL_PROFILES, splitFor, isPhase, type GoalProfile, type KeyChoice, type Phase } from "./goals";
 export * from "./readiness";
 export * from "./other";
+export * from "./fitness";

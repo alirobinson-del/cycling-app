@@ -118,13 +118,13 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
 
       {ftpSug && (
         <article className="card arrive" style={{ borderColor: "var(--accent)" }}>
-          <span className="inset-label">{ftpSug.source === "test" ? "FTP test result" : "Your FTP looks higher"}</span>
+          <span className="inset-label">{ftpSug.source === "test" ? "FTP test result" : ftpSug.ftp_w < ftpSug.previous_w ? "Your FTP may be set too high" : "Your FTP looks higher"}</span>
           <div className="row" style={{ alignItems: "baseline", gap: 10 }}>
             <span className="mono" style={{ fontSize: 30, fontWeight: 700 }}>{ftpSug.ftp_w} W</span>
             <span className="small">was {ftpSug.previous_w} W ({ftpSug.ftp_w >= ftpSug.previous_w ? "+" : ""}{ftpSug.ftp_w - ftpSug.previous_w} W)</span>
           </div>
           <span className="small" style={{ fontSize: 14 }}>
-            {ftpSug.evidence.best_20min_w ? `Best 20 minutes: ${ftpSug.evidence.best_20min_w} W. FTP is 95% of that.` : ""} Accepting updates every target in your plan and in Intervals.icu.
+            {ftpSug.evidence.reasons?.length ? `${ftpSug.evidence.reasons.join("; ")}.` : ftpSug.evidence.best_20min_w ? `Best 20 minutes: ${ftpSug.evidence.best_20min_w} W. FTP is 95% of that.` : ""} Accepting updates every target in your plan and in Intervals.icu.
           </span>
           <div className="row">
             <button className="btn primary press" style={{ flex: 1 }} onClick={() => answerFtp(true)}>Use {ftpSug.ftp_w} W</button>

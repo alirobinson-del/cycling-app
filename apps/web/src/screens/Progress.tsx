@@ -2,7 +2,7 @@ import { blockOf, PROFILE_DURATIONS, PROFILE_REF, profileScores, sessionTitle, S
 
 const LEVEL_COLOUR: Record<string, string> = { endurance: "var(--z2)", tempo: "var(--z3)", threshold: "var(--z4)", vo2: "var(--z5)", anaerobic: "#ff8a3d", sprint: "var(--accent)" };
 import { useEffect, useState } from "react";
-import { loadProgress, type ProgressData } from "../coachApi";
+import { type FitnessData, loadProgress, type ProgressData } from "../coachApi";
 import { cue } from "../cue";
 import type { App } from "../state";
 import { type CurveSeries, Radar } from "../ui/Radar";
@@ -122,6 +122,8 @@ export function Progress({ app }: { app: App }) {
         <span className="small">A block of about 15 weeks typically adds 2–5% threshold at your level.</span>
       </div>
 
+      {live?.fitness && <FitnessCard f={live.fitness} />}
+
       <div className="card">
         <div className="section-head">
           <span className="section-title">Power profile</span>
@@ -189,5 +191,28 @@ export function Progress({ app }: { app: App }) {
         <div className="banner">Streaks and badges appear once you're signed in.</div>
       )}
     </main>
+  );
+}
+
+const DIRECTION: Record<FitnessData["direction"], string> = { up: "Higher than your FTP", down: "Your FTP may be too high", hold: "Supports your FTP", stale: "Needs a hard effort to confirm" };
+
+/** The fitness model (fitness.ts): what the last six weeks say about FTP, CP and W′, and how
+ * much of that is left late in a long ride. */
+function FitnessCard({ f }: { f: FitnessData }) {
+  const kj = (j: number) => (j / 1000).toFixed(1);
+  return (
+    <div className="card" style={{ gap: 10 }}>
+      <div className="section-head">
+        <span className="section-title">Fitness model</span>
+        <span className="small">Last 6 weeks, outdoor power</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0,1fr))", gap: 8 }}>
+        <div className="stat"><span className="k">FTP estimate</span><span className="v">{f.ftpEstimate ?? "–"}<span className="small"> W</span></span><span className="small">{DIRECTION[f.direction]}</span></div>
+        <div className="stat"><span className="k">Critical power</span><span className="v">{f.cp ?? "–"}<span className="small"> W</span></span><span className="small">{f.wPrime ? `W′ ${kj(f.wPrime)} kJ` : "Needs 3–20 min bests"}</span></div>
+        <div className="stat"><span className="k">Durability</span><span className="v">{f.durability ? `${f.durability.pct}%` : "–"}</span><span className="small">{f.durability ? `${f.durability.over}-min best after ${Math.round(f.durability.afterKj / 100) / 10} MJ` : "Needs a long ride with a late effort"}</span></div>
+      </div>
+      <span className="small">{f.evidence.join(". ")}.</span>
+      <span className="small">FTP only changes when you accept it. It's lowered only when key sessions keep going badly too, never on a low-readiness day.</span>
+    </div>
   );
 }

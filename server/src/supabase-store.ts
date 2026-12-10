@@ -1,6 +1,7 @@
 // Store backed by Supabase Postgres (service role, server only). Single rider: rows belong
 // to the one user in `profile`.
 
+import type { Fitness } from "@coach/core";
 import type { RideFacts } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { clampParams, decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
@@ -190,6 +191,26 @@ export class SupabaseStore implements Store {
     // One open suggestion at a time: a newer one replaces any still pending.
     this.check(await this.db.from("ftp_suggestions").update({ status: "dismissed", decided_at: new Date().toISOString() }).eq("status", "pending"));
     this.check(await this.db.from("ftp_suggestions").insert({ user_id: this.userId, ftp_w: x.ftp, previous_w: x.previous, source: x.source, activity_id: x.activityId, evidence: x.evidence }));
+  }
+
+  async durabilitySince(date: string) {
+    const rows = this.check(await this.db.from("activity_analysis").select("facts, activities!inner(start_utc)").gte("activities.start_utc", `${date}T00:00:00Z`).not("facts->durability", "is", null)) as Row[];
+    return rows.flatMap((r) => {
+      const d = (r.facts as { durability?: { afterKj: number; best5: number; best20?: number } }).durability;
+      const a = r.activities as { start_utc: string } | { start_utc: string }[];
+      const start = (Array.isArray(a) ? a[0] : a)?.start_utc;
+      return d && start ? [{ date: String(start).slice(0, 10), ...d }] : [];
+    });
+  }
+
+  async setDurability(activityId: string, d: { afterKj: number; best5: number; best20?: number }) {
+    const r = this.check(await this.db.from("activity_analysis").select("facts").eq("activity_id", activityId).maybeSingle()) as Row | null;
+    if (!r) return;
+    this.check(await this.db.from("activity_analysis").update({ facts: { ...(r.facts as object), durability: d } }).eq("activity_id", activityId));
+  }
+
+  async saveFitness(f: Fitness) {
+    this.check(await this.db.from("fitness_estimates").upsert({ user_id: this.userId, date: f.at, ftp_w: f.ftp, ftp_estimate: f.ftpEstimate, cp_w: f.cp, w_prime_j: f.wPrime, durability_pct: f.durability?.pct ?? null, direction: f.direction, evidence: f.evidence }));
   }
 
   async ridesOn(date: string) {

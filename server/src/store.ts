@@ -1,3 +1,4 @@
+import type { Fitness } from "@coach/core";
 import { decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
 // Persistence interface for the server. SupabaseStore implements it in production (M1 deploy);
 // MemoryStore backs the tests and local dry runs. Mirrors supabase/migrations tables.
@@ -105,6 +106,12 @@ export interface Store {
   logUsage(u: UsageRow): Promise<void>;
   saveDebrief(activityId: string, verdict: unknown, model: string): Promise<void>;
   suggestFtp(s: FtpSuggestion): Promise<void>;
+  /** Durability measures (RideFacts.durability) from rides on or after a date. */
+  durabilitySince(date: string): Promise<{ date: string; afterKj: number; best5: number; best20?: number }[]>;
+  /** Add a durability measure to a ride already analysed (backfill). */
+  setDurability(activityId: string, d: { afterKj: number; best5: number; best20?: number }): Promise<void>;
+  /** Today's fitness estimate (one row a day). */
+  saveFitness(f: Fitness): Promise<void>;
   /** Rides on a date with their execution score, if analysed. */
   ridesOn(date: string): Promise<{ id: string; executionScore?: number }[]>;
   /** "Done it" marks from the app between two dates. */
@@ -128,8 +135,8 @@ export interface Store {
 export interface FtpSuggestion {
   ftp: number;
   previous: number;
-  source: "test" | "effort";
-  activityId: string;
+  source: "test" | "effort" | "model";
+  activityId: string | null;
   evidence: Record<string, unknown>;
 }
 
@@ -239,6 +246,18 @@ export class MemoryStore implements Store {
   }
   async rpeFor(activityId: string) {
     return this.rpes.get(activityId);
+  }
+  durability: { date: string; afterKj: number; best5: number; best20?: number }[] = [];
+  fitness: Fitness[] = [];
+  async durabilitySince(date: string) {
+    return this.durability.filter((d) => d.date >= date);
+  }
+  async setDurability(activityId: string, d: { afterKj: number; best5: number; best20?: number }) {
+    const date = this.activities.get(activityId)?.date ?? "";
+    this.durability = [...this.durability.filter((x) => x.date !== date), { date, ...d }];
+  }
+  async saveFitness(f: Fitness) {
+    this.fitness = [...this.fitness.filter((x) => x.at !== f.at), f];
   }
   async suggestFtp(x: FtpSuggestion) {
     this.ftpSuggestions.push(x);

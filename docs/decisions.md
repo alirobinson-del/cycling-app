@@ -45,3 +45,9 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 
 ## Motion, sound and touch
 - See `docs/motion-sound-touch.md`. One orchestrated moment per screen, tick, confirm and win sound cues, haptics on Android only, reduced motion respected.
+
+## Fitness model (10 Dec 2026)
+
+- FTP can now be proposed down as well as up. A nightly model (packages/core/src/fitness.ts) reads the 42- and 90-day outdoor power curves: 95% of the 20-min best, the 60-min best, and 95% of critical power from a 3-20 min work-time fit. CP and W′ are reported only when the fit is near the current FTP (efforts close to all-out). Durability is the best 5 or 20 min after about 1.5 h at FTP worth of work (5.4 kJ per watt of FTP).
+- A lower FTP is proposed only when 2 or more of the last 4 threshold/VO2 key sessions failed (score under 70, or RPE 1.5 above expected) and no recent effort shows the current FTP, never on a red-readiness day, and by at most 5% at a time. Low outdoor numbers alone make the estimate "stale" (asks for a test), not lower. The rider always accepts or keeps.
+- Gym work is logged in Hevy, which the app doesn't read. The morning check-in (legs, energy) and the off-bike routine stand in for it: readiness is the proxy for gym fatigue.

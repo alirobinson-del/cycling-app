@@ -787,3 +787,30 @@ describe("rider inputs", () => {
     expect(patternOfRow({ weekday: 2, date: null, type: "other", kind: "run", leg_load: "moderate", time: "morning", minutes: 40, valid_from: "2027-03-01", valid_until: null })).toEqual({ weekday: 2, kind: "run", legLoad: "moderate", time: "morning", minutes: 40, from: "2027-03-01" });
   });
 });
+
+describe("fitness job", () => {
+  const job = { id: 0, kind: "fitness", payload: {}, status: "running" as const, attempts: 1, runAfter: 0 };
+  function fdeps(store: MemoryStore, curve42: Record<number, number | null>) {
+    const intervals = { powerCurves: async () => ({ "42d": curve42, "90d": curve42 }) } as unknown as IntervalsClient;
+    const sk = buildSkeleton({ goal: "ftp", start: "2026-11-23", hours: 11 });
+    return { store, intervals, writer: new FakeWriter(), rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp" as const, skeleton: sk, ctx: () => ({}) as unknown as ValidationContext }), today: () => TODAY, now: () => 0 } as unknown as Deps;
+  }
+
+  it("proposes a lower FTP once when key sessions keep failing, and records the estimate", async () => {
+    const store = new MemoryStore();
+    for (const [i, score] of [55, 62, 90, 58].entries()) store.levelLog.push({ date: addDays(TODAY, -20 + i * 5), system: "threshold", activityId: `a${i}`, session: "threshold-4x8", sessionLevel: 5, before: 5, after: 5, score });
+    const d = fdeps(store, { 1200: 360, 300: 410 });
+    await handlers.fitness!(job, d);
+    await handlers.fitness!(job, d);
+    expect(store.ftpSuggestions).toHaveLength(1);
+    expect(store.ftpSuggestions[0]).toMatchObject({ ftp: 371, previous: 390, source: "model" });
+    expect(store.fitness.at(-1)).toMatchObject({ direction: "down", ftpEstimate: 342 });
+  });
+
+  it("holds when the numbers are low but sessions are going fine", async () => {
+    const store = new MemoryStore();
+    await handlers.fitness!(job, fdeps(store, { 1200: 360, 300: 410 }));
+    expect(store.ftpSuggestions).toHaveLength(0);
+    expect(store.fitness.at(-1)?.direction).toBe("hold");
+  });
+});

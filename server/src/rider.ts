@@ -1,6 +1,6 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
 import { addDays, assessReadiness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
-import { expandPatterns, kindOfSport, syncedLegLoad, type TrainingPattern, type WellnessDay } from "@coach/core";
+import { type Fitness, expandPatterns, kindOfSport, syncedLegLoad, type TrainingPattern, type WellnessDay } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
 
@@ -11,11 +11,13 @@ export interface Rider {
   skeleton: ReturnType<typeof buildSkeleton>;
   /** Today's readiness (HRV band, wellness, key-session outcomes) and the cadence it set. */
   readiness: Readiness;
+  /** The latest fitness model (fitness.ts), if the nightly job has run. */
+  fitness?: Fitness | null;
   ctx: (today: string) => ValidationContext;
 }
 
 export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string): Promise<Rider> {
-  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins] = await Promise.all([
+  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins, fitnessNow] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),
     db.from("gym_days").select("*"),
@@ -31,6 +33,7 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     db.from("app_state").select("value").eq("key", "cursor:readiness").maybeSingle(),
     db.from("cross_training").select("*").gte("date", addDays(today, -14)),
     db.from("wellness_checkins").select("*").gte("date", addDays(today, -35)),
+    db.from("app_state").select("value").eq("key", "cursor:fitness").maybeSingle(),
   ]);
   const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
@@ -153,6 +156,7 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     goal,
     skeleton,
     readiness,
+    fitness: parseFitness(fitnessNow.data?.value),
     ctx: (t: string) => ({
       today: t,
       skeleton,
@@ -203,4 +207,12 @@ export function mergeCheckins(wellness: WellnessDay[], checkins: CheckinRow[]): 
     });
   }
   return [...by.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function parseFitness(v: unknown): Fitness | null {
+  try {
+    return v ? (JSON.parse(String(v)) as Fitness) : null;
+  } catch {
+    return null;
+  }
 }
