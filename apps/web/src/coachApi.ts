@@ -50,7 +50,7 @@ export const keepCard = (proposalId: number) => call<{ ok: boolean }>({ action: 
 
 export type RideMenu = { id: string; label: string; blurb: string; items: MenuItem[] }[];
 /** Every ride for a day, grouped and judged on the server (so anything offered can be saved). */
-export const rideOptions = (date: string, minutes: number) => call<{ ok: boolean; minutes: number; groups: RideMenu }>({ action: "options", date, minutes });
+export const rideOptions = (date: string, minutes: number, indoor?: boolean) => call<{ ok: boolean; minutes: number; groups: RideMenu }>({ action: "options", date, minutes, ...(indoor !== undefined ? { indoor } : {}) });
 
 export const swapRide = (date: string, libraryId: string | null, params: Record<string, number>) => call<{ ok: boolean; message?: string; rebalancing?: boolean; rebalanced?: string[]; summary?: string }>({ action: "swap", date, libraryId, params });
 

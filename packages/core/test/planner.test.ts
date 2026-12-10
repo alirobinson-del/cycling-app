@@ -341,3 +341,110 @@ describe("long-ride variety", () => {
     for (const we of weekends) if (we.length === 2) expect(we[0]).not.toBe(we[1]);
   });
 });
+
+describe("races in the season, taper days, indoor days and block emphasis", () => {
+  const race = (date: string, priority: "A" | "B" | "C") => ({ date, kind: "race" as const, name: `${priority} race`, priority, expectedMinutes: 60, expectedTss: 80 });
+  const isKey = (id: string) => Boolean(LIBRARY_BY_ID[id]?.isKey);
+  const mins = (s: { libraryId: string; params: Record<string, number> }) => summarise(buildSession(s.libraryId, s.params)).minutes;
+
+  it("a B race gets a mini-taper: nothing hard in the 3 days before, openers the day before, about 70% of the time", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build" && w.keyDefault === 2)!;
+    const sunday = addDays(build.start, 6);
+    const c = ctx(build.start, sk, { events: [race(sunday, "B")] });
+    const { days, result } = planHorizon({ today: build.start, days: 7, goal: "ftp", skeleton: sk, ctx: c });
+    expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+    const window = range(addDays(sunday, -3), 3);
+    const inWindow = days.filter((d) => window.includes(d.date)).flatMap((d) => d.sessions);
+    expect(inWindow.some((s) => isKey(s.libraryId))).toBe(false);
+    expect(inWindow.find((s) => s.date === addDays(sunday, -1))?.libraryId).toBe("openers");
+    const avail = window.reduce((t, d) => t + (c.availability[d] ?? 0), 0);
+    expect(inWindow.reduce((t, s) => t + mins(s), 0)).toBeLessThanOrEqual(avail * 0.7 + 10);
+  });
+
+  it("a C race counts as one of the week's key sessions and gets no openers", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build" && w.keyDefault === 2)!;
+    const saturday = addDays(build.start, 5);
+    const { days, result } = planHorizon({ today: build.start, days: 7, goal: "ftp", skeleton: sk, ctx: ctx(build.start, sk, { events: [race(saturday, "C")] }) });
+    expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+    const sessions = days.flatMap((d) => d.sessions);
+    expect(sessions.filter((s) => isKey(s.libraryId))).toHaveLength(1);
+    expect(sessions.some((s) => s.libraryId === "openers")).toBe(false);
+  });
+
+  it("the validator refuses a hard session inside a B race's mini-taper", async () => {
+    const { validate } = await import("../src/validator");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build")!;
+    const sunday = addDays(build.start, 6);
+    const r = validate([{ date: addDays(sunday, -2), slot: "morning", libraryId: "vo2-5x4", params: {} }], ctx(build.start, sk, { events: [race(sunday, "B")] }));
+    expect(r.findings.some((f) => f.rule === 15 && f.severity === "fail")).toBe(true);
+  });
+
+  it("an A-race taper that starts mid-week: loading keys before it, taper sessions after, less volume", () => {
+    // Tuesday race, 9-day FTP taper: one taper week plus the Sunday before it.
+    const race1 = addDays(START, 7 * 11 + 1);
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11, eventDate: race1 });
+    const wk = sk.find((w) => w.taperFrom)!;
+    expect(wk.taperFrom).toBe(addDays(wk.start, 6));
+    const c = ctx(wk.start, sk, { events: [race(race1, "A")] });
+    const { days, result } = planHorizon({ today: wk.start, days: 7, goal: "ftp", skeleton: sk, ctx: c });
+    expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+    const sunday = days.find((d) => d.date === wk.taperFrom)!.sessions;
+    expect(sunday.reduce((t, s) => t + mins(s), 0)).toBeLessThanOrEqual((c.availability[wk.taperFrom!] ?? 0) * 0.6 + 10);
+  });
+
+  it("an indoor day gets no long-ride or rolling format, and the validator says why", async () => {
+    const { validate } = await import("../src/validator");
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build")!;
+    const saturday = addDays(build.start, 5);
+    const c = ctx(build.start, sk, { indoorDays: [saturday], availability: { ...availability(sk[0]!.start, sk.length * 7), [saturday]: 90 } });
+    const { days, result } = planHorizon({ today: build.start, days: 7, goal: "ftp", skeleton: sk, ctx: c });
+    expect(result.findings.filter((f) => f.severity === "fail")).toEqual([]);
+    for (const s of days.find((d) => d.date === saturday)!.sessions) expect(s.libraryId.startsWith("long-ride") || s.libraryId === "z2-rolling").toBe(false);
+    const bad = validate([{ date: saturday, slot: "morning", libraryId: "long-ride", params: { minutes: 150 } }], { ...c, availability: { ...c.availability, [saturday]: 180 } });
+    expect(bad.findings.some((f) => f.rule === 16)).toBe(true);
+  });
+
+  it("a rolled block plans the keys of its emphasis", async () => {
+    const { withRollingBlocks } = await import("../src/skeleton");
+    const sk = withRollingBlocks(buildSkeleton({ goal: "ftp", start: START, hours: 11 }), "ftp", 11, addDays(START, 7 * 40));
+    const vo2Build = sk.find((w) => w.emphasis === "vo2" && w.type === "build")!;
+    const s = planWeek({ week: vo2Build, goal: "ftp", availability: availability(vo2Build.start, 7), gymDays: [], events: [] });
+    const keys = s.filter((x) => isKey(x.libraryId)).map((x) => LIBRARY_BY_ID[x.libraryId]!.energySystem);
+    expect(keys).toEqual(["vo2", "vo2"]);
+  });
+});
+
+describe("review fixes: key budget, openers, short-block tapers", () => {
+  const race = (date: string, priority: "A" | "B" | "C") => ({ date, kind: "race" as const, name: `${priority} race`, priority, expectedMinutes: 60, expectedTss: 80 });
+  it("a mid-week re-plan counts keys already ridden this week", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build" && w.keyDefault === 2)!;
+    const thu = addDays(build.start, 3);
+    const history = range(addDays(build.start, -35), 38).map((d) => ({ date: d, minutes: 90, tss: 70, hadKey: d === build.start || d === addDays(build.start, 2) }));
+    const { days } = planHorizon({ today: thu, days: 4, goal: "ftp", skeleton: sk, ctx: ctx(thu, sk, { history }) });
+    expect(days.flatMap((d) => d.sessions).filter((s) => LIBRARY_BY_ID[s.libraryId]!.isKey)).toHaveLength(0);
+  });
+  it("openers still go in the day before a B race when that day has an hour", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build")!;
+    const sat = addDays(build.start, 5);
+    const c = ctx(build.start, sk, { events: [race(sat, "B")], availability: { ...availability(sk[0]!.start, sk.length * 7), [addDays(sat, -1)]: 60 } });
+    const { days } = planHorizon({ today: build.start, days: 7, goal: "ftp", skeleton: sk, ctx: c });
+    expect(days.find((d) => d.date === addDays(sat, -1))!.sessions[0]?.libraryId).toBe("openers");
+  });
+  it("no openers on a race day when races are back to back", () => {
+    const sk = buildSkeleton({ goal: "ftp", start: START, hours: 11 });
+    const build = sk.find((w) => w.type === "build")!;
+    const sat = addDays(build.start, 5);
+    const { days } = planHorizon({ today: build.start, days: 7, goal: "ftp", skeleton: sk, ctx: ctx(build.start, sk, { events: [race(sat, "B"), race(addDays(sat, 1), "B")] }) });
+    expect(days.find((d) => d.date === sat)!.sessions).toEqual([]);
+  });
+  it("a short block keeps its training weeks: no whole taper weeks under 6, at most one under 12", () => {
+    expect(buildSkeleton({ goal: "tt50", start: "2027-02-15", hours: 13, eventDate: "2027-03-08" }).map((w) => w.type)).toEqual(["specialty", "specialty", "specialty", "race"]);
+    expect(buildSkeleton({ goal: "tt50", start: "2027-02-15", hours: 13, eventDate: "2027-04-05" }).map((w) => w.type).filter((t) => t === "taper")).toHaveLength(1);
+  });
+});

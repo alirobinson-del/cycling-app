@@ -8,6 +8,7 @@ import type { Readiness } from "./readiness";
 import { KEY_MAX_BY_TYPE, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
 import { type GymDay, type HealthFlag, legLoadOf, type Params, type Slot, type TrainingEvent, type WeekType } from "./types";
 import { compileChecked, WorkoutError } from "./workout";
+import { OUTDOOR_ONLY, taperWindows } from "./taper";
 
 export interface PlannedSessionInput {
   date: string;
@@ -41,6 +42,8 @@ export interface ValidationContext {
   atl: number;
   /** Today's readiness (readiness.ts): amber turns the next key session into easy riding. */
   readiness?: Readiness;
+  /** Days the rider will ride indoors on the trainer (rule 16). */
+  indoorDays?: string[];
 }
 
 export type Severity = "fail" | "warn";
@@ -205,6 +208,30 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
       const before = daysBetween(g.date, e.date);
       if (before >= 0 && before <= 10) warn(8, `Heavy legs ${before} days before an A-race`, g.date);
     }
+  }
+
+  // Rule 15: taper days. Before another race, a mini-taper: nothing hard (openers the day before)
+  // and about 70% of the time. Where the A-race taper starts mid-week, those days ride at the
+  // taper's share. Judged on the days the plan covers.
+  for (const w of taperWindows(ctx.skeleton, ctx.events)) {
+    const wd = range(w.from, daysBetween(w.from, w.to) + 1).filter((d) => d >= ctx.today && d <= last);
+    if (!wd.length) continue;
+    // Before another race: easy riding only (no key session, no tempo), openers the day before.
+    const hard = (x: PlannedSessionInput) => {
+      if (x.libraryId === "openers") return false;
+      if (LIBRARY_BY_ID[x.libraryId]?.isKey) return true;
+      const z = summarise(LIBRARY_BY_ID[x.libraryId]!.build(resolveParams(LIBRARY_BY_ID[x.libraryId]!, x.params))).zones;
+      return z.mid + z.high > 5;
+    };
+    if (w.keys === "openers") for (const d of wd) if ((days.get(d)?.sessions ?? []).some(hard)) fail(15, `Easy riding only in the ${daysBetween(w.from, w.to) + 1} days before ${w.name ?? "the race"}: openers the day before`, d);
+    const planned = wd.reduce((t, d) => t + (days.get(d)?.sessions.length ? days.get(d)!.load.minutes : 0), 0);
+    const allowed = w.share * wd.reduce((t, d) => t + (ctx.availability[d] ?? 0), 0);
+    if (planned > allowed + 10) fail(15, `${Math.round(planned)} min in the ${w.kind === "A" ? "taper's first days" : `mini-taper before ${w.name ?? "the race"}`} (max ${Math.round(allowed)}, ${Math.round(w.share * 100)}% of your time)`, wd[0]);
+  }
+
+  // Rule 16: indoor days ride the trainer, so no long-ride or rolling-terrain formats.
+  for (const d of ctx.indoorDays ?? []) {
+    for (const x of days.get(d)?.sessions ?? []) if (OUTDOOR_ONLY(x.libraryId)) fail(16, `${LIBRARY_BY_ID[x.libraryId]?.name ?? x.libraryId} is a road ride; indoors, ride steady endurance or intervals`, d);
   }
 
   // Health freeze (rule 12): no key sessions and no load above the last completed week.

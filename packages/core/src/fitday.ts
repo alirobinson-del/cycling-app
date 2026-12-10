@@ -9,6 +9,7 @@ import { summarise } from "./metrics";
 import { type Levels, paramsForLevel, sessionLevel, systemOf, targetLevel } from "./progression";
 import type { Params, WeekType } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
+import { OUTDOOR_ONLY } from "./taper";
 
 export interface FitInput {
   date: string;
@@ -24,6 +25,8 @@ export interface FitInput {
   effort?: -1 | 0 | 1;
   /** Use the whole window: spare time after a key session becomes easy endurance. */
   fill?: boolean;
+  /** Riding indoors on the trainer that day (true), outdoors (false), or as the context says. */
+  indoor?: boolean;
 }
 
 export interface Fit {
@@ -35,18 +38,28 @@ export interface Fit {
 
 const minutesOf = (id: string, p: Params) => summarise(buildSession(id, p)).minutes;
 
+/** The context with this day's time and, when given, where the rider rides. */
+function dayCtx(input: FitInput): ValidationContext {
+  const others = (input.ctx.indoorDays ?? []).filter((d) => d !== input.date);
+  const indoor = input.indoor ?? (input.ctx.indoorDays ?? []).includes(input.date);
+  return { ...input.ctx, availability: { ...input.ctx.availability, [input.date]: input.minutes }, indoorDays: indoor ? [...others, input.date] : others };
+}
+const indoorOn = (input: FitInput) => input.indoor ?? (input.ctx.indoorDays ?? []).includes(input.date);
+
 function ok(f: Omit<Fit, "minutes" | "note">, input: FitInput): boolean {
-  const ctx = { ...input.ctx, availability: { ...input.ctx.availability, [input.date]: input.minutes } };
+  const ctx = dayCtx(input);
   const plan = f.libraryId ? [...input.others, { date: input.date, slot: input.current?.slot ?? "morning", libraryId: f.libraryId, params: f.params }] : input.others;
   return validate(plan, ctx).ok;
 }
 
-/** Easy ride that fills the time: recovery under 45 min, endurance up to 3 h, long ride beyond. */
-function easyFor(minutes: number, preferId?: string): { libraryId: string; params: Params } | null {
+/** Easy ride that fills the time: recovery under 45 min, endurance up to 3 h, long ride beyond
+ * (indoors, steady endurance of up to 3 h: long-ride formats are for the road). */
+function easyFor(minutes: number, preferId?: string, indoor = false): { libraryId: string; params: Params } | null {
   const m = Math.floor(minutes / 15) * 15;
   if (m < 30) return null;
   if (m < 45) return { libraryId: "recovery-spin", params: { minutes: m } };
-  const pref = preferId ? LIBRARY_BY_ID[preferId] : undefined;
+  if (indoor && m > 180) return { libraryId: "z2-endurance", params: { minutes: 180 } };
+  const pref = preferId && !(indoor && OUTDOOR_ONLY(preferId)) ? LIBRARY_BY_ID[preferId] : undefined;
   if (pref && !pref.isKey && pref.params.minutes && m >= pref.params.minutes.min && m <= pref.params.minutes.max) return { libraryId: pref.id, params: { minutes: m } };
   if (m <= 180) return { libraryId: "z2-endurance", params: { minutes: m } };
   return { libraryId: "long-ride", params: { minutes: Math.min(300, m) } };
@@ -84,14 +97,15 @@ export function fitDay(input: FitInput): Fit {
         }
       }
     }
-    const easy = easyFor(minutes);
+    const easy = easyFor(minutes, undefined, indoorOn(input));
     if (easy && ok(easy, input)) return { ...easy, minutes: Math.round(minutesOf(easy.libraryId, easy.params)), note: "Not enough time for the key session today, so an easy ride; the rest of the week is rebalanced to fit it back in." };
     return rest;
   }
 
   // An easy day (or a rest day you now want to ride): an easy ride that fills the time.
-  const easy = easyFor(minutes, cur?.id);
-  if (easy && ok(easy, input)) return { ...easy, minutes: Math.round(minutesOf(easy.libraryId, easy.params)), note: cur ? "Same easy ride, fitted to your time." : "An easy ride that fits your time." };
+  const easy = easyFor(minutes, cur?.id, indoorOn(input));
+  const indoorSwap = cur && easy && easy.libraryId !== cur.id && indoorOn(input) && OUTDOOR_ONLY(cur.id);
+  if (easy && ok(easy, input)) return { ...easy, minutes: Math.round(minutesOf(easy.libraryId, easy.params)), note: indoorSwap ? `${cur!.name} is a road ride, so steady endurance on the trainer.` : cur ? "Same easy ride, fitted to your time." : "An easy ride that fits your time." };
   return rest;
 }
 

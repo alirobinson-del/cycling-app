@@ -28,7 +28,7 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - Under 35: standard recovery rules (3:1 by default).
 - No TT bike and no clip-ons: TTs are ridden on standard road bars, so one threshold with no aero adjustment.
 - FTP: auto-detected from outdoor efforts, short tests only when data is thin, and manual override always available.
-- All sessions are ridden outdoors.
+- Sessions are ridden outdoors by default. Any day can be switched indoors in Edit day: it then goes to Intervals.icu as a virtual ride for the trainer in ERG, with no long-ride or rolling formats, and 90 min as the default indoor time. (Updated 10 Dec 2026.)
 - Feedback: post-ride RPE, RPE and leg load for synced gym sessions and runs, and a pre-filled morning check-in (sleep, legs, energy, stress, motivation on the Intervals.icu 1-4 scales) that feeds readiness. One evening reminder when today's training has no RPE. (Updated 10 Dec 2026.)
 
 ## Coach and experience
@@ -51,3 +51,9 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - FTP can now be proposed down as well as up. A nightly model (packages/core/src/fitness.ts) reads the 42- and 90-day outdoor power curves: 95% of the 20-min best, the 60-min best, and 95% of critical power from a 3-20 min work-time fit. CP and W′ are reported only when the fit is near the current FTP (efforts close to all-out). Durability is the best 5 or 20 min after about 1.5 h at FTP worth of work (5.4 kJ per watt of FTP).
 - A lower FTP is proposed only when 2 or more of the last 4 threshold/VO2 key sessions failed (score under 70, or RPE 1.5 above expected) and no recent effort shows the current FTP, never on a red-readiness day, and by at most 5% at a time. Low outdoor numbers alone make the estimate "stale" (asks for a test), not lower. The rider always accepts or keeps.
 - Gym work is logged in Hevy, which the app doesn't read. The morning check-in (legs, energy) and the off-bike routine stand in for it: readiness is the proxy for gym fatigue.
+
+## Races in the season, tapers and block emphasis (10 Dec 2026)
+
+- Tapers are counted in days back from the A race, not in whole weeks: 9 days for FTP, 10-mile TT and short climbs, 11 for the 25-mile TT, 12 for long climbs, 14 for the 50-mile TT, and 10 for sprint and road racing. Days left over after whole taper weeks start the taper part-way through the last loading week ("taper starts Tue"), riding at the taper's share of the time. Blocks under 6 weeks get no whole taper week, and blocks under 12 weeks get at most one.
+- B races get a 3-day mini-taper: easy riding only, at most 70% of the time, and openers the day before (rule 15). A second A race gets 5 days at 60%. A C race changes nothing around it, but it counts as that day's key session.
+- Blocks that roll on after the rider's block rotate their emphasis: extensive threshold, then VO2, then intensive threshold. Base weeks keep the goal's own keys. FTP and long-climb goals rotate both keys. TT goals keep race-pace Key B and rotate Key A. Short-climb and sprint goals keep their own block shape.

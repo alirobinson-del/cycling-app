@@ -294,6 +294,7 @@ function SessionHero({ app, date, label, onEdit, onDone, bolt }: { app: App; dat
     <article className="card hero">
       <div className="row" style={{ gap: 8 }}>
         {label ? <span className="tag draft">{label}</span> : entry.isKey ? <span className="tag">Key session</span> : <span className="tag draft">Supporting ride</span>}
+        {(derived.ctx.indoorDays ?? []).includes(date) && <span className="tag draft" style={{ color: "var(--info)" }}>Indoors</span>}
         {diff ? <span style={{ marginLeft: "auto" }}><DifficultyGauge label={diff.label} successPct={diff.successPct} /></span> : <span className="small" style={{ marginLeft: "auto" }}>{zoneText(desc.zone)}</span>}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>

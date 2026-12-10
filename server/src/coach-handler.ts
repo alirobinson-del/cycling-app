@@ -91,7 +91,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number> };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -330,7 +330,10 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   if (body.action === "options" && body.date) {
     const t = today();
     const rider = await deps.rider();
-    const ctx = rider.ctx(t);
+    const base = rider.ctx(t);
+    // Where the rider will ride, as chosen in Edit day before saving (indoors rules out road formats).
+    const others = (base.indoorDays ?? []).filter((d) => d !== body.date);
+    const ctx = typeof body.indoor === "boolean" ? { ...base, indoorDays: body.indoor ? [...others, body.date] : others } : base;
     const plan = (await store.sessionsBetween(t, addDays(t, 13))).filter((x) => x.status === "planned").map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params }));
     const minutes = Math.max(0, Math.min(600, Math.round(body.minutes ?? ctx.availability[body.date] ?? 0)));
     const weekType = rider.skeleton.find((w) => w.start === weekStart(body.date!))?.type ?? "base";

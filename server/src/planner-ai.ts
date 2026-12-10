@@ -7,6 +7,10 @@ import {
   legLoadOf,
   addDays,
   GOAL_PROFILES,
+  keysFor,
+  EMPHASIS_NAMES,
+  EMPHASIS_WHY,
+  taperWindows,
   softenForReadiness,
   blockOf,
   daysBetween,
@@ -84,6 +88,9 @@ How to plan (from the evidence review the app is built on):
 - Weekly hours follow target_hours for that week. Every session must fit the minutes available that day.
 - Long ride of 3 to 5 hours when the week is 12 hours or more.
 - Non-bike training: heavy leg load means no key session that day or the day after, no sprints within 48 hours after, no VO2 within 24 hours; moderate leg load in the morning means an easy ride that day and no sprints the next.
+- Races through the season (events): an A race is the block's target and tapers through taper and race weeks, counted in days back from the race (goal_profile.taper.length_days); where block_outlook gives taper_from, the taper starts part-way through that loading week. taper_windows lists every taper day range: kind A (the taper's first days: ride at most share of each day's time, short taper sessions only) and kind B (a mini-taper before a B race, or another A race: nothing hard, openers the day before, at most share of the time). A C race changes nothing around it but is itself the day's key session, so it counts against the week's key sessions.
+- indoor_days are days the rider rides the trainer (weather or time). Intervals, endurance and recovery are fine there; long-ride formats and rolling endurance are road rides and are refused. Keep indoor sessions to the day's time; an hour and a half is a full indoor ride.
+- A block that rolls on after the rider's block has an emphasis (block_outlook emphasis: extensive threshold, VO2 or intensive threshold) so a long season doesn't repeat the same block; goal_profile.keys already shows that block's Key A and Key B by phase.
 - Recovery weeks marked easy_volume (a planned unload while readiness is green) keep the rider's hours but take the load out: all endurance and recovery riding plus one light key session, with 10% or less of the week at tempo or harder. A triggered unload (readiness red) and other recovery weeks are 60-70% of the previous loading week, leaving slots partly empty. Taper weeks follow goal_profile.taper: volume cut, intensity kept with short race-pace and VO2 touches.
 - Intensity distribution: each week's split in block_outlook (low / middle / high % of time) is the goal's target for that phase; extra hours become easy riding and a longer long ride, never extra hard sessions.
 - Key sessions must have moderate or strong evidence. Weak and practice-only key sessions (sweet spot, over-unders, ladders, cruise or hard-start threshold, pyramids, simulations) are only for race-specific work goal_profile names; the app swaps any others for an evidenced session of the same energy system.
@@ -197,7 +204,12 @@ function userMessage(r: PlanRequest, open: string[]): string {
     {
       today: r.today,
       goal: r.goal,
-      goal_profile: (() => { const p = GOAL_PROFILES[r.goal]; return { method: p.method, keys: Object.fromEntries(Object.entries(p.keys).map(([ph, ks]) => [ph, ks.map((k) => ({ role: k.role, session: k.id }))])), taper: { days: p.taper.days, weeks_as_share_of_hours: p.taper.weeks, race_week_share: p.taper.race, sessions: p.taperKeys.map((k) => k.id) } }; })(),
+      goal_profile: (() => {
+        const p = GOAL_PROFILES[r.goal];
+        const emphasis = weeks[0]?.emphasis;
+        const keys = Object.fromEntries((["base", "build", "specialty"] as const).map((ph) => [ph, keysFor(r.goal, ph, emphasis).map((k) => ({ role: k.role, session: k.id }))]));
+        return { method: p.method, ...(emphasis ? { block_emphasis: EMPHASIS_NAMES[emphasis], emphasis_why: EMPHASIS_WHY[emphasis] } : {}), keys, taper: { length_days: p.taper.length, weeks_as_share_of_hours: p.taper.weeks, race_week_share: p.taper.race, sessions: p.taperKeys.map((k) => k.id) } };
+      })(),
       ...(r.ctx.readiness ? { readiness: { state: r.ctx.readiness.state, reasons: r.ctx.readiness.reasons } } : {}),
       ...(r.fitness ? { fitness: { ftp_estimate: r.fitness.ftpEstimate, cp: r.fitness.cp, w_prime_kj: r.fitness.wPrime ? Math.round(r.fitness.wPrime / 100) / 10 : null, durability_pct: r.fitness.durability?.pct ?? null, direction: r.fitness.direction } } : {}),
       ftp_watts: r.ftp,
@@ -208,8 +220,10 @@ function userMessage(r: PlanRequest, open: string[]): string {
       commute_available: r.commuteDays ?? [],
       other_training: r.ctx.gymDays.filter((g) => g.date >= addDays(r.today, -3) && g.date <= dates.at(-1)!).map((g) => ({ date: g.date, kind: g.kind ?? "strength", leg_load: legLoadOf(g), time: g.time, ...(g.minutes ? { minutes: g.minutes } : {}), ...(g.label ? { label: g.label } : {}), ...(g.done ? { done: true } : {}), ...(g.rpe ? { rpe: g.rpe } : {}) })),
       events: r.ctx.events.filter((e) => e.date >= r.today && e.date <= dates.at(-1)!),
+      taper_windows: taperWindows(r.skeleton, r.ctx.events).filter((w) => w.to >= r.today && w.from <= dates.at(-1)!).map((w) => ({ from: w.from, to: w.to, ...(w.event ? { race: w.event } : {}), ...(w.name ? { name: w.name } : {}), kind: w.kind, share: w.share, hard_sessions: w.keys === "taper" ? "taper sessions only" : "none; openers the day before" })),
+      indoor_days: (r.ctx.indoorDays ?? []).filter((d) => d >= r.today && d <= dates.at(-1)!),
       block_weeks: weeks,
-      block_outlook: r.skeleton.filter((w) => w.start >= weekStart(r.today) && (w.blockNo ?? 1) === (weeks[0]?.blockNo ?? 1)).map((w) => ({ week: w.weekNo, start: w.start, phase: w.type, target_hours: w.targetHours, recommended_hours: w.recommendedHours ?? w.targetHours, ...(w.easyVolume ? { easy_volume: true } : {}), ...(w.unload ? { unload: w.unload } : {}), ...(w.backToBack ? { back_to_back: true } : {}), ...(w.split ? { split: w.split } : {}), key_sessions: w.keyDefault, long_ride_min: w.longRideMin })),
+      block_outlook: r.skeleton.filter((w) => w.start >= weekStart(r.today) && (w.blockNo ?? 1) === (weeks[0]?.blockNo ?? 1)).map((w) => ({ week: w.weekNo, start: w.start, phase: w.type, target_hours: w.targetHours, recommended_hours: w.recommendedHours ?? w.targetHours, ...(w.easyVolume ? { easy_volume: true } : {}), ...(w.unload ? { unload: w.unload } : {}), ...(w.backToBack ? { back_to_back: true } : {}), ...(w.taperFrom ? { taper_from: w.taperFrom } : {}), ...(w.emphasis ? { emphasis: EMPHASIS_NAMES[w.emphasis] } : {}), ...(w.split ? { split: w.split } : {}), key_sessions: w.keyDefault, long_ride_min: w.longRideMin })),
       this_week_so_far: { minutes_ridden: Math.round(r.ctx.history.filter((h) => h.date >= weekStart(r.today) && h.date < r.today).reduce((t, h) => t + h.minutes, 0)), target_hours: weeks[0]?.targetHours },
       health: r.ctx.healthFlags.filter((f) => !f.clearedAt).map((f) => f.kind),
       last_28_days: hist.map((h) => ({ date: h.date, minutes: Math.round(h.minutes), tss: Math.round(h.tss), key: h.hadKey })),

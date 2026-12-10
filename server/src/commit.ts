@@ -70,18 +70,21 @@ function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): Inter
   const brief = ftp && entry ? `${briefing(w, entry.energySystem, ftp, { minutes: durationS(w) / 60, tss: estimateTss(w), outdoorNotes: entry.outdoorNotes })}\n\n` : "";
   return {
     category: "WORKOUT",
-    type: "Ride",
+    // An indoor day goes as a virtual ride, so Wahoo sends it to the trainer to ride in ERG.
+    type: s.indoor ? "VirtualRide" : "Ride",
     start_date_local: startLocal(s.date),
     // A day that became rest is named as such, so it's never mistaken for a planned session.
     name: s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params),
-    description: `${brief}${text}\n${s.reason}${ftpNote}`.trim(),
+    description: `${s.indoor ? "Indoors on the trainer: ride it in ERG.\n\n" : ""}${brief}${text}\n${s.reason}${ftpNote}`.trim(),
     external_id: s.externalId,
     moving_time: durationS(w),
     icu_training_load: Math.round(estimateTss(w)),
   };
 }
 
-const sameSession = (a: StoredSession, b: StoredSession) => a.libraryId === b.libraryId && sameParams(a.params, b.params) && a.reason === b.reason;
+// Indoors or out is part of the session: a day moved indoors (or back) is the same workout sent
+// again, to the trainer as a virtual ride or to the Bolt as a road ride.
+const sameSession = (a: StoredSession, b: StoredSession) => a.libraryId === b.libraryId && sameParams(a.params, b.params) && a.reason === b.reason && Boolean(a.indoor) === Boolean(b.indoor);
 
 export async function commitPlanChange(store: Store, writer: Pick<IntervalsWriter, "upsertEvents" | "deleteEvent">, inputIn: CommitInput): Promise<CommitResult> {
   let input = inputIn;
@@ -112,6 +115,7 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
   // 2. Build the new stored sessions.
   // A session that only moved slot on the same day keeps its event (and external id), so the
   // Bolt gets an overwrite rather than a second workout next to a leftover spin.
+  const indoor = new Set(ctx.indoorDays ?? []);
   const claimed = new Set(input.plan.map(externalId).filter((id) => before.some((b) => b.externalId === id)));
   const after: StoredSession[] = input.plan.map((s) => {
     let prev = before.find((b) => b.externalId === externalId(s));
@@ -125,6 +129,7 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
       horizonState: s.date <= lastCommitted ? "committed" : "draft",
       isKey: Boolean(LIBRARY_BY_ID[s.libraryId]?.isKey),
       status: "planned",
+      ...(indoor.has(s.date) ? { indoor: true } : {}),
       ...(prev?.intervalsEventId !== undefined ? { intervalsEventId: prev.intervalsEventId } : {}),
     };
   });

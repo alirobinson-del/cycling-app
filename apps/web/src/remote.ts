@@ -60,7 +60,7 @@ export async function signOut() {
 export async function loadSettings(base: Settings): Promise<Settings | null> {
   if (!supabase) return null;
   const since = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
-  const [profile, avail, gym, events, blocks, overrides, marks] = await Promise.all([
+  const [profile, avail, gym, events, blocks, overrides, marks, indoor] = await Promise.all([
     supabase.from("profile").select("*").maybeSingle(),
     supabase.from("availability_template").select("*").order("weekday"),
     supabase.from("gym_days").select("*"),
@@ -68,6 +68,7 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     supabase.from("blocks").select("*, goals(*)").eq("status", "active").order("start_date", { ascending: false }).limit(1),
     supabase.from("availability_overrides").select("date, max_minutes").gte("date", since),
     supabase.from("ride_marks").select("date, rpe, marked_at").gte("date", new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10)),
+    supabase.from("indoor_days").select("date").gte("date", since),
   ]);
   if (!profile.data) return null;
   const week = [...base.week];
@@ -84,6 +85,7 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     ...(profile.data.untracked_until ? { untrackedUntil: profile.data.untracked_until } : {}),
     week,
     dayMinutes: Object.fromEntries((overrides.data ?? []).map((o) => [o.date, o.max_minutes])),
+    indoorDays: (indoor.data ?? []).map((r) => String(r.date)),
     done: { ...base.done, ...Object.fromEntries((marks.data ?? []).map((m) => [m.date, { rpe: m.rpe ?? 0, at: m.marked_at }])) },
     weightConfirmed: Boolean(profile.data.weight_confirmed_at),
     gym: (gym.data ?? []).map((g) => ({
@@ -278,6 +280,15 @@ export async function setDayMinutes(date: string, minutes: number | null): Promi
   const { data: u } = await supabase.auth.getUser();
   if (!u.user) return "Not signed in";
   const r = minutes === null ? await supabase.from("availability_overrides").delete().eq("date", date) : await supabase.from("availability_overrides").upsert({ user_id: u.user.id, date, max_minutes: minutes });
+  return r.error ? r.error.message : null;
+}
+
+/** Ride a date indoors on the trainer (or back outdoors), saved straight away like the day's time. */
+export async function setIndoorDay(date: string, indoor: boolean): Promise<string | null> {
+  if (!supabase) return null;
+  const { data: u } = await supabase.auth.getUser();
+  if (!u.user) return "Not signed in";
+  const r = indoor ? await supabase.from("indoor_days").upsert({ user_id: u.user.id, date }) : await supabase.from("indoor_days").delete().eq("date", date);
   return r.error ? r.error.message : null;
 }
 

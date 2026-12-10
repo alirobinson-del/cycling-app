@@ -3,11 +3,14 @@ import { assessReadiness } from "../src/readiness";
 import { buildSkeleton, cadencePosition, cadenceRuns, fitToAvailability, loadingRunForAge, recommendHours, SkeletonError } from "../src/skeleton";
 
 describe("skeleton", () => {
-  it("12-week A-race block: four loading weeks, an unload, then race-specific at flat load, taper and race", () => {
+  it("12-week A-race block: four loading weeks, an unload, then race-specific at flat load into an 11-day taper", () => {
     const w = buildSkeleton({ goal: "tt25", start: "2027-02-15", hours: 11, eventDate: "2027-05-08" });
     expect(w).toHaveLength(12);
-    expect(w.map((x) => x.type)).toEqual(["build", "build", "build", "build", "recovery", "specialty", "specialty", "specialty", "specialty", "specialty", "taper", "race"]);
-    expect(new Set(w.filter((x) => x.type === "specialty").map((x) => x.targetHours)).size).toBe(1);
+    // Saturday race, 11-day taper: race week holds 5 of those days, the other 6 start on the
+    // Tuesday of the last specialty week.
+    expect(w.map((x) => x.type)).toEqual(["build", "build", "build", "build", "recovery", "specialty", "specialty", "specialty", "specialty", "specialty", "specialty", "race"]);
+    expect(w[10]!.taperFrom).toBe("2027-04-27");
+    expect(new Set(w.filter((x) => x.type === "specialty" && !x.taperFrom).map((x) => x.targetHours)).size).toBe(1);
     expect(w[0]!.start).toBe("2027-02-15");
   });
 
@@ -36,7 +39,8 @@ describe("skeleton", () => {
     const w = buildSkeleton({ goal: "tt25", start: "2027-02-15", hours: 12, eventDate: "2027-05-08" });
     expect(w[4]!.type).toBe("recovery");
     expect(w[4]!.targetHours).toBeLessThan(w[3]!.targetHours * 0.71);
-    expect(w[10]!.targetHours).toBeLessThan(w[9]!.targetHours * 0.61);
+    // The last loading week tapers from Tuesday: six days at 55% of the time.
+    expect(w[10]!.targetHours).toBeLessThan(w[9]!.targetHours * 0.65);
     for (let i = 1; i < w.length; i++) {
       if (w[i]!.type !== "recovery" && w[i - 1]!.type !== "recovery" && w[i]!.type !== "taper" && w[i]!.type !== "race") {
         expect(w[i]!.targetHours).toBeLessThanOrEqual(w[i - 1]!.targetHours * 1.1 + 0.01);
@@ -93,11 +97,31 @@ describe("skeleton", () => {
     expect(w.some((x) => x.backToBack)).toBe(true);
   });
 
-  it("goal tapers: the 50-mile TT gets two taper weeks, the 10-mile one", () => {
-    const t50 = buildSkeleton({ goal: "tt50", start: "2027-02-15", hours: 13, eventDate: "2027-06-05" }).map((x) => x.type);
-    expect(t50.slice(-3)).toEqual(["taper", "taper", "race"]);
-    const t10 = buildSkeleton({ goal: "tt10", start: "2027-02-15", hours: 13, eventDate: "2027-06-05" }).map((x) => x.type);
-    expect(t10.slice(-3)).toEqual(["specialty", "taper", "race"]);
+  it("goal tapers are counted in days back from the race: 14 for the 50-mile TT, 9 for the 10-mile", () => {
+    const t50 = buildSkeleton({ goal: "tt50", start: "2027-02-15", hours: 13, eventDate: "2027-06-05" });
+    expect(t50.slice(-3).map((x) => x.type)).toEqual(["specialty", "taper", "race"]);
+    expect(t50.at(-3)!.taperFrom).toBe("2027-05-22"); // 14 days before Saturday 5 June
+    const t10 = buildSkeleton({ goal: "tt10", start: "2027-02-15", hours: 13, eventDate: "2027-06-05" });
+    expect(t10.slice(-2).map((x) => x.type)).toEqual(["specialty", "race"]);
+    expect(t10.at(-2)!.taperFrom).toBe("2027-05-27"); // 9 days before
+    // A Tuesday race: one taper week and the Sunday before it.
+    const tue = buildSkeleton({ goal: "ftp", start: "2027-02-15", hours: 11, eventDate: "2027-05-04" });
+    expect(tue.slice(-2).map((x) => x.type)).toEqual(["taper", "race"]);
+    expect(tue.at(-3)!.taperFrom).toBe("2027-04-25");
+    expect(tue.at(-3)!.targetHours).toBeLessThan(tue.at(-4)!.targetHours);
+  });
+
+  it("rolled blocks rotate their emphasis: extensive threshold, then VO2, then intensive threshold", async () => {
+    const { withRollingBlocks } = await import("../src/skeleton");
+    const { keysFor } = await import("../src/goals");
+    const first = buildSkeleton({ goal: "ftp", start: "2026-11-23", hours: 11 });
+    const all = withRollingBlocks(first, "ftp", 11, "2028-03-01");
+    const byBlock = [...new Set(all.map((w) => w.blockNo))].map((n) => all.find((w) => w.blockNo === n)!.emphasis);
+    expect(byBlock.slice(0, 5)).toEqual([undefined, "extensive", "vo2", "intensive", "extensive"]);
+    expect(keysFor("ftp", "build", "vo2").map((k) => k.id)).toEqual(["vo2-5x4", "vo2-30-15"]);
+    // TT goals keep their race-pace Key B.
+    expect(keysFor("tt25", "specialty", "intensive")[1].id).toBe("race-pace-1x40");
+    expect(keysFor("ftp", "base", "vo2")).toEqual(keysFor("ftp", "base"));
   });
 
   it("event blocks run up to 24 weeks", () => {

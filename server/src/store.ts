@@ -12,6 +12,8 @@ export interface StoredSession extends PlannedSessionInput {
   reason: string;
   isKey: boolean;
   status: "planned" | "done" | "missed" | "swapped";
+  /** Sent as an indoor (virtual) ride: the rider set this day indoors. */
+  indoor?: boolean;
 }
 
 export interface PlanChange {

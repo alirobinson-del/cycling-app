@@ -39,6 +39,7 @@ export class SupabaseStore implements Store {
       horizonState: r.horizon_state as StoredSession["horizonState"],
       status: r.status as StoredSession["status"],
       ...(r.intervals_event_id != null ? { intervalsEventId: Number(r.intervals_event_id) } : {}),
+      ...(r.indoor ? { indoor: true } : {}),
     }));
   }
 
@@ -60,6 +61,7 @@ export class SupabaseStore implements Store {
             external_id: s.externalId,
             intervals_event_id: s.intervalsEventId ?? null,
             status: s.status,
+            indoor: Boolean(s.indoor),
           })),
           { onConflict: "user_id,external_id" },
         ),

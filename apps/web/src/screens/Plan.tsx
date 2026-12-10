@@ -1,4 +1,4 @@
-import { addDays, blockOf, GOAL_PROFILES, KIND_NAMES, LEG_LOAD_NAMES, type LegLoad, type TrainingPattern, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { addDays, blockOf, EMPHASIS_NAMES, EMPHASIS_WHY, taperWindows, windowOn, GOAL_PROFILES, KIND_NAMES, LEG_LOAD_NAMES, type LegLoad, type TrainingPattern, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
 import { DifficultyGauge, difficultyFor } from "../ui/Difficulty";
@@ -49,6 +49,7 @@ function BlockOutlook({ app }: { app: App }) {
   const inHorizon = (ws: string) => derived.horizon.some((d) => weekStart(d.date) === ws);
   const shown = open ? ahead : ahead.slice(0, 3);
   const max = Math.max(...block.map((w) => w.targetHours));
+  const windows = taperWindows(derived.skeleton, derived.ctx.events);
   return (
     <div className="card">
       <div className="section-head">
@@ -56,6 +57,14 @@ function BlockOutlook({ app }: { app: App }) {
         <span className="small">week {ahead[0]!.weekNo} of {block.length}</span>
       </div>
       <p className="small" style={{ margin: "0 0 10px" }}>{GOAL_PROFILES[app.settings.plan.goal].method}</p>
+      {block[0]?.emphasis && (
+        <p className="small" style={{ margin: "0 0 10px" }}>
+          <span style={{ color: "var(--text)", fontWeight: 600 }}>
+            {(() => { const from = block.find((x) => x.type === "build" || x.type === "specialty"); return `${from ? `From week ${from.weekNo}, this` : "This"} block's emphasis is ${EMPHASIS_NAMES[block[0].emphasis].toLowerCase()}, so a long season doesn't repeat itself.`; })()}
+          </span>{" "}
+          {EMPHASIS_WHY[block[0].emphasis]}
+        </p>
+      )}
       {derived.readiness?.state && <ReadinessLine r={derived.readiness} next={ahead.find((w) => w.type === "recovery")} />}
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {shown.map((w) => {
@@ -75,6 +84,8 @@ function BlockOutlook({ app }: { app: App }) {
                 {w.recommendedHours !== undefined && w.recommendedHours !== w.targetHours ? `Recommended ${w.recommendedHours} h, planned to your time · ` : ""}
                 {w.keyDefault} key session{w.keyDefault === 1 ? "" : "s"} · long ride {hrs(w.longRideMin ?? 180)}{w.backToBack ? " + back-to-back weekend" : ""}
                 {p !== null ? ` · ${hrs(p)} planned${current ? " from today" : ""}` : ""}
+                {w.taperFrom ? ` · taper starts ${shortWeekday(w.taperFrom)}` : ""}
+                {windows.filter((x) => x.kind === "B" && x.event && weekStart(x.event) === w.start).map((x) => ` · ${x.name ?? "race"} ${shortWeekday(x.event!)}, easier from ${shortWeekday(x.from)}`).join("")}
               </span>
             </div>
           );
@@ -115,6 +126,8 @@ function readinessSources(r: NonNullable<App["derived"]["readiness"]>): string {
   return s ? `${s[0]!.toUpperCase()}${s.slice(1)}.` : "";
 }
 
+const shortWeekday = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+
 const ZONE_COLOURS = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "var(--z5)", "var(--z5)", "var(--z5)"];
 
 function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "event" | "setup-menu") => void }) {
@@ -123,6 +136,8 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
   const [editing, setEditing] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [auto, setAuto] = useState<{ reason: string; rule: string; at: string } | null>(null);
+  const windows = useMemo(() => taperWindows(derived.skeleton, derived.ctx.events), [derived.skeleton, derived.ctx.events]);
+  const indoorDays = new Set(derived.ctx.indoorDays ?? []);
   useEffect(() => {
     if (app.auth === "signed_in") void latestAutoChange().then(setAuto);
   }, [app.auth, derived.horizon]);
@@ -167,6 +182,8 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
                     <div style={{ width: 76, flexShrink: 0, paddingTop: 2 }} className="small">
                       {dayLabel(d.date, derived.today)}
                       {custom !== undefined && <div className="mono" style={{ fontSize: 11, color: "var(--info)", marginTop: 2 }}>{custom} min</div>}
+                      {indoorDays.has(d.date) && <div className="day-note indoor">Indoors</div>}
+                      {!ev && windowOn(windows, d.date) && <div className="day-note taper">{windowOn(windows, d.date)!.kind === "A" ? "Taper" : "Pre-race"}</div>}
                     </div>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div className="row" style={{ gap: 8 }}>

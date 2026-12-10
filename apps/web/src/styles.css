@@ -231,3 +231,11 @@ html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 .record-recent { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .record-recent li { display: flex; gap: 10px; align-items: baseline; }
 .record-recent li .small:first-child { width: 48px; }
+
+/* Day notes under the date in the fortnight list: where you ride, and race build-up days. */
+.day-note { font-size: 11px; margin-top: 2px; display: flex; align-items: center; gap: 4px; }
+.day-note::before { content: ""; width: 6px; height: 6px; border-radius: 1px; flex: none; }
+.day-note.indoor { color: var(--info); }
+.day-note.indoor::before { background: var(--info); }
+.day-note.taper { color: var(--warn); }
+.day-note.taper::before { background: var(--warn); border-radius: 50%; }

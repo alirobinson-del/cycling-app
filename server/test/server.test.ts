@@ -55,6 +55,20 @@ describe("commitPlanChange", () => {
     await commitPlanChange(store, w, { plan: withToday, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "mine", approvedBy: "rider" });
     expect((await store.sessionsBetween(TODAY, TODAY)).filter((s) => s.status === "planned")).toHaveLength(1);
   });
+  it("an indoor day goes to Intervals.icu as a virtual ride, and back as a road ride when moved outdoors", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    const day = plan()[0]!.date;
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: { ...ctx(), indoorDays: [day] }, reason: "indoors", approvedBy: "planner" });
+    const sent = w.upserts[0]!.find((e) => e.external_id === externalId(plan()[0]!))!;
+    expect(sent.type).toBe("VirtualRide");
+    expect(sent.description).toContain("Indoors on the trainer");
+    expect(w.upserts[0]!.filter((e) => e.type === "Ride")).toHaveLength(2);
+    // Same workout, back outdoors: re-sent as a road ride, even on an automatic re-plan.
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "outdoors", approvedBy: "planner" });
+    expect(w.upserts[1]!.map((e) => [e.external_id, e.type])).toEqual([[externalId(plan()[0]!), "Ride"]]);
+  });
+
   it("writes only committed days (today to today+6), with compiled workout text", async () => {
     const store = new MemoryStore();
     const w = new FakeWriter();

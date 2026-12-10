@@ -3,7 +3,7 @@
 import { addDays, daysBetween, range, weekStart } from "./dates";
 import type { WeekType } from "./types";
 
-import { GOAL_PROFILES, type GoalType, type Split, splitFor } from "./goals";
+import { type Emphasis, emphasisFor, GOAL_PROFILES, type GoalType, type Split, splitFor } from "./goals";
 
 export type { GoalType, Split } from "./goals";
 
@@ -78,6 +78,12 @@ export interface SkeletonWeek {
   split?: Split;
   /** 1 for the block the rider set up; 2, 3... for blocks that roll on automatically after it. */
   blockNo?: number;
+  /** A rolled block's emphasis (goals.ts emphasisFor): which keys build and specialty use. */
+  emphasis?: Emphasis;
+  /** The taper starts part-way through this loading week (tapers are counted in days back from
+   * the race): from this date the days ride at `taperShare` of their time, taper sessions only. */
+  taperFrom?: string;
+  taperShare?: number;
 }
 
 export interface SkeletonInput {
@@ -92,6 +98,8 @@ export interface SkeletonInput {
   runs?: Record<number, number>;
   /** Mesocycle indexes whose unload was triggered early by readiness. */
   triggered?: number[];
+  /** A rolled block's emphasis. */
+  emphasis?: Emphasis;
 }
 
 export class SkeletonError extends Error {}
@@ -128,9 +136,19 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
   if (n < 2) throw new SkeletonError("Block needs at least 2 weeks");
 
   const types: WeekType[] = [];
-  // Goal taper: its weeks, then race week (report: 7-14 days by goal, Bosquet 2007; Mujika).
-  const taperWeeks = hasEvent && n >= 6 ? profile.taper.weeks.slice(0, n >= 12 ? undefined : 1) : [];
-  const tail: WeekType[] = hasEvent ? [...taperWeeks.map(() => "taper" as WeekType), "race"] : ["recovery"];
+  // Goal taper, counted in days back from the race (report: 7-14 days by goal, Bosquet 2007;
+  // Mujika): race week holds the days before the race; whole weeks before it are taper weeks, and
+  // any days left over start the taper part-way through the last loading week (taperFrom). At least
+  // one loading week always stays.
+  const raceDow = input.eventDate ? daysBetween(weekStart(input.eventDate), input.eventDate) : 0;
+  const before = hasEvent ? Math.max(0, profile.taper.length - raceDow) : 0;
+  // Short blocks keep their training: no whole taper weeks under 6 weeks (a sharpen block), at most
+  // one under 12.
+  const fullTaper = hasEvent ? Math.max(0, Math.min(n - 2, n < 6 ? 0 : n < 12 ? 1 : 2, Math.floor(before / 7))) : 0;
+  const partial = hasEvent && n >= 2 && fullTaper === Math.floor(before / 7) ? before - fullTaper * 7 : 0;
+  const shares = profile.taper.weeks;
+  const taperShares = Array.from({ length: fullTaper }, (_, i) => shares[shares.length - fullTaper + i] ?? shares[0] ?? 0.55);
+  const tail: WeekType[] = hasEvent ? [...taperShares.map(() => "taper" as WeekType), "race"] : ["recovery"];
   const loading = n - tail.length;
   const triggeredAt = new Set<number>();
 
@@ -185,7 +203,7 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
     if (type === "recovery") {
       targetHours = h * (triggeredAt.has(i) ? 0.6 : 0.65);
       mesoPos = 0;
-    } else if (type === "taper") targetHours = h * (profile.taper.weeks[taperIdx++] ?? 0.55);
+    } else if (type === "taper") targetHours = h * (taperShares[taperIdx++] ?? 0.55);
     else if (type === "race") targetHours = h * profile.taper.race;
     else if (type === "specialty") {
       // Specialty holds load flat into the taper (TrainerRoad specialty; Bosquet 2007).
@@ -195,6 +213,9 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
       targetHours = h * [0.9, 0.95, 1][Math.min(mesoPos, 2)]!;
       mesoPos++;
     }
+    // The taper's first days fall in the last loading week: those days ride at the taper's share.
+    const tapersIn = partial > 0 && i === loading - 1 && LOADING.includes(type);
+    if (tapersIn) targetHours = targetHours * ((7 - partial) + partial * (shares[0] ?? 0.6)) / 7;
     const hours = Math.round(targetHours * 2) / 2;
     const longRideMin = LOADING.includes(type)
       ? Math.max(150, Math.min(300, need, 180 + 15 * loadIdx++, r15(h * 60 * 0.32)))
@@ -208,6 +229,8 @@ export function buildSkeleton(input: SkeletonInput): SkeletonWeek[] {
       longRideMin,
       ...(split ? { split } : {}),
       ...(type === "recovery" ? { unload: triggeredAt.has(i) ? ("triggered" as const) : ("planned" as const) } : {}),
+      ...(tapersIn ? { taperFrom: addDays(input.eventDate!, -profile.taper.length), taperShare: shares[0] ?? 0.6 } : {}),
+      ...(input.emphasis ? { emphasis: input.emphasis } : {}),
       // Quality sessions a week: two, the evidence default (Seiler 2013; Sylta 2016); three in the
       // second and third weeks of a build mesocycle, a short overload (Rønnestad 2014/2020); one in
       // recovery and race weeks.
@@ -225,8 +248,9 @@ export function withRollingBlocks(sk: SkeletonWeek[], goal: GoalType, hours: num
   let guard = 0;
   while (out.length && addDays(out.at(-1)!.start, 6) < until && guard++ < 20) {
     const start = addDays(out.at(-1)!.start, 7);
-    const next = buildSkeleton({ goal: goal, start, hours, ...(opts.loadingRun ? { loadingRun: opts.loadingRun } : {}), ...(opts.cadenceFor?.(start) ?? {}) });
     const no = (out.at(-1)!.blockNo ?? 1) + 1;
+    const emphasis = emphasisFor(goal, no);
+    const next = buildSkeleton({ goal: goal, start, hours, ...(emphasis ? { emphasis } : {}), ...(opts.loadingRun ? { loadingRun: opts.loadingRun } : {}), ...(opts.cadenceFor?.(start) ?? {}) });
     out.push(...next.map((w) => ({ ...w, blockNo: no })));
   }
   return out;
@@ -282,8 +306,10 @@ export function fitToAvailability(sk: SkeletonWeek[], availability: Record<strin
     if (w.type === "taper" || w.type === "race") return { ...w, recommendedHours, ...slotCap };
     const all = days.reduce((t, m) => t + m, 0) / 60;
     if (w.type === "recovery" && w.unload === "triggered") return { ...w, recommendedHours, ...slotCap, targetHours: Math.min(w.targetHours, Math.floor(all * 0.6 * 4) / 4) };
-    // Every day as the rider set it; the week's easy day is a recovery ride in its slot.
-    const hours = Math.floor(all * 4) / 4;
+    // Every day as the rider set it; the week's easy day is a recovery ride in its slot. Days from
+    // the taper's start count at the taper's share.
+    const tapered = w.taperFrom ? range(w.start, 7).reduce((t, d, i) => t + (d >= w.taperFrom! ? days[i]! * (1 - (w.taperShare ?? 0.6)) : 0), 0) / 60 : 0;
+    const hours = Math.floor((all - tapered) * 4) / 4;
     return { ...w, recommendedHours, ...slotCap, targetHours: hours, ...(w.type === "recovery" ? { easyVolume: true } : {}) };
   });
 }

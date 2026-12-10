@@ -24,7 +24,7 @@ import {
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CheckinField, planStatus, readinessStatus, type ReadinessStatus, submitCheckin, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
-import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
+import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, setIndoorDay, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -44,6 +44,8 @@ export interface Settings {
   week: number[];
   /** One-off time available on a specific date (minutes), overriding the week. */
   dayMinutes: Record<string, number>;
+  /** Dates the rider will ride indoors on the trainer. */
+  indoorDays?: string[];
   /** The rider has confirmed their weight (W/kg and the power profile depend on it). */
   weightConfirmed?: boolean;
   /** Riding Intervals.icu hasn't seen (hours a week, mostly easy) and until when it counts. */
@@ -132,7 +134,7 @@ function derive(s: Settings, server: ServerPlan, readiness: ReadinessStatus | nu
   const availability = Object.fromEntries(span.map((d) => [d, s.dayMinutes[d] ?? s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
   const gymDays = expandPatterns(s.gym, span);
   skeleton = fitToAvailability(skeleton, availability);
-  const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags: [], history: [], ctl: 60, atl: 60 };
+  const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags: [], history: [], ctl: 60, atl: 60, indoorDays: (s.indoorDays ?? []).filter((d) => d >= today) };
 
   const base = planHorizon({ today, goal: s.plan.goal, skeleton, ctx });
   if (server.length > 0) {
@@ -316,25 +318,38 @@ export function useApp() {
 
   /** Edit day: save the day's time, then set its workout (the rest of the week rebalances). */
   const editDay = useCallback(
-    async (date: string, minutes: number | null, libraryId: string | null, params: Record<string, number>): Promise<{ error: string | null; note?: string }> => {
+    async (date: string, minutes: number | null, libraryId: string | null, params: Record<string, number>, indoor?: boolean): Promise<{ error: string | null; note?: string }> => {
       const err = await setDayMinutes(date, minutes);
       if (err) return { error: err };
+      // The time is saved: show it now, whatever happens to the indoor setting next.
       update((s) => {
         const dayMinutes = { ...s.dayMinutes };
         if (minutes === null) delete dayMinutes[date];
         else dayMinutes[date] = minutes;
         return { ...s, dayMinutes };
       });
+      const wasIndoor = (settings.indoorDays ?? []).includes(date);
+      const movedIndoors = indoor !== undefined && indoor !== wasIndoor;
+      if (movedIndoors) {
+        const e = await setIndoorDay(date, indoor);
+        if (e) return { error: e };
+        update((s) => {
+          const rest = (s.indoorDays ?? []).filter((d) => d !== date);
+          return { ...s, indoorDays: indoor ? [...rest, date] : rest };
+        });
+      }
       const cur = derived.horizon.find((d) => d.date === date)?.sessions[0];
       if ((cur?.libraryId ?? null) === libraryId && sameParams(cur?.params, params)) {
-        // Only the time changed: the day and the rest of its week are re-planned to the new time.
+        // Only the time (or indoors/outdoors) changed: the day and the rest of its week are
+        // re-planned; a move indoors re-sends the workout to the trainer.
         const before = derived.ctx.availability[date];
         const after = minutes ?? settings.week[(new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0;
-        if (derived.fromServer && before !== after) {
+        if (derived.fromServer && (before !== after || movedIndoors)) {
           try {
             await requestReplan([date]);
             watchPlan();
-            return { error: null, note: "Re-planning this day and the rest of the week to the new time; it'll appear here shortly." };
+            const what = movedIndoors && before === after ? (indoor ? "Moving this day indoors: the workout is re-checked and sent to the trainer as a virtual ride" : "Back outdoors: the workout is re-checked and sent to the Bolt") : "Re-planning this day and the rest of the week to the new time";
+            return { error: null, note: `${what}; it'll appear here shortly.` };
           } catch (e) {
             return { error: e instanceof Error ? e.message : "Couldn't reach the server." };
           }

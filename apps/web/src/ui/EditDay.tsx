@@ -1,4 +1,4 @@
-import { addDays, buildSession, describeWorkout, type Fit, fitDay, LIBRARY_BY_ID, type MenuItem, rideMenu, sameParams, sessionTitle, summarise, weekStart } from "@coach/core";
+import { addDays, buildSession, describeWorkout, type Fit, fitDay, INDOOR_DEFAULT_MIN, LIBRARY_BY_ID, type MenuItem, OUTDOOR_ONLY, rideMenu, sameParams, sessionTitle, summarise, weekStart } from "@coach/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { rideOptions, type RideMenu } from "../coachApi";
 import { cue } from "../cue";
@@ -19,6 +19,11 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   const current = derived.horizon.find((d) => d.date === date)?.sessions[0];
   const startMinutes = settings.dayMinutes[date] ?? usual;
   const [minutes, setMinutes] = useState(startMinutes);
+  const startIndoor = (settings.indoorDays ?? []).includes(date);
+  const [indoor, setIndoor] = useState(startIndoor);
+  // Moving indoors trims a long day to a trainer-length ride, once, until the rider sets a time.
+  const [timeTouched, setTimeTouched] = useState(false);
+  const [trimmed, setTrimmed] = useState(false);
   const [effort, setEffort] = useState<-1 | 0 | 1>(0);
   // Use all my time: as planned until the rider changes the time, then on by default; the switch
   // overrides either way. (So opening the sheet never shows a change nobody made.)
@@ -33,25 +38,46 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
   const ev = settings.events.find((e) => e.date === date);
 
   const others = derived.horizon.flatMap((d) => d.sessions).filter((x) => x.date !== date);
-  const ctx = useMemo(() => ({ ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes } }), [derived.ctx, date, minutes]);
+  const ctx = useMemo(() => {
+    const rest = (derived.ctx.indoorDays ?? []).filter((d) => d !== date);
+    return { ...derived.ctx, availability: { ...derived.ctx.availability, [date]: minutes }, indoorDays: indoor ? [...rest, date] : rest };
+  }, [derived.ctx, date, minutes, indoor]);
   const weekType = derived.skeleton.find((w) => w.start === weekStart(date))?.type ?? "base";
   const curKey = current ? Boolean(LIBRARY_BY_ID[current.libraryId]?.isKey) : false;
   const fill = fillChoice ?? (minutes === startMinutes ? startFill : true);
-  const untouched = minutes === startMinutes && effort === 0 && !picked && (!curKey || fill === startFill);
+  // Indoors with a road-only ride planned (a long-ride format, rolling endurance): refit it.
+  const roadOnly = indoor && current !== undefined && OUTDOOR_ONLY(current.libraryId);
+  const untouched = minutes === startMinutes && effort === 0 && !picked && (!curKey || fill === startFill) && !roadOnly;
   // Nothing changed: show what's planned. Otherwise fit the day to the new time and effort.
   const fit: Fit = picked
     ? { libraryId: picked.libraryId, params: picked.params, minutes: picked.minutes, note: "Your choice. The rest of the week is rebalanced around it." }
     : untouched
       ? { libraryId: current?.libraryId ?? null, params: current?.params ?? {}, minutes: current ? Math.round(summarise(buildSession(current.libraryId, current.params)).minutes) : 0, note: "As planned." }
-      : fitDay({ date, minutes, ...(current ? { current } : {}), others, ctx, levels: app.levels, weekType, effort, fill });
+      : fitDay({ date, minutes, ...(current ? { current } : {}), others, ctx, levels: app.levels, weekType, effort, fill, indoor });
   const isKey = fit.libraryId ? Boolean(LIBRARY_BY_ID[fit.libraryId]?.isKey) : false;
   const w = fit.libraryId ? buildSession(fit.libraryId, fit.params) : null;
-  const changed = fit.libraryId !== (current?.libraryId ?? null) || !sameParams(fit.params, current?.params) || minutes !== startMinutes;
+  const changed = fit.libraryId !== (current?.libraryId ?? null) || !sameParams(fit.params, current?.params) || minutes !== startMinutes || indoor !== startIndoor;
+  const chooseWhere = (v: "out" | "in") => {
+    cue("tick");
+    const on = v === "in";
+    setIndoor(on);
+    setPicked(null);
+    if (on && !timeTouched && minutes > INDOOR_DEFAULT_MIN) {
+      setMinutes(INDOOR_DEFAULT_MIN);
+      setTrimmed(true);
+    }
+    // Back outdoors: the time before this sheet trimmed it, or the usual time for a day that was
+    // indoors (its trainer-length time came from moving it indoors).
+    if (!on && !timeTouched) {
+      setMinutes(startIndoor ? usual : startMinutes);
+      setTrimmed(false);
+    }
+  };
 
   const save = async () => {
     setBusy(true);
     setError(null);
-    const r = await app.editDay(date, minutes === usual ? null : minutes, fit.libraryId, fit.params);
+    const r = await app.editDay(date, minutes === usual ? null : minutes, fit.libraryId, fit.params, indoor);
     setBusy(false);
     if (r.error) {
       setError(r.error);
@@ -83,12 +109,20 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
         <span className="section-title">Time you have</span>
         <div className="quick-times" role="group" aria-label="Quick times">
           {QUICK.map((m) => (
-            <button key={m} className="chip press" aria-pressed={minutes === m} onClick={() => { cue("tick"); setMinutes(m); setPicked(null); }}>{label(m)}</button>
+            <button key={m} className="chip press" aria-pressed={minutes === m} onClick={() => { cue("tick"); setMinutes(m); setTimeTouched(true); setPicked(null); }}>{label(m)}</button>
           ))}
         </div>
-        <MinutesStepper label="Time you have" value={minutes} onChange={(m) => { cue("tick"); setMinutes(m); setPicked(null); }} />
+        <MinutesStepper label="Time you have" value={minutes} onChange={(m) => { cue("tick"); setMinutes(m); setTimeTouched(true); setPicked(null); }} />
         <span className="small">Usually {usual} min on this day.{minutes !== usual && minutes !== 0 ? " Just this day changes." : ""}</span>
       </section>
+
+      {minutes > 0 && (
+        <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <span className="section-title">Where you'll ride</span>
+          <Segmented label="Where you'll ride" value={indoor ? "in" : "out"} onChange={chooseWhere} options={[{ value: "out", label: "Outdoors" }, { value: "in", label: "Indoors" }]} />
+          {indoor && <span className="small">On the trainer in ERG: the workout goes to Intervals.icu as a virtual ride. Intervals stay as planned; long and rolling rides become steady endurance.{trimmed && !timeTouched ? ` Time set to ${INDOOR_DEFAULT_MIN} min, a full ride indoors; change it above.` : ""}</span>}
+        </section>
+      )}
 
       <section className="inset" style={{ gap: 8 }} aria-live="polite">
         <div className="row" style={{ justifyContent: "space-between" }}>
@@ -117,7 +151,7 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
         Choose your ride
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
       </button>
-      {browse && <RidePicker app={app} date={date} minutes={minutes} weekType={weekType} picked={picked} onPick={(x) => { cue("tick"); setPicked(x); }} />}
+      {browse && <RidePicker app={app} date={date} minutes={minutes} indoor={indoor} weekType={weekType} picked={picked} onPick={(x) => { cue("tick"); setPicked(x); }} />}
       {error && <span className="warn-text" role="alert">{error}</span>}
     </Sheet>
   );
@@ -128,7 +162,7 @@ const same = (a: MenuItem | null, b: MenuItem) => a?.libraryId === b.libraryId &
 
 /** Every ride in the library for this day, grouped by what it trains and sized to your level and
  * the time you have. Rides that can't go on this day are greyed out with the reason. */
-function RidePicker({ app, date, minutes, weekType, picked, onPick }: { app: App; date: string; minutes: number; weekType: Parameters<typeof rideMenu>[0]["weekType"]; picked: MenuItem | null; onPick: (x: MenuItem | null) => void }) {
+function RidePicker({ app, date, minutes, indoor, weekType, picked, onPick }: { app: App; date: string; minutes: number; indoor: boolean; weekType: Parameters<typeof rideMenu>[0]["weekType"]; picked: MenuItem | null; onPick: (x: MenuItem | null) => void }) {
   const { derived, settings } = app;
   const [menu, setMenu] = useState<RideMenu | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -137,14 +171,16 @@ function RidePicker({ app, date, minutes, weekType, picked, onPick }: { app: App
   useEffect(() => {
     let live = true;
     setFailed(null);
-    const local = () => rideMenu({ date, minutes, plan: derived.horizon.flatMap((d) => d.sessions), ctx: derived.ctx, ftp: settings.ftp, levels: app.levels, weekType });
+    const rest = (derived.ctx.indoorDays ?? []).filter((d) => d !== date);
+    const ctx = { ...derived.ctx, indoorDays: indoor ? [...rest, date] : rest };
+    const local = () => rideMenu({ date, minutes, plan: derived.horizon.flatMap((d) => d.sessions), ctx, ftp: settings.ftp, levels: app.levels, weekType });
     if (!derived.fromServer) {
       setMenu(local());
       return;
     }
     // Wait for the time stepper to settle before asking the server.
     const t = setTimeout(() => {
-      rideOptions(date, minutes)
+      rideOptions(date, minutes, indoor)
         .then((r) => live && setMenu(r.groups))
         .catch((e: unknown) => live && (setFailed(e instanceof Error ? e.message : "Couldn't load the rides."), setMenu(local())));
     }, 250);
@@ -152,7 +188,7 @@ function RidePicker({ app, date, minutes, weekType, picked, onPick }: { app: App
       live = false;
       clearTimeout(t);
     };
-  }, [date, minutes, derived, settings.ftp, app.levels, weekType]);
+  }, [date, minutes, indoor, derived, settings.ftp, app.levels, weekType]);
 
   if (!menu) return <span className="small" aria-live="polite">Loading rides…</span>;
   const blockedCount = menu.reduce((t, g) => t + g.items.filter((i) => i.blocked).length, 0);

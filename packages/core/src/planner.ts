@@ -8,18 +8,18 @@ import { buildSession, LIBRARY_BY_ID } from "./library";
 import { summarise } from "./metrics";
 import { extendKeyDays } from "./fitday";
 import { DEFAULT_LEVELS, type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
-import { GOAL_PROFILES, type KeyChoice } from "./goals";
+import { GOAL_PROFILES, type KeyChoice, keysFor, namedKeys } from "./goals";
+import { OUTDOOR_ONLY, type TaperWindow, taperWindows, windowOn } from "./taper";
 import { type GoalType, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
 import { type GymDay, legLoadOf, type Params, type TrainingEvent, type WeekType } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
 
 const K = (id: string, params?: Params): KeyChoice => (params ? { id, params } : { id });
 
-/** Key sessions by goal and week type, in priority order (Key A, then Key B), from the goal
- * profiles (goals.ts). */
-const KEYS: Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>> = Object.fromEntries(
-  Object.entries(GOAL_PROFILES).map(([g, p]) => [g, { base: p.keys.base, build: p.keys.build, specialty: p.keys.specialty }]),
-) as unknown as Record<GoalType, Partial<Record<WeekType, KeyChoice[]>>>;
+/** Key sessions for a week, in priority order (Key A, then Key B): the goal profile's for the
+ * phase, with a rolled block's emphasis applied (goals.ts keysFor). */
+const keysOf = (goal: GoalType, week: Pick<SkeletonWeek, "type" | "emphasis">): KeyChoice[] =>
+  week.type === "base" || week.type === "build" || week.type === "specialty" ? keysFor(goal, week.type, week.emphasis) : [];
 /** A goal's intensity targets (%FTP parameters) stay as the goal sets them; the rider's level
  * sets the volume. */
 const fixedPct = (k: KeyChoice): Params => Object.fromEntries(Object.entries(k.params ?? {}).filter(([n]) => /pct$/.test(n)));
@@ -85,6 +85,10 @@ export interface WeekPlanInput {
   pinned?: PlannedSessionInput[];
   /** Rider's progression levels: key-session doses are set from them (progression.ts). */
   levels?: Levels;
+  /** Taper windows (taper.ts): mini-tapers before other races and the A taper's first days. */
+  windows?: TaperWindow[];
+  /** Days on the trainer: no long-ride or rolling formats. */
+  indoorDays?: string[];
 }
 
 const minutesOf = (id: string, params?: Params) => summarise(buildSession(id, params)).minutes;
@@ -131,7 +135,10 @@ function blockedForSprint(date: string, gym: GymDay[]): boolean {
 export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   const { week, goal, availability, gymDays, events } = input;
   const days = range(week.start, 7).filter((d) => !input.fromDate || d >= input.fromDate);
-  const avail = (d: string) => availability[d] ?? 0;
+  const windows = input.windows ?? [];
+  const indoor = new Set(input.indoorDays ?? []);
+  // Taper days plan to the window's share of the day's time (rule 15).
+  const avail = (d: string) => { const w = windowOn(windows, d); const m = availability[d] ?? 0; return w ? Math.floor((m * w.share) / 15) * 15 : m; };
   const out = new Map<string, PlannedSessionInput>();
   const pinnedDays = new Set<string>();
   for (const pn of input.pinned ?? []) if (days.includes(pn.date)) { out.set(pn.date, pn); pinnedDays.add(pn.date); }
@@ -146,15 +153,24 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   // Key sessions.
   let keys: KeyChoice[];
   // Key sessions already in this week (pinned days, key events) count against its budget.
-  const weekKeys = [...keyDays].filter((d) => days.includes(d)).length;
+  // (The whole calendar week: keys already ridden before a mid-week re-plan count too.)
+  const weekKeys = [...keyDays].filter((d) => d >= week.start && d <= addDays(week.start, 6)).length;
+  const taperKeys = GOAL_PROFILES[goal].taperKeys;
+  const budget = Math.max(0, (week.type === "recovery" ? 1 : week.keyDefault) - weekKeys);
   if (week.type === "recovery") keys = weekKeys >= 1 ? [] : [RECOVERY_KEY];
-  else if (week.type === "taper") keys = GOAL_PROFILES[goal].taperKeys.slice(0, Math.max(0, week.keyDefault - weekKeys));
+  else if (week.type === "taper") keys = taperKeys.slice(0, budget);
   else if (week.type === "race") keys = [];
-  else keys = (KEYS[goal][week.type] ?? []).slice(0, Math.max(0, week.keyDefault - keyDays.size)).map((k) => rotate(k, week));
+  // A loading week whose last days start the taper: its keys before the taper, taper sessions after.
+  else keys = [...keysOf(goal, week).slice(0, budget).map((k) => rotate(k, week)), ...(week.taperFrom ? taperKeys : [])];
+  const isTaperKey = (k: KeyChoice) => week.type === "taper" || taperKeys.includes(k);
+  // A key may sit on a taper day only if it's a taper session and the window allows one.
+  const keyDayOk = (d: string, k: KeyChoice) => { const w = windowOn(windows, d); return w ? w.keys === "taper" && isTaperKey(k) : week.type === "taper" || !week.taperFrom || !isTaperKey(k); };
+  let placedKeys = 0;
 
   const isFree = (d: string) => d !== restDay && !eventDays.has(d) && !out.has(d);
   const nearKey = (d: string) => keyDays.has(addDays(d, -1)) || keyDays.has(addDays(d, 1));
   for (const k0 of keys) {
+    if (placedKeys >= budget) break;
     // Slot-aware: on each day in preference order, this week's session or, if it can't fit the
     // day's time, the profile's own choice or another member of its family (so Wednesday's 75
     // minutes holds a 4 × 8 or 30/15s rather than the key moving to another day).
@@ -170,7 +186,7 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
     };
     const sprinty = LIBRARY_BY_ID[k0.id]!.energySystem === "sprint";
     const dayList = days
-      .filter((x) => isFree(x) && !nearKey(x) && !blockedForKey(x, gymDays) && !(sprinty && blockedForSprint(x, gymDays)))
+      .filter((x) => isFree(x) && !nearKey(x) && keyDayOk(x, k0) && !blockedForKey(x, gymDays) && !(sprinty && blockedForSprint(x, gymDays)))
       .sort((a, b) => keyPreference(a, k0.role, gymDays, avail) - keyPreference(b, k0.role, gymDays, avail));
     let placed = false;
     for (const d of dayList) {
@@ -180,6 +196,7 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
         out.set(d, { date: d, slot: "morning", libraryId: k.id, params });
         keyDays.add(d);
         placed = true;
+        placedKeys++;
         break;
       }
       if (placed) break;
@@ -187,17 +204,19 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
     // Can't fit anywhere: the lowest-priority key is dropped rather than a rule broken.
   }
 
-  // Race week: openers the day before each race.
-  for (const e of events.filter((x) => x.kind === "race")) {
+  // Openers the day before an A or B race (a C race is ridden as a key session, nothing more).
+  for (const e of events.filter((x) => x.kind === "race" && x.priority !== "C")) {
     const d = addDays(e.date, -1);
-    if (days.includes(d) && !out.has(d) && avail(d) >= 40) out.set(d, { date: d, slot: "morning", libraryId: "openers", params: { minutes: Math.min(60, avail(d)) } });
+    // Openers are the mini-taper's one exception, so they use the day's full time, not its share.
+    const raw = availability[d] ?? 0;
+    if (days.includes(d) && !out.has(d) && !eventDays.has(d) && raw >= 40) out.set(d, { date: d, slot: "morning", libraryId: "openers", params: { minutes: Math.min(60, raw) } });
   }
 
   let used = [...out.values()].reduce((t, s) => t + minutesOf(s.libraryId, s.params), 0) + events.reduce((t, e) => t + (days.includes(e.date) ? e.expectedMinutes : 0), 0);
 
   // Long ride on the freest day, in loading weeks of 9 h or more.
   if (["base", "build", "specialty"].includes(week.type) && week.targetHours >= 9) {
-    const d = days.filter(isFree).sort((a, b) => avail(b) - avail(a))[0];
+    const d = days.filter((x) => isFree(x) && !indoor.has(x) && !windowOn(windows, x)).sort((a, b) => avail(b) - avail(a))[0];
     if (d && avail(d) >= 150) {
       const minutes = Math.round(Math.min(avail(d), 300, Math.max(150, target * 0.3)) / 15) * 15;
       if (used + minutes <= target) {
@@ -227,7 +246,7 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
     // Endurance days rotate format by week and day; the day before a key session stays plain.
     const fmt = isEasyDay ? "z2-endurance" : ENDURANCE_ROTATION[(week.weekNo + i) % ENDURANCE_ROTATION.length]!;
     const m = Math.max(45, minutes);
-    const fits = fmt === "z2-endurance" || (m >= (LIBRARY_BY_ID[fmt]!.params.minutes?.min ?? 0) && m <= (LIBRARY_BY_ID[fmt]!.params.minutes?.max ?? Infinity) && !(fmt === "z2-sprint-touches" && blockedForSprint(d, gymDays)));
+    const fits = fmt === "z2-endurance" || (!(indoor.has(d) && OUTDOOR_ONLY(fmt)) && m >= (LIBRARY_BY_ID[fmt]!.params.minutes?.min ?? 0) && m <= (LIBRARY_BY_ID[fmt]!.params.minutes?.max ?? Infinity) && !(fmt === "z2-sprint-touches" && blockedForSprint(d, gymDays)));
     out.set(d, { date: d, slot: "morning", libraryId: minutes <= 60 && isEasyDay ? "recovery-spin" : fits ? fmt : "z2-endurance", params: { minutes: m } });
     used += Math.max(45, minutes);
   }
@@ -282,6 +301,8 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
       ...(h.pinned ? { pinned: h.pinned.filter((x) => weekStart(x.date) === ws) } : {}),
       ...(h.levels ? { levels: h.levels } : {}),
       ...(refMinutes ? { referenceMinutes: refMinutes } : {}),
+      windows: taperWindows(h.skeleton, h.ctx.events),
+      ...(h.ctx.indoorDays ? { indoorDays: h.ctx.indoorDays } : {}),
     });
     sessions.push(...weekSessions.filter((s) => s.date >= h.today && s.date <= last));
   }
@@ -356,12 +377,14 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
     if (!week || !LOADING_TYPES.includes(week.type)) continue;
     const inWeek = (d: string) => d >= ws && d <= addDays(ws, 6);
     const isKey = (s: Session) => Boolean(LIBRARY_BY_ID[s.libraryId]?.isKey);
-    const histKeys = ctx.history.filter((h) => inWeek(h.date) && h.date < ctx.today && h.hadKey).length;
+    // Races and key group rides still to come count as the week's key sessions (a C race is one).
+    const histKeys = ctx.history.filter((h) => inWeek(h.date) && h.date < ctx.today && h.hadKey).length + ctx.events.filter((e) => inWeek(e.date) && e.date >= ctx.today && (e.kind === "race" || e.priority === "key")).length;
+    const windows = taperWindows(ctx.skeleton, ctx.events);
 
     // 0. Quality sessions rest on evidence: a weak-evidence key session (sweet spot, ladders,
     // cruise intervals...) becomes a moderate- or strong-evidence one for the same energy system,
     // unless the goal names it for this phase (race-specific work).
-    const named = new Set([...Object.values(KEYS[input.goal]).flat().map((k) => k!.id), ...GOAL_PROFILES[input.goal].taperKeys.map((k) => k.id)]);
+    const named = namedKeys(input.goal);
     for (const day of plan.filter((s) => inWeek(s.date) && changeable(s) && isKey(s) && weak(s.libraryId) && !named.has(s.libraryId))) {
       const lib = LIBRARY_BY_ID[day.libraryId]!;
       const sys = systemOf(lib.energySystem);
@@ -390,10 +413,10 @@ export function strengthenWeeks<T extends Session>(planIn: T[], ctx: ValidationC
       if (have >= target) break;
       const usedIds = new Set(plan.filter((s) => inWeek(s.date) && isKey(s)).map((s) => s.libraryId));
       const longest = Math.max(0, ...plan.filter((s) => inWeek(s.date)).map((s) => minutesOf(s.libraryId, s.params)));
-      const choices = [...(KEYS[input.goal][week.type] ?? []), ...(KEYS[input.goal].build ?? [])].map((k) => rotate(k, week)).filter((k) => !usedIds.has(k.id));
+      const choices = [...keysOf(input.goal, week), ...keysOf(input.goal, { type: "build", ...(week.emphasis ? { emphasis: week.emphasis } : {}) })].map((k) => rotate(k, week)).filter((k) => !usedIds.has(k.id));
       const role = choices[0]?.role;
       const av = (d: string) => ctx.availability[d] ?? 0;
-      const candidates = plan.filter((s) => inWeek(s.date) && changeable(s) && !isKey(s) && ["endurance", "tempo"].includes(LIBRARY_BY_ID[s.libraryId]?.energySystem ?? "") && av(s.date) >= 60 && !blockedForKey(s.date, ctx.gymDays)).sort((a, b) => keyPreference(a.date, role, ctx.gymDays, av) - keyPreference(b.date, role, ctx.gymDays, av));
+      const candidates = plan.filter((s) => inWeek(s.date) && changeable(s) && !isKey(s) && ["endurance", "tempo"].includes(LIBRARY_BY_ID[s.libraryId]?.energySystem ?? "") && av(s.date) >= 60 && !windowOn(windows, s.date) && !blockedForKey(s.date, ctx.gymDays)).sort((a, b) => keyPreference(a.date, role, ctx.gymDays, av) - keyPreference(b.date, role, ctx.gymDays, av));
       const before = failKeys(plan, ctx);
       let added = false;
       for (const day of candidates) {

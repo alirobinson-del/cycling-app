@@ -17,7 +17,7 @@ export interface Rider {
 }
 
 export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string): Promise<Rider> {
-  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins, fitnessNow] = await Promise.all([
+  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins, fitnessNow, indoor] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),
     db.from("gym_days").select("*"),
@@ -34,6 +34,7 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     db.from("cross_training").select("*").gte("date", addDays(today, -14)),
     db.from("wellness_checkins").select("*").gte("date", addDays(today, -35)),
     db.from("app_state").select("value").eq("key", "cursor:fitness").maybeSingle(),
+    db.from("indoor_days").select("date").gte("date", today),
   ]);
   const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
@@ -165,6 +166,7 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
       events: evs,
       healthFlags: (flags.data ?? []).map((f) => ({ kind: f.kind, startedAt: f.started_at, ...(f.cleared_at ? { clearedAt: f.cleared_at } : {}) })),
       history,
+      indoorDays: (indoor.data ?? []).map((r) => String(r.date)),
       ctl: Math.max(w?.ctl ?? 0, floorCtl),
       atl: Math.max(w?.atl ?? 0, floorCtl),
       // Amber only changes today and tomorrow, so it applies when planning from today.
