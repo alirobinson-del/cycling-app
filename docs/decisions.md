@@ -22,20 +22,20 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - Intensity distribution: evidence decides (pyramidal in base, moving towards polarised before racing).
 - Plan engine: code sets block structure, load limits, recovery weeks and taper. Claude designs the weeks and picks and tailors sessions from a research-backed library, and explains each choice. No invented formats.
 - Adapts to: missed or failed sessions, fitness/fatigue/form.
-- Availability: a weekly template, with changes made through chat. Gym days are recorded so key sessions are spaced from heavy legs; the gym programme itself is out of scope.
+- Availability: a weekly template, with changes made through chat. Off-bike training (gym, runs, swims, hikes) is recorded as a routine by weekday or date, each with a leg load (heavy, moderate, light) and an optional season (from/until), and synced non-bike sessions from Intervals.icu count too; hard riding is spaced from them by leg load. The gym programme itself is out of scope. (Updated 10 Dec 2026.)
 
 ## Rider
 - Under 35: standard recovery rules (3:1 by default).
 - No TT bike and no clip-ons: TTs are ridden on standard road bars, so one threshold with no aero adjustment.
 - FTP: auto-detected from outdoor efforts, short tests only when data is thin, and manual override always available.
 - All sessions are ridden outdoors.
-- Feedback: post-ride RPE only. No morning check-in.
+- Feedback: post-ride RPE, RPE and leg load for synced gym sessions and runs, and a pre-filled morning check-in (sleep, legs, energy, stress, motivation on the Intervals.icu 1-4 scales) that feeds readiness. One evening reminder when today's training has no RPE. (Updated 10 Dec 2026.)
 
 ## Coach and experience
 - Coach persona: a direct sports scientist.
 - Home screen leads with today's session.
 - Engagement: goal projection, post-ride debrief, streaks and badges, a modern fun UI (frontend-design skill).
-- Out of v1: route- and wind-aware sessions, HRV and sleep data, calendar sync, multiple users, a native app.
+- Out of v1: route- and wind-aware sessions, calendar sync, multiple users, a native app.
 
 ## UI direction (mockups: https://claude.ai/artifact/Cd1qy4tdG6KVRc9uem9N7M)
 - Look: dark and data-rich, with power-zone colours and monospaced numbers.

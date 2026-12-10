@@ -13,6 +13,9 @@ export interface IntervalsActivity {
   icu_average_watts?: number | null;
   commute?: boolean;
   paired_event_id?: number | null;
+  elapsed_time?: number;
+  /** The rider's RPE (1-10) on the activity, if they gave one in Intervals.icu. */
+  icu_rpe?: number | null;
 }
 
 export interface IntervalsEvent {

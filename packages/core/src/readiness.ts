@@ -43,6 +43,13 @@ export interface Readiness {
   reasons: string[];
   /** True when there's enough HRV history (3+ weeks) to judge it. */
   hrvBaseline: boolean;
+  /** Mornings with HRV in the last 14 days, and the latest one: shows whether HRV is arriving. */
+  hrvDays: number;
+  lastHrv: string | null;
+  /** Mornings with wellness answers in the last 7 days (check-in or Intervals.icu). */
+  wellnessDays: number;
+  /** Which signals today's state rests on. */
+  signals: ("hrv" | "wellness" | "sessions")[];
 }
 
 const POOR = 3;
@@ -93,5 +100,8 @@ export function assessReadiness(r: ReadinessInput): Readiness {
 
   // Red brings the unload forward; amber changes the day (a key session becomes easy riding).
   const state: ReadinessLevel = red.length ? "red" : amber.length ? "amber" : "green";
-  return { state, reasons: [...red, ...amber], hrvBaseline };
+  const hrvDates = range(addDays(r.today, -13), 14).filter((d) => (byDate.get(d)?.hrv ?? 0) > 0);
+  const wellnessDays = last7.filter((d) => { const w = byDate.get(d); return Boolean(w && fields.some((f) => typeof w[f] === "number" && w[f]! > 0)); }).length;
+  const signals: Readiness["signals"] = [...(hrvBaseline ? ["hrv" as const] : []), ...(wellnessDays ? ["wellness" as const] : []), ...(keys.length ? ["sessions" as const] : [])];
+  return { state, reasons: [...red, ...amber], hrvBaseline, hrvDays: hrvDates.length, lastHrv: hrvDates.at(-1) ?? null, wellnessDays, signals };
 }

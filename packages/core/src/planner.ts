@@ -10,7 +10,7 @@ import { extendKeyDays } from "./fitday";
 import { DEFAULT_LEVELS, type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
 import { GOAL_PROFILES, type KeyChoice } from "./goals";
 import { type GoalType, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
-import type { GymDay, Params, TrainingEvent, WeekType } from "./types";
+import { type GymDay, legLoadOf, type Params, type TrainingEvent, type WeekType } from "./types";
 import { type PlannedSessionInput, validate, type ValidationContext } from "./validator";
 
 const K = (id: string, params?: Params): KeyChoice => (params ? { id, params } : { id });
@@ -89,9 +89,16 @@ export interface WeekPlanInput {
 
 const minutesOf = (id: string, params?: Params) => summarise(buildSession(id, params)).minutes;
 
+/** No key session on a heavy-legs day or the day after it (ride by day, gym in the evening), nor
+ * after a morning session that loads the legs moderately (maintenance strength, a run). An evening
+ * moderate session after a key ride is fine: hard days hard. Light sessions change nothing. */
 function blockedForKey(date: string, gym: GymDay[]): boolean {
-  // The heavy-legs day itself stays easy too (ride by day, gym in the evening), as does the day after.
-  return gym.some((g) => g.type === "heavy_legs" && (daysBetween(g.date, date) === 1 || g.date === date));
+  return gym.some((g) => {
+    const load = legLoadOf(g);
+    const gap = daysBetween(g.date, date);
+    if (load === "heavy") return gap === 0 || gap === 1;
+    return load === "moderate" && gap === 0 && g.time === "morning";
+  });
 }
 
 const dowOf = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7; // Mon 0
@@ -100,7 +107,7 @@ const dowOf = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7; /
  * Key A about 36-44 h after the gym, so Wednesday after a Monday session; Key B in the longest
  * weekend slot, done fresh; never the day after the gym). Without a gym day: Tue, Thu, Sat. */
 export function keyPreference(d: string, role: "A" | "B" | undefined, gym: GymDay[], avail: (d: string) => number): number {
-  const heavy = gym.find((g) => g.type === "heavy_legs" && Math.abs(daysBetween(g.date, d)) <= 6 && daysBetween(g.date, d) >= 0);
+  const heavy = gym.find((g) => legLoadOf(g) === "heavy" && !g.done && Math.abs(daysBetween(g.date, d)) <= 6 && daysBetween(g.date, d) >= 0);
   if (role === "B") return -avail(d) * 10 + ([5, 6].includes(dowOf(d)) ? (dowOf(d) === 5 ? 0 : 1) : 5);
   if (heavy) {
     const off = daysBetween(heavy.date, d);
@@ -109,8 +116,15 @@ export function keyPreference(d: string, role: "A" | "B" | undefined, gym: GymDa
   return [5, 0, 3, 1, 4, 2, 6][dowOf(d)]!;
 }
 
+/** Sprints need fresh legs: not within 48 h after heavy legs, nor the day after (or the morning
+ * of) a moderate session. */
 function blockedForSprint(date: string, gym: GymDay[]): boolean {
-  return gym.some((g) => g.type === "heavy_legs" && [1, 2].includes(daysBetween(g.date, date)));
+  return gym.some((g) => {
+    const load = legLoadOf(g);
+    const gap = daysBetween(g.date, date);
+    if (load === "heavy") return gap === 1 || gap === 2 || (gap === 0 && g.time === "morning");
+    return load === "moderate" && (gap === 1 || (gap === 0 && g.time === "morning"));
+  });
 }
 
 /** Plan one calendar week. Returns sessions for every date in the week (events not included). */

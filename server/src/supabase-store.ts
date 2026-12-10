@@ -4,7 +4,7 @@
 import type { RideFacts } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { clampParams, decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
-import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, StoredSession, UsageRow } from "./store";
+import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, CrossTrainingActivity, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
 
@@ -127,6 +127,19 @@ export class SupabaseStore implements Store {
 
   async setCursor(name: string, value: string) {
     this.check(await this.db.from("app_state").upsert({ key: `cursor:${name}`, value, updated_at: new Date().toISOString() }));
+  }
+
+  async saveCrossTraining(a: CrossTrainingActivity) {
+    const had = this.check(await this.db.from("cross_training").select("intervals_id, rpe").eq("intervals_id", a.intervalsId).maybeSingle()) as Row | null;
+    const row = { intervals_id: a.intervalsId, user_id: this.userId, date: a.date, start_local: a.startLocal ?? null, sport: a.sport, minutes: a.minutes, load: a.load };
+    // The rider's own RPE in the app wins; Intervals.icu's fills it when there's none.
+    this.check(await this.db.from("cross_training").upsert({ ...row, rpe: (had?.rpe as number | null) ?? a.rpe ?? null }));
+    return !had;
+  }
+
+  async crossTraining(since: string) {
+    const rows = this.check(await this.db.from("cross_training").select("*").gte("date", since)) as Row[];
+    return rows.map((r) => ({ intervalsId: r.intervals_id as string, date: r.date as string, sport: r.sport as string, minutes: r.minutes as number, load: (r.load as number | null) ?? null, rpe: (r.rpe as number | null) ?? null, ...(r.start_local ? { startLocal: String(r.start_local) } : {}) }));
   }
 
   async saveActivity(a: StoredActivity) {

@@ -91,7 +91,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number> };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -276,7 +276,36 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   // Readiness and the recovery cadence it set (written by every plan run).
   if (body.action === "readiness") {
     const raw = await store.getCursor("readiness");
-    return json(raw ? JSON.parse(raw) : { state: null });
+    // The morning check-in, pre-filled: today's answers if given, else what Intervals.icu has
+    // today (Garmin, Oura...), else nothing.
+    const t = today();
+    const [mine, theirs] = await Promise.all([
+      db.from("wellness_checkins").select("sleep, soreness, fatigue, stress, motivation").eq("date", t).maybeSingle(),
+      intervals.wellness(t, t).catch(() => []),
+    ]);
+    const w = theirs[0];
+    const fromIntervals = w ? Object.fromEntries(Object.entries({ sleep: w.sleepQuality, soreness: w.soreness, fatigue: w.fatigue, stress: w.stress, motivation: w.motivation }).filter(([, v]) => typeof v === "number" && v > 0)) : {};
+    return json({ ...(raw ? JSON.parse(raw) : { state: null }), checkin: { date: t, done: Boolean(mine.data), values: mine.data ?? fromIntervals, prefilled: !mine.data && Object.keys(fromIntervals).length > 0 } });
+  }
+
+  // The morning check-in: saved, readiness worked out again, and the plan re-planned when the
+  // state changes (amber or red today re-designs today too, so a key session can turn easy).
+  if (body.action === "checkin" && body.checkin) {
+    const t = today();
+    const v = (x: unknown) => (typeof x === "number" && x >= 1 && x <= 4 ? Math.round(x) : null);
+    const c = body.checkin;
+    const was = (JSON.parse((await store.getCursor("readiness")) ?? "null") as { state?: string } | null)?.state ?? null;
+    const up = await db.from("wellness_checkins").upsert({ user_id: userId, date: t, sleep: v(c.sleep), soreness: v(c.soreness), fatigue: v(c.fatigue), stress: v(c.stress), motivation: v(c.motivation) }, { onConflict: "user_id,date" });
+    if (up.error) return json({ error: up.error.message }, 500);
+    const r = (await loadRider(db, intervals, t)).readiness;
+    let replanning = false;
+    if (r.state !== was) {
+      const rodeToday = (await store.dayRides(t)).length > 0;
+      const dates = r.state !== "green" && !rodeToday ? [t] : [];
+      await store.enqueue("plan-horizon", { full: true, ...(dates.length ? { timeChanged: dates } : {}) }, { dedupeKey: `checkin:${t}:${r.state}` });
+      replanning = true;
+    }
+    return json({ ok: true, readiness: r, replanning });
   }
 
   // Delivery to the Bolt: the last hourly check of Intervals.icu (and its Wahoo upload).

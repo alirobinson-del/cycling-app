@@ -111,6 +111,12 @@ describe("readiness", () => {
   it("green with no warning signs", () => {
     expect(assessReadiness({ today }).state).toBe("green");
   });
+  it("says what it rests on: HRV arriving or not, check-ins, sessions", () => {
+    const none = assessReadiness({ today });
+    expect(none).toMatchObject({ hrvDays: 0, lastHrv: null, wellnessDays: 0, signals: [] });
+    const some = assessReadiness({ today, wellness: [{ date: day(1), hrv: 55 }, { date: day(0), soreness: 2, sleepQuality: 1 }] });
+    expect(some).toMatchObject({ hrvDays: 1, lastHrv: day(1), wellnessDays: 1, signals: ["wellness"] });
+  });
   it("red when HRV sits below its band on 3 of 7 days", () => {
     const wellness = Array.from({ length: 35 }, (_, i) => ({ date: day(i), hrv: i < 7 && i % 2 === 0 ? 40 : 60 + (i % 3) }));
     const r = assessReadiness({ today, wellness });

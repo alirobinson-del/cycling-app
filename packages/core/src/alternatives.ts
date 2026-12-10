@@ -153,7 +153,7 @@ function plainReason(f: { rule: number; message: string }): string {
     case 2: return "Your form is too low for more load right now";
     case 3: return "This week already has its hard sessions";
     case 7: return "Hard session the day before or after";
-    case 8: return "Too close to a leg day at the gym";
+    case 8: return "Too close to a leg session (gym or other training)";
     case 12: return "Not while a health flag is on";
     case 6: return "Would take this week over its safe volume";
     case 9: case 10: return "Too much for a recovery or taper week";

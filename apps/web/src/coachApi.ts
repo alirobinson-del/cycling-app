@@ -79,11 +79,21 @@ export interface ReadinessStatus {
   state: "green" | "amber" | "red" | null;
   reasons?: string[];
   hrvBaseline?: boolean;
+  /** Mornings with HRV in the last 14 days, and the latest. */
+  hrvDays?: number;
+  lastHrv?: string | null;
+  wellnessDays?: number;
+  signals?: ("hrv" | "wellness" | "sessions")[];
+  /** Today's morning check-in: done, or pre-filled from Intervals.icu where it has answers. */
+  checkin?: { date: string; done: boolean; prefilled: boolean; values: Partial<Record<CheckinField, number>> };
   loadingRun?: number;
   at?: string;
   cadence?: import("@coach/core").Cadence;
 }
 export const readinessStatus = () => call<ReadinessStatus>({ action: "readiness" });
+export type CheckinField = "sleep" | "soreness" | "fatigue" | "stress" | "motivation";
+export const submitCheckin = (checkin: Partial<Record<CheckinField, number>>) =>
+  call<{ ok: boolean; readiness: { state: "green" | "amber" | "red"; reasons: string[] }; replanning: boolean }>({ action: "checkin", checkin });
 export const requestReplan = (dates?: string[]) => call<{ ok: boolean; message?: string }>({ action: "replan", ...(dates?.length ? { dates } : {}) });
 export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });
 

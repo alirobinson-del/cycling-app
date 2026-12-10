@@ -80,10 +80,32 @@ export interface TrainingEvent {
   expectedTss: number;
 }
 
+/** A non-bike session: gym, run, swim, hike... */
+export type ActivityKind = "strength" | "run" | "swim" | "hike" | "other";
+/** How hard it is on the legs, which decides how close hard riding can sit to it.
+ * heavy: heavy-legs strength, a long or hard run. moderate: maintenance strength, an easy run.
+ * light: upper body, a swim, a walk. */
+export type LegLoad = "heavy" | "moderate" | "light";
+
+/** A non-bike session on a date, planned (the rider's pattern) or done (synced). Gym days were
+ * the first kind, hence the name. */
 export interface GymDay {
   date: string;
-  type: "heavy_legs" | "upper_body";
+  type: "heavy_legs" | "upper_body" | "other";
   time: "morning" | "evening";
+  kind?: ActivityKind;
+  legLoad?: LegLoad;
+  minutes?: number;
+  label?: string;
+  /** Done and synced from Intervals.icu, rather than the rider's planned pattern. */
+  done?: boolean;
+  /** Session RPE (1-10), when the rider gave one. */
+  rpe?: number;
+}
+export type OtherTraining = GymDay;
+
+export function legLoadOf(g: Pick<GymDay, "type" | "legLoad">): LegLoad {
+  return g.legLoad ?? (g.type === "heavy_legs" ? "heavy" : "light");
 }
 
 export interface HealthFlag {

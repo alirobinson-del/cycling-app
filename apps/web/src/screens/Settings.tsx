@@ -70,6 +70,7 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
         <Stepper label="FTP" value={settings.ftp} unit="W" step={1} min={150} max={550} onChange={(v) => update((s) => ({ ...s, ftp: v }))} />
         <Stepper label="Weight" value={settings.weightKg} unit="kg" step={0.5} min={45} max={140} onChange={(v) => update((s) => ({ ...s, weightKg: v, weightConfirmed: true }))} />
         <Stepper label="Max heart rate" value={settings.maxHr} unit="bpm" step={1} min={140} max={220} onChange={(v) => update((s) => ({ ...s, maxHr: v }))} />
+        <Stepper label={settings.birthYear ? "Year of birth" : "Year of birth (not set)"} value={settings.birthYear ?? 1985} unit="" step={1} min={1930} max={2012} onChange={(v) => update((s) => ({ ...s, birthYear: v }))} />
         <span className="small">FTP normally updates itself from tests and hard efforts, with your OK. Change it here only to correct it.</span>
       </section>
 

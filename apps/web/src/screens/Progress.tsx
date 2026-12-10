@@ -119,7 +119,7 @@ export function Progress({ app }: { app: App }) {
           {wk > 2 && <text x={x(wk)} y="136" fill="var(--muted)" fontSize="11" textAnchor="middle">Now</text>}
           <text x="316" y="136" fill="var(--muted)" fontSize="11" textAnchor="end">Week {n}</text>
         </svg>
-        <span className="small">A 12-week block typically adds 2–5% threshold at your level. The app logs every projection against what actually happens.</span>
+        <span className="small">A block of about 15 weeks typically adds 2–5% threshold at your level.</span>
       </div>
 
       <div className="card">

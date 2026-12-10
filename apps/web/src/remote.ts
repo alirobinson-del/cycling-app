@@ -63,7 +63,7 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
   const [profile, avail, gym, events, blocks, overrides, marks] = await Promise.all([
     supabase.from("profile").select("*").maybeSingle(),
     supabase.from("availability_template").select("*").order("weekday"),
-    supabase.from("gym_days").select("*").not("weekday", "is", null),
+    supabase.from("gym_days").select("*"),
     supabase.from("events").select("*").order("date"),
     supabase.from("blocks").select("*, goals(*)").eq("status", "active").order("start_date", { ascending: false }).limit(1),
     supabase.from("availability_overrides").select("date, max_minutes").gte("date", since),
@@ -78,6 +78,7 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     ftp: profile.data.ftp_w,
     weightKg: Number(profile.data.weight_kg),
     maxHr: profile.data.max_hr ?? base.maxHr,
+    ...(profile.data.birth_year ? { birthYear: profile.data.birth_year } : {}),
     sound: profile.data.sound_on,
     untrackedHours: Number(profile.data.untracked_hours ?? 0),
     ...(profile.data.untracked_until ? { untrackedUntil: profile.data.untracked_until } : {}),
@@ -85,7 +86,17 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     dayMinutes: Object.fromEntries((overrides.data ?? []).map((o) => [o.date, o.max_minutes])),
     done: { ...base.done, ...Object.fromEntries((marks.data ?? []).map((m) => [m.date, { rpe: m.rpe ?? 0, at: m.marked_at }])) },
     weightConfirmed: Boolean(profile.data.weight_confirmed_at),
-    gym: (gym.data ?? []).map((g) => ({ weekday: g.weekday, time: g.time })),
+    gym: (gym.data ?? []).map((g) => ({
+      ...(g.weekday !== null ? { weekday: g.weekday } : {}),
+      ...(g.date ? { date: g.date } : {}),
+      kind: g.kind ?? "strength",
+      legLoad: g.leg_load ?? (g.type === "heavy_legs" ? "heavy" : "light"),
+      time: g.time,
+      ...(g.minutes ? { minutes: g.minutes } : {}),
+      ...(g.label ? { label: g.label } : {}),
+      ...(g.valid_from ? { from: g.valid_from } : {}),
+      ...(g.valid_until ? { until: g.valid_until } : {}),
+    })),
     events: (events.data ?? []).map((e) => ({ date: e.date, kind: e.kind, name: e.name, priority: e.priority, expectedMinutes: e.expected_minutes, expectedTss: e.expected_tss })),
     plan: block
       ? { goal: block.goals.kind, hours: Number(block.hours), start: block.start_date, ...(block.goals.target_date ? { eventDate: block.goals.target_date } : {}) }
@@ -100,7 +111,7 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
   const uid = u.user?.id;
   if (!uid) return "Not signed in";
   const fail = (e: { message: string } | null) => (e ? e.message : null);
-  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, sound_on: s.sound, untracked_hours: s.untrackedHours || null, untracked_until: s.untrackedHours ? (s.untrackedUntil ?? null) : null, ...(s.weightConfirmed ? { weight_confirmed_at: new Date().toISOString() } : {}), updated_at: new Date().toISOString() })).error);
+  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, birth_year: s.birthYear ?? null, sound_on: s.sound, untracked_hours: s.untrackedHours || null, untracked_until: s.untrackedHours ? (s.untrackedUntil ?? null) : null, ...(s.weightConfirmed ? { weight_confirmed_at: new Date().toISOString() } : {}), updated_at: new Date().toISOString() })).error);
   if (err) return err;
   if (!prev || JSON.stringify(prev.week) !== JSON.stringify(s.week)) {
     err = fail((await supabase.from("availability_template").upsert(s.week.map((m, weekday) => ({ user_id: uid, weekday, max_minutes: m })))).error);
@@ -123,8 +134,23 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
     if (err) return err;
   }
   if (!prev || JSON.stringify(prev.gym) !== JSON.stringify(s.gym)) {
-    await supabase.from("gym_days").delete().not("weekday", "is", null);
-    if (s.gym.length) err = fail((await supabase.from("gym_days").insert(s.gym.map((g) => ({ user_id: uid, weekday: g.weekday, type: "heavy_legs", time: g.time })))).error);
+    err = fail((await supabase.from("gym_days").delete().eq("user_id", uid)).error);
+    if (err) return err;
+    if (s.gym.length) {
+      err = fail((await supabase.from("gym_days").insert(s.gym.map((g) => ({
+        user_id: uid,
+        weekday: g.date ? null : g.weekday ?? 0,
+        date: g.date ?? null,
+        type: g.kind === "strength" ? (g.legLoad === "light" ? "upper_body" : "heavy_legs") : "other",
+        kind: g.kind,
+        leg_load: g.legLoad,
+        time: g.time,
+        minutes: g.minutes ?? null,
+        label: g.label ?? null,
+        valid_from: g.from ?? null,
+        valid_until: g.until ?? null,
+      })))).error);
+    }
     if (err) return err;
   }
   if (!prev || JSON.stringify(prev.events) !== JSON.stringify(s.events)) {
@@ -253,4 +279,17 @@ export async function setDayMinutes(date: string, minutes: number | null): Promi
   if (!u.user) return "Not signed in";
   const r = minutes === null ? await supabase.from("availability_overrides").delete().eq("date", date) : await supabase.from("availability_overrides").upsert({ user_id: u.user.id, date, max_minutes: minutes });
   return r.error ? r.error.message : null;
+}
+
+/** Gym sessions, runs and swims Intervals.icu synced in the last few days, for RPE and leg tags. */
+export interface CrossRow { id: string; date: string; sport: string; minutes: number; rpe: number | null; legLoad: "heavy" | "moderate" | "light" | null }
+export async function loadCrossTraining(since: string): Promise<CrossRow[]> {
+  if (!supabase) return [];
+  const r = await supabase.from("cross_training").select("intervals_id, date, sport, minutes, rpe, leg_load").gte("date", since).order("date", { ascending: false });
+  return (r.data ?? []).map((c) => ({ id: c.intervals_id, date: c.date, sport: c.sport, minutes: c.minutes, rpe: c.rpe, legLoad: c.leg_load }));
+}
+export async function saveCrossTraining(id: string, patch: { rpe?: number; legLoad?: "heavy" | "moderate" | "light" }): Promise<string | null> {
+  if (!supabase) return "Not connected";
+  const { error } = await supabase.from("cross_training").update({ ...(patch.rpe ? { rpe: patch.rpe } : {}), ...(patch.legLoad ? { leg_load: patch.legLoad } : {}) }).eq("intervals_id", id);
+  return error?.message ?? null;
 }

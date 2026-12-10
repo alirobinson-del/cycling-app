@@ -6,7 +6,7 @@ import { LIBRARY_BY_ID, ParamError, resolveParams } from "./library";
 import { addLoad, type LoadSummary, stepFitness, summarise, ZERO_LOAD } from "./metrics";
 import type { Readiness } from "./readiness";
 import { KEY_MAX_BY_TYPE, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
-import type { GymDay, HealthFlag, Params, Slot, TrainingEvent, WeekType } from "./types";
+import { type GymDay, type HealthFlag, legLoadOf, type Params, type Slot, type TrainingEvent, type WeekType } from "./types";
 import { compileChecked, WorkoutError } from "./workout";
 
 export interface PlannedSessionInput {
@@ -173,20 +173,33 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     if (n > 3) fail(3, `${n} key sessions in the 7 days to ${d}`, d);
   }
 
-  // Rule 8: gym spacing.
-  const heavy = ctx.gymDays.filter((g) => g.type === "heavy_legs");
+  // Rule 8: spacing around non-bike training, by how hard it is on the legs (legLoadOf).
+  //   heavy (heavy-legs gym, a long run): that day and the next are easy; no sprints within 48 h,
+  //     no VO2 or anaerobic work within 24 h; after a morning session the day's ride is easy.
+  //   moderate (maintenance strength, an easy run): a morning session makes that day's ride easy;
+  //     no sprints the next day. An evening session after a key ride is fine (hard days hard).
+  //   light (upper body, a swim, a walk): no limit.
   for (const d of span) {
     const dl = days.get(d);
     if (!dl) continue;
-    for (const g of heavy) {
-      const gap = daysBetween(g.date, d); // days after the gym day
-      const sameDay = gap === 0;
-      if (sameDay && g.time === "morning" && dl.keys > 0) fail(8, "Gym first today, so the ride must be easy", d);
-      if (gap === 1 && dl.keys > 0) fail(8, "Day after heavy legs defaults to easy", d);
-      if (dl.energy.has("sprint") && (gap === 1 || gap === 2 || (sameDay && g.time === "morning"))) fail(8, "Sprints within 48 h after heavy legs", d);
-      if ((dl.energy.has("vo2") || dl.energy.has("anaerobic")) && (gap === 1 || (sameDay && g.time === "morning"))) fail(8, "VO2 or anaerobic work within 24 h after heavy legs", d);
+    for (const g of ctx.gymDays) {
+      const load = legLoadOf(g);
+      if (load === "light") continue;
+      const gap = daysBetween(g.date, d); // days after the session
+      const morning = gap === 0 && g.time === "morning";
+      const what = g.label ?? (g.kind && g.kind !== "strength" ? g.kind : "gym");
+      if (load === "heavy") {
+        if (morning && dl.keys > 0) fail(8, `Heavy-legs ${what} first today, so the ride must be easy`, d);
+        if (gap === 1 && dl.keys > 0) fail(8, `Day after heavy-legs ${what} defaults to easy`, d);
+        if (dl.energy.has("sprint") && (gap === 1 || gap === 2 || morning)) fail(8, `Sprints within 48 h after heavy-legs ${what}`, d);
+        if ((dl.energy.has("vo2") || dl.energy.has("anaerobic")) && (gap === 1 || morning)) fail(8, `VO2 or anaerobic work within 24 h after heavy-legs ${what}`, d);
+      } else {
+        if (morning && dl.keys > 0) fail(8, `${what[0]!.toUpperCase()}${what.slice(1)} this morning, so the ride should be easy`, d);
+        if (dl.energy.has("sprint") && (gap === 1 || morning)) fail(8, `Sprints the day after ${what}`, d);
+      }
     }
   }
+  const heavy = ctx.gymDays.filter((g) => legLoadOf(g) === "heavy" && !g.done);
   for (const e of ctx.events.filter((x) => x.kind === "race" && x.priority === "A")) {
     for (const g of heavy) {
       const before = daysBetween(g.date, e.date);

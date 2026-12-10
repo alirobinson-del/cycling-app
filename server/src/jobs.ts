@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
+import { addDays, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
 } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -81,7 +81,13 @@ export const handlers: Record<string, Handler> = {
     // saveActivity skips ones already seen.
     const acts = await d.intervals.activities(addDays(today, -14), today);
     for (const a of acts) {
-      if (!/Ride/.test(a.type)) continue;
+      if (!/Ride/.test(a.type)) {
+        // Gym, runs, swims: kept so the plan knows what the legs did (other.ts), not analysed.
+        if (kindOfSport(a.type)) {
+          await d.store.saveCrossTraining({ intervalsId: a.id, date: a.start_date_local.slice(0, 10), startLocal: a.start_date_local.slice(0, 19), sport: a.type, minutes: Math.round((a.moving_time || a.elapsed_time || 0) / 60), load: a.icu_training_load ?? null, rpe: a.icu_rpe ?? null });
+        }
+        continue;
+      }
       const isNew = await d.store.saveActivity({
         intervalsId: a.id,
         date: a.start_date_local.slice(0, 10),
@@ -105,6 +111,7 @@ export const handlers: Record<string, Handler> = {
       await safeNotify(d, { title: "Ride hasn't synced", body: `Your ride on ${new Date(`${m.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })} hasn't reached Intervals.icu. Open the Wahoo app to sync it, or check the Intervals.icu connection.`, url: "/#today", tag: `sync-${m.date}` });
     }
     await applyLateRpe(d);
+    await remindRpe(d, today, now);
   },
 
   /** Analyse a ride. A day can hold several rides (a split upload, a commute plus the session):
@@ -512,6 +519,19 @@ export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opt
 }
 
 /** The rider's RPE for a ride: logged against the ride, or on the day's "done" mark. */
+/** One evening nudge for how hard today's training felt (rides and gym/runs without an RPE):
+ * session RPE is what readiness and the levels read when the power numbers can't say it. */
+async function remindRpe(d: Deps, today: string, now: number) {
+  if (londonNow(now).hour < EVENING_HOUR || (await d.store.getCursor("rpe-reminder")) === today) return;
+  const rides = (await d.store.dayRides(today)).filter((r) => !r.isCommute && r.minutes >= 20);
+  const missingRides = (await Promise.all(rides.map(async (r) => ((await d.store.rpeFor(r.id)) === undefined ? 1 : 0)))).reduce<number>((t, x) => t + x, 0);
+  const missingOther = (await d.store.crossTraining(today)).filter((c) => c.date === today && !c.rpe).length;
+  if (!missingRides && !missingOther) return;
+  await d.store.setCursor("rpe-reminder", today);
+  const what = missingRides && missingOther ? "today's ride and other training" : missingRides ? "today's ride" : "today's gym or other training";
+  await safeNotify(d, { title: "How hard did it feel?", body: `Rate ${what} (1-10). It helps the plan judge your recovery.`, url: missingRides ? "/#debrief" : "/#today", tag: `rpe-${today}` });
+}
+
 async function rpeOf(d: Deps, activityId: string, date?: string): Promise<number | undefined> {
   return (await d.store.rpeFor(activityId)) ?? (date ? (await d.store.rideMarks(date, date))[0]?.rpe ?? undefined : undefined);
 }

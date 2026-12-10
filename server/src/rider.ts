@@ -1,5 +1,6 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
 import { addDays, assessReadiness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { expandPatterns, kindOfSport, syncedLegLoad, type TrainingPattern, type WellnessDay } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
 
@@ -14,7 +15,7 @@ export interface Rider {
 }
 
 export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string): Promise<Rider> {
-  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness] = await Promise.all([
+  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),
     db.from("gym_days").select("*"),
@@ -28,6 +29,8 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     db.from("progression_log").select("date, system, score, rpe").gte("date", addDays(today, -14)).lt("date", today),
     intervals.wellness(addDays(today, -35), today).catch(() => []),
     db.from("app_state").select("value").eq("key", "cursor:readiness").maybeSingle(),
+    db.from("cross_training").select("*").gte("date", addDays(today, -14)),
+    db.from("wellness_checkins").select("*").gte("date", addDays(today, -35)),
   ]);
   const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
@@ -39,7 +42,10 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   const EXPECTED_RPE: Record<string, number> = { threshold: 7, vo2: 8, anaerobic: 9, sprint: 9 };
   const readiness = assessReadiness({
     today,
-    wellness: (wellnessLog as Awaited<ReturnType<IntervalsClient["wellness"]>>).map((w) => ({ date: w.id, hrv: w.hrv ?? null, soreness: w.soreness ?? null, fatigue: w.fatigue ?? null, stress: w.stress ?? null, mood: w.mood ?? null, motivation: w.motivation ?? null, sleepQuality: w.sleepQuality ?? null })),
+    wellness: mergeCheckins(
+      (wellnessLog as Awaited<ReturnType<IntervalsClient["wellness"]>>).map((w) => ({ date: w.id, hrv: w.hrv ?? null, soreness: w.soreness ?? null, fatigue: w.fatigue ?? null, stress: w.stress ?? null, mood: w.mood ?? null, motivation: w.motivation ?? null, sleepQuality: w.sleepQuality ?? null })),
+      (checkins.data ?? []) as CheckinRow[],
+    ),
     keys: (outcomes.data ?? []).filter((o) => o.system in EXPECTED_RPE).map((o) => ({ date: o.date as string, score: o.score as number | null, rpe: o.rpe as number | null, expectedRpe: EXPECTED_RPE[o.system as string]! })),
   });
   const birthYear = Number(profile.data.birth_year ?? 0);
@@ -70,9 +76,21 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   // The plan uses the time the rider has (JOIN/TrainerRoad style): each week's hours come from
   // their availability; the block's own recommendation stays on each week for display.
   const skeleton = fitToAvailability(planSkeleton, availability);
-  const gymDays: GymDay[] = span.flatMap((d) =>
-    (gym.data ?? []).filter((g) => (g.date ? g.date === d : g.weekday === dow(d))).map((g) => ({ date: d, type: g.type, time: g.time })),
-  );
+  // Non-bike training: the rider's routine for this part of the season, plus what Intervals.icu
+  // synced (an unplanned gym session or run still keeps the next day's riding sensible).
+  const patterns = ((gym.data ?? []) as GymRow[]).map(patternOfRow);
+  const plannedOther = expandPatterns(patterns, span);
+  const doneOther: GymDay[] = ((cross.data ?? []) as CrossRow[]).flatMap((c) => {
+    const kind = kindOfSport(c.sport);
+    if (!kind) return [];
+    const planned = plannedOther.find((g) => g.date === c.date && g.kind === kind);
+    const rpe = c.rpe ?? undefined;
+    const legLoad = syncedLegLoad(kind, c.minutes, rpe, planned?.legLoad, c.leg_load ?? undefined);
+    const hour = c.start_local ? Number(String(c.start_local).slice(11, 13)) : 18;
+    return [{ date: c.date, type: kind === "strength" ? (legLoad === "light" ? "upper_body" : "heavy_legs") : "other", kind, legLoad, time: hour < 12 ? "morning" : "evening", minutes: c.minutes, done: true, ...(rpe ? { rpe } : {}) } satisfies GymDay];
+  });
+  // A synced session replaces the planned one of the same kind that day (it says what really happened).
+  const gymDays: GymDay[] = [...plannedOther.filter((g) => !(g.date < today && doneOther.some((x) => x.date === g.date && x.kind === g.kind))), ...doneOther];
   const evs: TrainingEvent[] = (events.data ?? []).map((e) => ({ date: e.date, kind: e.kind, name: e.name, priority: e.priority, expectedMinutes: e.expected_minutes, expectedTss: e.expected_tss }));
 
   const byDay = new Map<string, { minutes: number; tss: number }>();
@@ -149,4 +167,40 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
       ...(t === today ? { readiness } : {}),
     }),
   };
+}
+
+interface GymRow { weekday: number | null; date: string | null; type: string; kind?: string | null; leg_load?: string | null; time: "morning" | "evening"; minutes?: number | null; label?: string | null; valid_from?: string | null; valid_until?: string | null }
+interface CrossRow { date: string; start_local: string | null; sport: string; minutes: number; rpe: number | null; leg_load: "heavy" | "moderate" | "light" | null }
+interface CheckinRow { date: string; sleep: number | null; soreness: number | null; fatigue: number | null; stress: number | null; motivation: number | null }
+
+/** A gym_days row as the rider's routine (rows from before kinds existed are gym sessions). */
+export function patternOfRow(g: GymRow): TrainingPattern {
+  return {
+    ...(g.weekday !== null && g.weekday !== undefined ? { weekday: g.weekday } : {}),
+    ...(g.date ? { date: g.date } : {}),
+    kind: (g.kind ?? "strength") as TrainingPattern["kind"],
+    legLoad: (g.leg_load ?? (g.type === "heavy_legs" ? "heavy" : "light")) as TrainingPattern["legLoad"],
+    time: g.time,
+    ...(g.minutes ? { minutes: g.minutes } : {}),
+    ...(g.label ? { label: g.label } : {}),
+    ...(g.valid_from ? { from: g.valid_from } : {}),
+    ...(g.valid_until ? { until: g.valid_until } : {}),
+  };
+}
+
+/** The app's morning check-in fills the wellness answers, and wins over Intervals.icu on its day. */
+export function mergeCheckins(wellness: WellnessDay[], checkins: CheckinRow[]): WellnessDay[] {
+  const by = new Map(wellness.map((w) => [w.date, { ...w }]));
+  for (const c of checkins) {
+    const w = by.get(c.date) ?? { date: c.date };
+    by.set(c.date, {
+      ...w,
+      ...(c.sleep ? { sleepQuality: c.sleep } : {}),
+      ...(c.soreness ? { soreness: c.soreness } : {}),
+      ...(c.fatigue ? { fatigue: c.fatigue } : {}),
+      ...(c.stress ? { stress: c.stress } : {}),
+      ...(c.motivation ? { motivation: c.motivation } : {}),
+    });
+  }
+  return [...by.values()].sort((a, b) => a.date.localeCompare(b.date));
 }

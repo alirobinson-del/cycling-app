@@ -1,11 +1,11 @@
-import { blockOf, GOAL_PROFILES, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { addDays, blockOf, GOAL_PROFILES, KIND_NAMES, LEG_LOAD_NAMES, type LegLoad, type TrainingPattern, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
 import { Wave } from "../ui/Wave";
 import { useEffect, useMemo, useState } from "react";
 import { cue } from "../cue";
 import { latestAutoChange } from "../remote";
-import { type App, dayLabel, sessionName } from "../state";
+import { type App, dayLabel, sessionName, todayLocal } from "../state";
 import { IconBack, IconChevron } from "../ui/Icons";
 import { goalName } from "./Today";
 
@@ -97,10 +97,21 @@ function ReadinessLine({ r, next }: { r: NonNullable<App["derived"]["readiness"]
     <div className="small" style={{ display: "flex", gap: 8, alignItems: "baseline", margin: "0 0 12px" }}>
       <span aria-hidden style={{ width: 8, height: 8, borderRadius: 4, background: READY_COLOUR[r.state], flex: "none", transform: "translateY(-1px)" }} />
       <span>
-        {what}{next ? ` (week ${next.weekNo})` : ""}.{r.reasons?.length ? ` ${r.reasons[0]}.` : r.hrvBaseline === false ? " Add morning HRV and wellness in Intervals.icu to sharpen this." : ""}
+        {what}{next ? ` (week ${next.weekNo})` : ""}.{r.reasons?.length ? ` ${r.reasons[0]}.` : ""} {readinessSources(r)}
       </span>
     </div>
   );
+}
+
+/** What readiness is resting on, and what's missing (HRV not arriving, no check-ins). */
+function readinessSources(r: NonNullable<App["derived"]["readiness"]>): string {
+  if (r.hrvDays === undefined) return r.hrvBaseline === false ? "Add morning HRV and wellness in Intervals.icu to sharpen this." : "";
+  const parts: string[] = [];
+  if (!r.hrvDays) parts.push("No HRV has reached Intervals.icu in two weeks, so readiness runs on your check-ins and how sessions feel");
+  else if (!r.hrvBaseline) parts.push(`HRV arriving (${r.hrvDays} of the last 14 mornings); it counts once there are 2 weeks of it`);
+  if (!r.wellnessDays) parts.push("no check-ins this week: the morning check-in on Today takes five taps");
+  const s = parts.join("; ");
+  return s ? `${s[0]!.toUpperCase()}${s.slice(1)}.` : "";
 }
 
 const ZONE_COLOURS = ["", "var(--z1)", "var(--z2)", "var(--z3)", "var(--z4)", "var(--z5)", "var(--z5)", "var(--z5)"];
@@ -202,7 +213,7 @@ function SetupMenu({ app, onBack, open }: { app: App; onBack: () => void; open: 
       <h1 className="title">Plan setup</h1>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {row("Goal and block", `${goalName(settings.plan.goal)}, ${settings.plan.hours} h a week`, "catalogue")}
-        {row("My usual week", `${weekly.toFixed(1)} h available, ${settings.gym.length ? `${settings.gym.length} gym ${settings.gym.length === 1 ? "day" : "days"}` : "no gym days"}`, "week")}
+        {row("My usual week", `${weekly.toFixed(1)} h available, ${settings.gym.length ? `${settings.gym.length} off-bike ${settings.gym.length === 1 ? "session" : "sessions"}` : "no off-bike training"}`, "week")}
         {row("Races and group rides", upcoming ? `${upcoming} coming up` : "None booked", "event")}
       </div>
       <span className="small">Changing any of these re-plans the fortnight. For a one-off day, use Edit day on that day instead.</span>
@@ -280,7 +291,7 @@ function Setup({ app, goal, onBack, onDone }: { app: App; goal: GoalType; onBack
       <h1 className="title">{goalName(goal)}</h1>
       {isEvent && (
         <label className="card" style={{ gap: 6 }}>
-          <span className="small">Race date (optional; without one you get a 12-week block)</span>
+          <span className="small">Race date (optional; without one you get a rolling block of about 15 weeks)</span>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ background: "transparent", border: 0, fontSize: 16, minHeight: 44 }} />
         </label>
       )}
@@ -329,25 +340,127 @@ function Setup({ app, goal, onBack, onDone }: { app: App; goal: GoalType; onBack
 
 function WeekEditor({ app, onBack }: { app: App; onBack: () => void }) {
   const { settings, update } = app;
+  const today = todayLocal();
+  const [editing, setEditing] = useState<number | "new" | null>(null);
   const setMin = (i: number, m: number) => { cue("tick"); update((s) => ({ ...s, week: s.week.map((v, j) => (j === i ? Math.max(0, Math.min(360, m)) : v)) })); };
-  const toggleGym = (i: number) => {
-    cue("tick");
-    update((s) => ({ ...s, gym: s.gym.some((g) => g.weekday === i) ? s.gym.filter((g) => g.weekday !== i) : [...s.gym, { weekday: i, time: "evening" }] }));
-  };
+  const active = (p: TrainingPattern) => (!p.from || p.from <= today) && (!p.until || p.until >= today);
+  const onDay = (i: number) => settings.gym.filter((p) => p.weekday === i && !p.date && active(p));
+  const save = (list: TrainingPattern[]) => update((s) => ({ ...s, gym: list }));
+  if (editing !== null) {
+    const current = editing === "new" ? null : settings.gym[editing] ?? null;
+    return (
+      <TrainingEditor
+        initial={current}
+        today={today}
+        onBack={() => setEditing(null)}
+        onSave={(p, changeFrom) => {
+          cue("confirm");
+          if (editing === "new") save([...settings.gym, p]);
+          else if (changeFrom) save([...settings.gym.map((x, j) => (j === editing ? { ...x, until: addDays(changeFrom, -1) } : x)), { ...p, from: changeFrom }]);
+          else save(settings.gym.map((x, j) => (j === editing ? p : x)));
+          setEditing(null);
+        }}
+        {...(editing !== "new" ? { onRemove: () => { cue("tick"); save(settings.gym.filter((_, j) => j !== editing)); setEditing(null); } } : {})}
+      />
+    );
+  }
   return (
     <main className="screen">
       <Back onBack={onBack} label="Plan" />
       <h1 className="title">My week</h1>
-      <p className="small" style={{ margin: 0 }}>Time you can ride each day, and your heavy-legs gym days. The plan re-builds as you change them.</p>
+      <p className="small" style={{ margin: 0 }}>Time you can ride each day, and the training you do off the bike. The plan re-builds as you change them.</p>
       {DAYS.map((d, i) => (
         <div key={d} className="list-row" style={{ cursor: "default" }}>
           <span style={{ width: 44, fontWeight: 600 }}>{d}</span>
           <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label={`Less time on ${d}`} onClick={() => setMin(i, settings.week[i]! - 15)}>−</button>
           <span className="mono" style={{ width: 56, textAlign: "center" }}>{settings.week[i]}m</span>
           <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label={`More time on ${d}`} onClick={() => setMin(i, settings.week[i]! + 15)}>+</button>
-          <button className="chip press" style={{ marginLeft: "auto" }} aria-pressed={settings.gym.some((g) => g.weekday === i)} onClick={() => toggleGym(i)}>Gym</button>
+          <span className="small" style={{ marginLeft: "auto", textAlign: "right" }}>{onDay(i).map((p) => KIND_NAMES[p.kind]).join(", ")}</span>
         </div>
       ))}
+      <div className="section-head"><span className="section-title">Off the bike</span></div>
+      <p className="small" style={{ margin: 0 }}>Gym, runs, swims. How hard each is on your legs decides how close hard rides can sit to it. Routines change through the season: set when each one starts and stops, or plan a change from a date.</p>
+      {settings.gym.length === 0 && <span className="small">Nothing yet.</span>}
+      {settings.gym.map((p, j) => (
+        <button key={j} className="list-row press" style={{ textAlign: "left", opacity: active(p) || (p.from ?? "") > today ? 1 : 0.55 }} onClick={() => setEditing(j)}>
+          <span style={{ flex: 1 }}>
+            <span style={{ fontWeight: 600 }}>{p.label || KIND_NAMES[p.kind]}</span>
+            <span className="small" style={{ display: "block" }}>{patternSummary(p)}</span>
+          </span>
+          <IconChevron />
+        </button>
+      ))}
+      <button className="btn block press" onClick={() => setEditing("new")}>Add off-bike training</button>
+    </main>
+  );
+}
+
+function shortDate(d: string): string {
+  return new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+function patternSummary(p: TrainingPattern): string {
+  const when = p.date ? shortDate(p.date) : `${DAYS[p.weekday ?? 0]}s`;
+  const season = p.from && p.until ? `${shortDate(p.from)} to ${shortDate(p.until)}` : p.from ? `from ${shortDate(p.from)}` : p.until ? `until ${shortDate(p.until)}` : "";
+  return [when, p.time, LEG_LOAD_NAMES[p.legLoad].toLowerCase(), p.minutes ? `${p.minutes} min` : "", season].filter(Boolean).join(" · ");
+}
+
+const LEG_HELP: Record<LegLoad, string> = {
+  heavy: "Heavy squats, deadlifts, a long or hard run. That day and the next stay easy on the bike.",
+  moderate: "Maintenance strength, an easy run. Fine after a hard ride; no sprints the next day.",
+  light: "Upper body, core, a swim, a walk. No effect on the rides.",
+};
+
+function TrainingEditor({ initial, today, onBack, onSave, onRemove }: { initial: TrainingPattern | null; today: string; onBack: () => void; onSave: (p: TrainingPattern, changeFrom?: string) => void; onRemove?: () => void }) {
+  const [p, setP] = useState<TrainingPattern>(initial ?? { kind: "strength", legLoad: "heavy", time: "evening", weekday: 0 });
+  const [changeFrom, setChangeFrom] = useState("");
+  const set = (x: Partial<TrainingPattern>) => setP((v) => ({ ...v, ...x }));
+  const dateStyle = { background: "transparent", border: 0, fontSize: 16, minHeight: 44 } as const;
+  const chips = <T extends string>(opts: readonly T[], value: T, label: (x: T) => string, onPick: (x: T) => void) => (
+    <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+      {opts.map((o) => <button key={o} className="chip press" aria-pressed={value === o} onClick={() => { cue("tick"); onPick(o); }}>{label(o)}</button>)}
+    </div>
+  );
+  return (
+    <main className="screen">
+      <Back onBack={onBack} label="My week" />
+      <h1 className="title">{initial ? "Edit training" : "Add training"}</h1>
+      <div className="card" style={{ gap: 10 }}>
+        <span className="small">What</span>
+        {chips(["strength", "run", "swim", "hike", "other"] as const, p.kind, (k) => KIND_NAMES[k], (kind) => set({ kind, legLoad: kind === "strength" ? "heavy" : kind === "run" ? "moderate" : "light" }))}
+        <label style={{ display: "flex", flexDirection: "column", gap: 4 }}><span className="small">Name (optional)</span><input value={p.label ?? ""} onChange={(e) => set({ label: e.target.value || undefined })} placeholder="e.g. Legs, Parkrun" style={dateStyle} /></label>
+      </div>
+      <div className="card" style={{ gap: 10 }}>
+        <span className="small">When</span>
+        {chips(DAYS, DAYS[p.weekday ?? 0]!, (d) => d, (d) => set({ weekday: DAYS.indexOf(d), date: undefined }))}
+        {chips(["morning", "evening"] as const, p.time, (t) => (t === "morning" ? "Morning" : "Evening"), (time) => set({ time }))}
+        <div className="row" style={{ alignItems: "center", gap: 8 }}>
+          <span className="small">Minutes</span>
+          <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label="Shorter" onClick={() => set({ minutes: Math.max(15, (p.minutes ?? 60) - 15) })}>−</button>
+          <span className="mono" style={{ width: 56, textAlign: "center" }}>{p.minutes ?? 60}</span>
+          <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label="Longer" onClick={() => set({ minutes: Math.min(300, (p.minutes ?? 60) + 15) })}>+</button>
+        </div>
+      </div>
+      <div className="card" style={{ gap: 10 }}>
+        <span className="small">How hard on your legs</span>
+        {chips(["heavy", "moderate", "light"] as const, p.legLoad, (l) => LEG_LOAD_NAMES[l], (legLoad) => set({ legLoad }))}
+        <span className="small">{LEG_HELP[p.legLoad]}</span>
+      </div>
+      <div className="card" style={{ gap: 10 }}>
+        <span className="small">Season</span>
+        <label className="row" style={{ alignItems: "center", gap: 8 }}><span className="small" style={{ width: 48 }}>From</span><input type="date" value={p.from ?? ""} onChange={(e) => set({ from: e.target.value || undefined })} style={dateStyle} /></label>
+        <label className="row" style={{ alignItems: "center", gap: 8 }}><span className="small" style={{ width: 48 }}>Until</span><input type="date" value={p.until ?? ""} onChange={(e) => set({ until: e.target.value || undefined })} style={dateStyle} /></label>
+        <span className="small">Leave both empty for all year. Heavy-legs work near an A-race is flagged.</span>
+      </div>
+      {initial && (
+        <div className="card" style={{ gap: 10 }}>
+          <span className="small">Change from a date</span>
+          <span className="small">Keeps the current routine until the day before, then uses what's set above (e.g. heavy legs until March, then maintenance).</span>
+          <input type="date" min={today} value={changeFrom} onChange={(e) => setChangeFrom(e.target.value)} style={dateStyle} />
+        </div>
+      )}
+      <button className="btn primary block press" onClick={() => onSave({ ...p, minutes: p.minutes ?? 60, ...(p.label?.trim() ? { label: p.label.trim() } : { label: undefined }) }, changeFrom && initial ? changeFrom : undefined)}>{changeFrom && initial ? `Save, changing from ${shortDate(changeFrom)}` : "Save"}</button>
+      {onRemove && <button className="btn block press" onClick={onRemove}>Remove</button>}
     </main>
   );
 }

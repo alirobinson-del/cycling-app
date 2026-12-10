@@ -313,7 +313,7 @@ describe("goal profiles and placement (report P1)", () => {
   it("readiness amber turns a key session today into steady riding of the same length", async () => {
     const { softenForReadiness } = await import("../src/planner");
     const sk = buildSkeleton({ goal: "ftp", start: START, hours: 13 });
-    const c = ctx(START, sk, { readiness: { state: "amber", reasons: ["Legs sore"], hrvBaseline: false } });
+    const c = ctx(START, sk, { readiness: { state: "amber", reasons: ["Legs sore"], hrvBaseline: false, hrvDays: 0, lastHrv: null, wellnessDays: 1, signals: ["wellness"] } });
     const out = softenForReadiness([{ date: START, slot: "morning", libraryId: "vo2-30-15", params: {} }, { date: addDays(START, 3), slot: "morning", libraryId: "threshold-4x8", params: {} }], c);
     expect(out[0]!.libraryId).toBe("z2-endurance");
     expect(out[1]!.libraryId).toBe("threshold-4x8");

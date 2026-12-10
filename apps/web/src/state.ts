@@ -5,7 +5,8 @@ import {
   addDays,
   type GoalType,
   DEFAULT_LEVELS,
-  type GymDay,
+  expandPatterns,
+  type TrainingPattern,
   type Levels,
   LIBRARY_BY_ID,
   planHorizon,
@@ -22,7 +23,7 @@ import {
   weekStart,
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { planStatus, readinessStatus, type ReadinessStatus, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
+import { type CheckinField, planStatus, readinessStatus, type ReadinessStatus, submitCheckin, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
 import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, supabase } from "./remote";
 
 export interface PlanSettings {
@@ -36,6 +37,8 @@ export interface Settings {
   ftp: number;
   weightKg: number;
   maxHr: number;
+  /** Sets the default recovery cadence (4+1 under 40, 3+1 in the 40s, 2+1 from 50). */
+  birthYear?: number;
   sound: boolean;
   /** Minutes available Monday..Sunday. */
   week: number[];
@@ -48,8 +51,8 @@ export interface Settings {
   untrackedUntil?: string;
   /** Rides the rider has marked done, with RPE, until the ride syncs (by date). */
   done: Record<string, { rpe: number; at: string }>;
-  /** Heavy-legs gym days by weekday (0 = Monday) with time. */
-  gym: { weekday: number; time: "morning" | "evening" }[];
+  /** Non-bike routine (gym, runs, swims...) by weekday or date, each for part of the season. */
+  gym: TrainingPattern[];
   plan: PlanSettings;
   events: TrainingEvent[];
   /** Rider's swaps (easier, shorter...) by date, applied only if they validate. */
@@ -57,6 +60,11 @@ export interface Settings {
 }
 
 const KEY = "coach.settings.v1";
+
+/** Settings saved before the routine had kinds were heavy-legs gym days. */
+export function normalisePattern(g: Partial<TrainingPattern> & { time: "morning" | "evening" }): TrainingPattern {
+  return { kind: "strength", legLoad: "heavy", ...g };
+}
 
 export function todayLocal(): string {
   const d = new Date();
@@ -83,7 +91,10 @@ function defaults(): Settings {
 function load(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...defaults(), ...(JSON.parse(raw) as Partial<Settings>) };
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<Settings>;
+      return { ...defaults(), ...saved, gym: (saved.gym ?? []).map(normalisePattern) };
+    }
   } catch {
     // Private mode or blocked storage: run with defaults.
   }
@@ -119,7 +130,7 @@ function derive(s: Settings, server: ServerPlan, readiness: ReadinessStatus | nu
   }
   const span = range(skeleton[0]!.start, skeleton.length * 7 + 14);
   const availability = Object.fromEntries(span.map((d) => [d, s.dayMinutes[d] ?? s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
-  const gymDays: GymDay[] = span.flatMap((d) => s.gym.filter((g) => g.weekday === (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7).map((g) => ({ date: d, type: "heavy_legs" as const, time: g.time })));
+  const gymDays = expandPatterns(s.gym, span);
   skeleton = fitToAvailability(skeleton, availability);
   const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags: [], history: [], ctl: 60, atl: 60 };
 
@@ -219,7 +230,7 @@ export function useApp() {
       const changed = (k: keyof Settings) => stable(prev?.[k]) !== stable(settings[k]);
       // Only changes to the plan's shape re-plan it. An FTP change re-sends the week with new
       // watts; "riding not on Intervals.icu" only changes the history, which the 8 pm update reads.
-      if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events"))) {
+      if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events") || changed("birthYear"))) {
         try {
           // Days in the next three whose usual time changed are re-designed, not held steady.
           const dow = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7;
@@ -371,7 +382,18 @@ export function useApp() {
     [derived, refreshPlan, watchPlan],
   );
 
-  return { settings, update, derived, trySwap, editDay, reportRide, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan };
+  /** The morning check-in: readiness worked out again; a changed state re-plans (watched). */
+  const checkIn = useCallback(async (values: Partial<Record<CheckinField, number>>): Promise<string | null> => {
+    try {
+      const res = await submitCheckin(values);
+      void readinessStatus().then(setReadiness).catch(() => undefined);
+      if (res.replanning) watchPlan();
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : "Couldn't reach the server.";
+    }
+  }, [watchPlan]);
+  return { settings, update, derived, trySwap, editDay, reportRide, levels, auth, setAuth, syncError, refreshPlan, replanning, watchPlan, checkIn };
 }
 
 export type App = ReturnType<typeof useApp>;

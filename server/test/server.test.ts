@@ -139,7 +139,7 @@ describe("IntervalsClient", () => {
 });
 
 describe("jobs", () => {
-  function deps(store: MemoryStore, acts: { id: string; start_date_local: string; type: string }[], watts: number[]): Deps {
+  function deps(store: MemoryStore, acts: { id: string; start_date_local: string; type: string; moving_time?: number; elapsed_time?: number; icu_rpe?: number }[], watts: number[]): Deps {
     const intervals = {
       activities: async () => acts,
       streams: async () => ({ watts, heartrate: [] }),
@@ -160,6 +160,31 @@ describe("jobs", () => {
     await handlers["poll-activities"]!({ id: 0, kind: "poll-activities", payload: {}, status: "running", attempts: 1, runAfter: 0 }, d);
     await handlers["poll-activities"]!({ id: 0, kind: "poll-activities", payload: {}, status: "running", attempts: 1, runAfter: 0 }, d);
     expect((await store.jobs()).filter((j) => j.kind === "analyse")).toHaveLength(1);
+  });
+
+  it("poll keeps gym sessions and runs (not analysed), with the RPE from Intervals.icu", async () => {
+    const store = new MemoryStore();
+    const acts = [
+      { id: "w1", start_date_local: "2026-11-29T18:00:00", type: "WeightTraining", elapsed_time: 3600, icu_rpe: 7 },
+      { id: "r1", start_date_local: "2026-11-29T07:00:00", type: "Run", moving_time: 2400 },
+    ];
+    const d = deps(store, acts, []);
+    const job = (kind: string) => ({ id: 0, kind, payload: {}, status: "running" as const, attempts: 1, runAfter: 0 });
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    const cross = await store.crossTraining("2026-11-01");
+    expect(cross.map((c) => [c.intervalsId, c.sport, c.minutes, c.rpe])).toEqual([["w1", "WeightTraining", 60, 7], ["r1", "Run", 40, null]]);
+    expect((await store.jobs()).filter((j) => j.kind === "analyse")).toHaveLength(0);
+  });
+
+  it("one evening reminder to rate today's ride or gym session", async () => {
+    const store = new MemoryStore();
+    const sent: string[] = [];
+    const evening = Date.parse(`${TODAY}T20:30:00Z`);
+    const job = (kind: string) => ({ id: 0, kind, payload: {}, status: "running" as const, attempts: 1, runAfter: 0 });
+    const d = { ...deps(store, [{ id: "w2", start_date_local: `${TODAY}T07:00:00`, type: "WeightTraining", moving_time: 3000 }], []), now: () => evening, notify: { send: async (n: { title: string }) => { sent.push(n.title); } } } as unknown as Deps;
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    await handlers["poll-activities"]!(job("poll-activities"), d);
+    expect(sent).toEqual(["How hard did it feel?"]);
   });
 
   it("analyse stores facts against the planned session and queues a debrief", async () => {
@@ -742,5 +767,23 @@ describe("nightly fill when the days already planned have stopped passing the ru
     const last = store.changeLog.at(-1)!;
     expect(last.rule).toBe("this week's rides changed its balance");
     expect(validate(last.after.filter((x) => x.status === "planned"), ctx()).ok).toBe(true);
+  });
+});
+
+describe("rider inputs", () => {
+  it("the app's check-in fills wellness and wins on its day", async () => {
+    const { mergeCheckins } = await import("../src/rider");
+    const merged = mergeCheckins(
+      [{ date: "2026-12-09", hrv: 60, soreness: 1 }, { date: "2026-12-10", hrv: 58, soreness: 1 }],
+      [{ date: "2026-12-10", sleep: 3, soreness: 3, fatigue: 2, stress: null, motivation: 2 }, { date: "2026-12-11", sleep: 1, soreness: 1, fatigue: 1, stress: 1, motivation: 1 }],
+    );
+    expect(merged.map((w) => w.date)).toEqual(["2026-12-09", "2026-12-10", "2026-12-11"]);
+    expect(merged[1]).toMatchObject({ hrv: 58, soreness: 3, sleepQuality: 3, fatigue: 2, motivation: 2 });
+  });
+
+  it("gym rows from before kinds existed are heavy-legs strength; new rows keep their season", async () => {
+    const { patternOfRow } = await import("../src/rider");
+    expect(patternOfRow({ weekday: 0, date: null, type: "heavy_legs", time: "evening" })).toEqual({ weekday: 0, kind: "strength", legLoad: "heavy", time: "evening" });
+    expect(patternOfRow({ weekday: 2, date: null, type: "other", kind: "run", leg_load: "moderate", time: "morning", minutes: 40, valid_from: "2027-03-01", valid_until: null })).toEqual({ weekday: 2, kind: "run", legLoad: "moderate", time: "morning", minutes: 40, from: "2027-03-01" });
   });
 });

@@ -1,7 +1,8 @@
 import { addDays, blockOf, buildSession, describeWorkout, REPORTED_KINDS, type ReportedKind, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
-import { boltStatus, decideFtp, resendToBolt, type FtpSuggestion, pendingFtp } from "../coachApi";
+import { CheckinCard, OffBikeCard } from "../ui/Checkin";
+import { boltStatus, requestReplan, decideFtp, resendToBolt, type FtpSuggestion, pendingFtp } from "../coachApi";
 import { cue } from "../cue";
 import { type App, dayLabel, sessionName } from "../state";
 import { IconBolt } from "../ui/Icons";
@@ -112,6 +113,9 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
         </div>
       </section>
 
+      {app.auth === "signed_in" && <CheckinCard status={derived.readiness} onSubmit={app.checkIn} />}
+      {app.auth === "signed_in" && <OffBikeCard today={today} onChanged={() => { void requestReplan().then(() => app.watchPlan()).catch(() => undefined); }} />}
+
       {ftpSug && (
         <article className="card arrive" style={{ borderColor: "var(--accent)" }}>
           <span className="inset-label">{ftpSug.source === "test" ? "FTP test result" : "Your FTP looks higher"}</span>
@@ -138,7 +142,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       )}
       {rolledOn && weekNo <= 2 && (
         <div className="banner arrive" role="status" style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ flex: 1 }}>Your 12-week block has finished, so a new {goalName(settings.plan.goal)} block has started. Check your FTP and choose your next goal.</span>
+          <span style={{ flex: 1 }}>Your block has finished, so a new {goalName(settings.plan.goal)} block has started. Check your FTP and choose your next goal.</span>
           <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); go("plan"); }}>Plan setup</button>
         </div>
       )}

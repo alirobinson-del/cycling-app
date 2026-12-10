@@ -57,6 +57,16 @@ export interface LevelEntry {
   rpe?: number;
 }
 
+export interface CrossTrainingActivity {
+  intervalsId: string;
+  date: string;
+  startLocal?: string;
+  sport: string;
+  minutes: number;
+  load: number | null;
+  rpe?: number | null;
+}
+
 export interface StoredActivity {
   intervalsId: string;
   date: string;
@@ -84,6 +94,10 @@ export interface Store {
   getCursor(name: string): Promise<string | null>;
   setCursor(name: string, value: string): Promise<void>;
   saveActivity(a: StoredActivity): Promise<boolean>; // false if already known
+  /** A non-bike session (gym, run...) Intervals.icu synced; true if new. Keeps the rider's RPE and tag. */
+  saveCrossTraining(a: CrossTrainingActivity): Promise<boolean>;
+  /** Non-bike sessions on or after a date. */
+  crossTraining(since: string): Promise<CrossTrainingActivity[]>;
   /** Update the commute flag; true if it changed. */
   setCommute(activityId: string, commute: boolean): Promise<boolean>;
   saveAnalysis(activityId: string, plannedExternalId: string | null, facts: RideFacts): Promise<void>;
@@ -190,6 +204,15 @@ export class MemoryStore implements Store {
   }
   async setCursor(name: string, value: string) {
     this.cursors.set(name, value);
+  }
+  cross = new Map<string, CrossTrainingActivity>();
+  async saveCrossTraining(a: CrossTrainingActivity) {
+    const had = this.cross.get(a.intervalsId);
+    this.cross.set(a.intervalsId, { ...a, rpe: had?.rpe ?? a.rpe ?? null });
+    return !had;
+  }
+  async crossTraining(since: string) {
+    return [...this.cross.values()].filter((c) => c.date >= since);
   }
   async saveActivity(a: StoredActivity) {
     if (this.activities.has(a.intervalsId)) return false;

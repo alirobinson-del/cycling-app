@@ -120,6 +120,24 @@ describe("validator", () => {
     expect(rules(validate(baseline(), ctx({ gymDays: gym })))).not.toContain(8);
   });
 
+  it("rule 8: moderate leg load (a run, maintenance strength) only limits a morning session and next-day sprints", () => {
+    // baseline has Tue 4×8 and Sun VO2: a moderate Monday evening run changes nothing.
+    const run = (time: "morning" | "evening", date = MON) => [{ date, type: "other" as const, kind: "run" as const, legLoad: "moderate" as const, time }];
+    expect(rules(validate(baseline(), ctx({ gymDays: run("evening") })))).not.toContain(8);
+    // A morning run on the 4×8 day makes the ride easy.
+    expect(rules(validate(baseline(), ctx({ gymDays: run("morning", TUE) })))).toContain(8);
+    // Sprints the day after a moderate session are out; two days after is fine.
+    expect(rules(validate([s(TUE, "sprints-short"), s(SAT, "long-ride", { minutes: 210 })], ctx({ gymDays: run("evening") })))).toContain(8);
+    expect(rules(validate([s(WED, "sprints-short"), s(SAT, "long-ride", { minutes: 210 })], ctx({ gymDays: run("evening") })))).not.toContain(8);
+  });
+
+  it("rule 8: a heavy run counts like heavy-legs gym, and a light swim like nothing", () => {
+    const long = [{ date: MON, type: "other" as const, kind: "run" as const, legLoad: "heavy" as const, time: "evening" as const }];
+    expect(rules(validate(baseline(), ctx({ gymDays: long })))).toContain(8);
+    const swim = [{ date: MON, type: "other" as const, kind: "swim" as const, legLoad: "light" as const, time: "morning" as const }];
+    expect(rules(validate(baseline(), ctx({ gymDays: swim })))).not.toContain(8);
+  });
+
   it("rule 2: no added load when form is below −30", () => {
     expect(rules(validate(baseline(), ctx({ atl: 140 })))).toContain(2);
   });
