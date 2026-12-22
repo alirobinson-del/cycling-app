@@ -10,6 +10,8 @@ import {
   type Levels,
   LIBRARY_BY_ID,
   planHorizon,
+  activeFlag,
+  type HealthFlag,
   type PlannedSessionInput,
   range,
   sameParams,
@@ -24,7 +26,7 @@ import {
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CheckinField, planStatus, readinessStatus, type ReadinessStatus, submitCheckin, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
-import { currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, setIndoorDay, supabase } from "./remote";
+import { loadHealthFlags, currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, setIndoorDay, supabase } from "./remote";
 
 export interface PlanSettings {
   goal: GoalType;
@@ -75,8 +77,9 @@ export function todayLocal(): string {
 
 function defaults(): Settings {
   return {
-    ftp: 390, // from Intervals.icu, 25 Nov 2026
-    weightKg: 90,
+    // Starting points for a new rider; Today asks them to confirm.
+    ftp: 200,
+    weightKg: 75,
     maxHr: 179,
     sound: true,
     week: [75, 90, 90, 90, 60, 240, 180],
@@ -118,7 +121,7 @@ export interface Derived {
 
 type ServerPlan = NonNullable<Awaited<ReturnType<typeof loadPlanned>>>;
 
-function derive(s: Settings, server: ServerPlan, readiness: ReadinessStatus | null): Derived {
+function derive(s: Settings, server: ServerPlan, readiness: ReadinessStatus | null, healthFlags: HealthFlag[]): Derived {
   const today = todayLocal();
   let skeleton: SkeletonWeek[];
   // The same cadence as the server: the readiness the last plan run saw sets when the unload falls.
@@ -134,10 +137,11 @@ function derive(s: Settings, server: ServerPlan, readiness: ReadinessStatus | nu
   const availability = Object.fromEntries(span.map((d) => [d, s.dayMinutes[d] ?? s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
   const gymDays = expandPatterns(s.gym, span);
   skeleton = fitToAvailability(skeleton, availability);
-  const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags: [], history: [], ctl: 60, atl: 60, indoorDays: (s.indoorDays ?? []).filter((d) => d >= today) };
+  const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags, history: [], ctl: 60, atl: 60, indoorDays: (s.indoorDays ?? []).filter((d) => d >= today) };
 
   const base = planHorizon({ today, goal: s.plan.goal, skeleton, ctx });
-  if (server.length > 0) {
+  // While the rider is off, the server's plan is an empty one.
+  if (server.length > 0 || activeFlag(healthFlags)) {
     const horizon = base.days.map((d) => ({ ...d, sessions: server.filter((x) => x.date === d.date).map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason })) }));
     const r = validate(horizon.flatMap((d) => d.sessions), ctx);
     return { today, skeleton, ctx, horizon, fails: r.findings.filter((f) => f.severity === "fail").map((f) => f.message), currentWeek: skeleton.find((w) => w.start === weekStart(today)), fromServer: true };
@@ -237,7 +241,9 @@ export function useApp() {
           // Days in the next three whose usual time changed are re-designed, not held steady.
           const dow = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7;
           const soon = range(todayLocal(), 3).filter((d) => settings.dayMinutes[d] === undefined && prev.week[dow(d)] !== settings.week[dow(d)]);
-          await requestReplan(soon);
+          // A new goal, block or race is worth designing afresh; time and gym changes go by rule.
+          const design = changed("events") || prev.plan.goal !== settings.plan.goal || prev.plan.start !== settings.plan.start || prev.plan.eventDate !== settings.plan.eventDate;
+          await requestReplan(soon, design);
           watchPlanRef.current();
         } catch {
           // The evening update will pick the change up.
@@ -249,6 +255,7 @@ export function useApp() {
     return () => clearTimeout(t);
   }, [settings, auth]);
   const [server, setServer] = useState<ServerPlan>([]);
+  const [flags, setFlags] = useState<HealthFlag[]>([]);
   const [readiness, setReadiness] = useState<ReadinessStatus | null>(null);
   const [levels, setLevels] = useState<Levels>(DEFAULT_LEVELS);
   // Whether `levels` are the rider's own yet (not the placeholder defaults): difficulty calls wait for them.
@@ -258,8 +265,22 @@ export function useApp() {
     void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then((p) => p && setServer(p));
     void loadLevels().then((l) => { if (l) { setLevels(l); setLevelsReady(true); } });
     void readinessStatus().then(setReadiness).catch(() => undefined);
+    void loadHealthFlags().then(setFlags).catch(() => undefined);
   }, [auth]);
   refreshPlanRef.current = refreshPlan;
+  /** Everything again from the server, settings included (a return to training moves the block). */
+  const reload = useCallback(async () => {
+    if (auth !== "signed_in") return;
+    const remote = await loadSettings(load()).catch(() => null);
+    if (remote) {
+      saved.current = remote;
+      setSettings(remote);
+    }
+    const [f, p] = await Promise.all([loadHealthFlags(), loadPlanned(todayLocal(), addDays(todayLocal(), 13))]);
+    setFlags(f);
+    if (p) setServer(p);
+    refreshPlan();
+  }, [auth, refreshPlan]);
   // After a re-plan request: poll the server until no re-plan is queued or running (so it stops
   // even when nothing moved, or the job failed), then load the plan. Gives up after three minutes.
   const [replanning, setReplanning] = useState(false);
@@ -287,7 +308,7 @@ export function useApp() {
     window.addEventListener("focus", refreshPlan);
     return () => window.removeEventListener("focus", refreshPlan);
   }, [auth, refreshPlan]);
-  const derived = useMemo(() => ({ ...derive(settings, server, readiness), readiness }), [settings, server, readiness]);
+  const derived = useMemo(() => ({ ...derive(settings, server, readiness, flags), readiness }), [settings, server, readiness, flags]);
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
   /** Swap a day's ride (or make it rest). Validated locally first; on the live plan it goes through the server's commit path. */
@@ -410,7 +431,7 @@ export function useApp() {
       return e instanceof Error ? e.message : "Couldn't reach the server.";
     }
   }, [watchPlan]);
-  return { settings, update, derived, trySwap, editDay, reportRide, levels, levelsReady, auth, setAuth, syncError, refreshPlan, replanning, watchPlan, checkIn };
+  return { settings, update, derived, trySwap, editDay, reportRide, levels, levelsReady, auth, setAuth, syncError, refreshPlan, reload, replanning, watchPlan, checkIn };
 }
 
 export type App = ReturnType<typeof useApp>;

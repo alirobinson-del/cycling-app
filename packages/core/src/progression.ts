@@ -117,7 +117,10 @@ export function nextLevel(current: number, sessionLvl: number, sys: System, o: L
   } else if (score >= 60 && !tooHard) {
     // Partly done (e.g. a rep skipped): hold. Only a clean session moves the level up.
   } else {
-    next = Math.min(current, sessionLvl) - 0.5;
+    // Endurance and tempo ride on time, not on a limit reached: a short or missed easy ride costs
+    // half a level. A failed key session can cost more, as it says what the rider can hold, but
+    // never more than one level a session.
+    next = sys === "endurance" || sys === "tempo" ? current - 0.5 : Math.max(current - 1, Math.min(current, sessionLvl) - 0.5);
   }
   return Math.round(Math.min(10, Math.max(1, next)) * 10) / 10;
 }

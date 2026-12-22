@@ -35,8 +35,9 @@ export class AnthropicPlannerLlm implements PlannerLlm {
     const res = await this.client.beta.messages.create({
       model: this.model,
       max_tokens: 16000,
-      // Stable prefix: the system prompt (persona, rules, session library) is cached.
-      system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
+      // Not cached: planning calls are a week apart, so a cache write (25% dearer than plain input)
+      // would never be read back.
+      system,
       messages: turns as Anthropic.Beta.Messages.BetaMessageParam[],
       output_config: { effort: opts.effort, format: { type: "json_schema", schema: opts.schema as Record<string, unknown> } },
       ...(this.serverFallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {}),

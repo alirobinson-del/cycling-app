@@ -1,6 +1,6 @@
 import { addDays, buildSkeleton, LIBRARY_BY_ID, range, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
-import { fillReason, type LlmReply, type LlmTurn, planWithClaude, type PlannerLlm, type PlanRequest } from "../src/planner-ai";
+import { fillReason, type LlmReply, type LlmTurn, planWithClaude, planWithRules, type PlannerLlm, SYSTEM_PROMPT, userMessage, type PlanRequest } from "../src/planner-ai";
 import { type Deps, RIDER_SWAP_REASON, runOne } from "../src/jobs";
 import { commitPlanChange } from "../src/commit";
 import { MemoryStore } from "../src/store";
@@ -63,15 +63,38 @@ describe("planWithClaude", () => {
     expect(tue.reason).toBe("Week 1 of 15; keeps you fresh at form -2.");
   });
 
-  it("sends validator failures back and accepts the corrected plan", async () => {
+  it("mends a small fault itself instead of paying for a second answer", async () => {
     const bad = goodDays().map((d, i) => (i === 2 ? { ...d, session: "vo2-5x4", params: [] } : d)); // key on Wed after key on Tue
     const llm = new FakeLlm([json(bad), json(goodDays())]);
     const out = await planWithClaude(llm, req());
     expect(out.source).toBe("claude");
+    expect(out.attempts).toBe(1);
+    expect(llm.calls).toHaveLength(1);
+    expect(out.validation.ok).toBe(true);
+  });
+
+  it("sends a plan that needs more than mending back, and accepts the corrected one", async () => {
+    const bad = goodDays().map((d) => ({ ...d, session: "vo2-5x4", params: [] }));
+    const llm = new FakeLlm([json(bad), json(goodDays())]);
+    const out = await planWithClaude(llm, req());
+    expect(out.source).toBe("claude");
     expect(out.attempts).toBe(2);
-    const feedback = llm.calls[1]!.at(-1)!.content as string;
-    expect(feedback).toContain("Rule 7");
+    expect(llm.calls[1]!.at(-1)!.content as string).toContain("Rule 7");
     expect(llm.calls[1]![1]!.role).toBe("assistant"); // previous answer passed back unchanged
+  });
+
+  it("discards an answer that didn't match the format", async () => {
+    const out = await planWithClaude(new FakeLlm([{ stop: "schema_enforcement_failed" }]), req());
+    expect(out).toMatchObject({ source: "default", why: "Claude's answer didn't match the format" });
+    expect(out.validation.ok).toBe(true);
+  });
+
+  it("the message is compact and carries the fitness model beside form", () => {
+    const msg = userMessage(req({ fitness: { ftp: { value: 380, direction: "up" }, direction: "holding", durability: { pct: 87 } } as unknown as NonNullable<PlanRequest["fitness"]> }), [TODAY]);
+    expect(msg).not.toContain("\n");
+    expect(JSON.parse(msg)).toMatchObject({ form: -2, fitness_model: { durability_pct: 87 }, dates_to_plan: [TODAY] });
+    expect(msg.length).toBeLessThan(2500);
+    expect(SYSTEM_PROMPT.length).toBeLessThan(9000);
   });
 
   it("an invented number in a reason is replaced with the session's standard purpose, without a retry", async () => {
@@ -178,7 +201,8 @@ describe("long-term rules and a steady next two days", () => {
     // The re-plan's answer would change every day.
     const other = goodDays().map((d) => (d.session === "rest" ? d : { ...d, session: "recovery-spin", params: [{ name: "minutes", value: 45 }] }));
     const llm = new FakeLlm([json(other)]);
-    await store.enqueue("plan-horizon", { full: true });
+    await store.setCursor("claude_design", addDays(TODAY, -1)); // the first plan was made yesterday
+    await store.enqueue("plan-horizon", { full: true, design: true });
     await runOne(deps(store, llm));
     const sent = JSON.parse(llm.calls[0]![0]!.content as string);
     expect(sent.dates_to_plan).not.toContain(addDays(TODAY, 1));
@@ -231,13 +255,13 @@ describe("adapt triggers in the nightly job", () => {
   }
   const key = (date: string) => ({ date, slot: "morning" as const, libraryId: "threshold-3x12", params: { reps: 2 }, reason: "", externalId: `coach-${date}-morning`, horizonState: "committed" as const, isKey: true, status: "planned" as const });
 
-  it("the 20:00 run reviews today's ride: a failed attempt re-plans tomorrow tonight", async () => {
-    const { store, llm } = await evening(async (s) => {
+  it("the 20:00 run reviews today's ride: a failed attempt goes back in the week, by rule", async () => {
+    const { store } = await evening(async (s) => {
       await s.replaceSessions(TODAY, TODAY, [key(TODAY)]);
       s.ridesOn = async (date) => (date === TODAY ? [{ id: "r1", executionScore: 40 }] : []);
     });
-    const sent = JSON.parse(llm.calls[0]![0]!.content as string);
-    expect(sent.required_sessions).toEqual([expect.objectContaining({ libraryId: "threshold-3x12", reason: expect.stringContaining("Today's attempt") })]);
+    const back = (await store.sessionsBetween(addDays(TODAY, 1), addDays(TODAY, 7))).find((x) => x.libraryId === "threshold-3x12");
+    expect(back?.reason).toContain("Today's attempt");
     expect((await store.changes()).at(-1)!.rule).toBe("failed key session");
   });
 
@@ -279,28 +303,78 @@ describe("rebalance after a swap", () => {
     return { store, llm, sent, job: (await store.jobs()).filter((j) => j.kind === "rebalance").at(-1)! };
   }
 
-  it("puts a dropped key session back later in the week, commits it automatically and says what moved", async () => {
-    const answer = goodDays().map((x) => (x.date === addDays(TODAY, 2) ? { ...x, session: "threshold-3x12", params: [{ name: "reps", value: 2 }] } : x));
-    const { store, llm, sent, job } = await setup(answer);
+  it("puts a dropped key session back later in the week, by rule, and says what moved", async () => {
+    const { store, llm, sent, job } = await setup(null);
     expect(job.status).toBe("done");
-    const msg = JSON.parse(llm.calls[0]![0]!.content as string);
-    expect(msg.required_sessions).toEqual([expect.objectContaining({ libraryId: "threshold-3x12" })]);
-    expect(msg.situation).toContain("swapped");
-    expect(msg.dates_to_plan).toEqual(range(addDays(TODAY, 2), 6)); // the six days after the swap, not the swapped day
-    expect((await store.sessionsBetween(addDays(TODAY, 2), addDays(TODAY, 2)))[0]!.libraryId).toBe("threshold-3x12");
+    expect(llm.calls).toHaveLength(0); // no AI call
+    const week = await store.sessionsBetween(addDays(TODAY, 2), addDays(TODAY, 6));
+    expect(week.filter((x) => x.status === "planned" && x.libraryId === "threshold-3x12")).toHaveLength(1);
     expect((await store.sessionsBetween(addDays(TODAY, 1), addDays(TODAY, 1)))[0]!.libraryId).toBe("z2-endurance"); // the rider's choice stands
     const change = (await store.changes()).at(-1)!;
-    expect(change.approvedBy).toBe("auto_rule");
-    expect(change.rule).toBe("rebalance after swap");
+    expect(change).toMatchObject({ approvedBy: "auto_rule", rule: "rebalance after swap" });
     expect(sent.at(-1)!.title).toBe("Week rebalanced");
-    expect(sent.at(-1)!.body).toMatch(/^Wed: [A-Za-z ]+ to Threshold 3 × 12/);
-    expect(sent.at(-1)!.body).not.toMatch(/30-second sprints to 30-second sprints/); // a re-sized dose with the same name isn't a move
+    expect(sent.at(-1)!.body).toMatch(/to Threshold 3 × 12/);
+  });
+});
+
+describe("when Claude is called", () => {
+  const swappedDay = (date: string) => addDays(date, 0);
+  async function planned(today = TODAY, nightly = false) {
+    const store = new MemoryStore();
+    const seed = planWithRules(req());
+    let day = today;
+    const llm = new FakeLlm([json(goodDays())]);
+    const d: Deps = {
+      store,
+      intervals: {} as IntervalsClient,
+      writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"],
+      rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: (t?: string) => ({ ...ctx(), today: t ?? day }) }) as never,
+      today: () => day,
+      now: () => 0,
+      llm,
+    };
+    const r = await commitPlanChange(store, d.writer, { plan: seed.plan, from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "seed", approvedBy: "planner" });
+    expect(r.ok).toBe(true);
+    await store.setCursor("horizon_end", addDays(TODAY, 13));
+    const run = async (payload: Record<string, unknown>, on = today) => {
+      day = swappedDay(on);
+      await store.enqueue("plan-horizon", payload);
+      while (await runOne(d));
+      expect((await store.jobs()).filter((j) => j.kind === "plan-horizon").at(-1)!.status).toBe("done");
+    };
+    if (nightly) await run({ review: today });
+    return { store, llm, run };
+  }
+
+  it("designs next week once, on Monday evening, leaving this week alone", async () => {
+    const { store, llm, run } = await planned();
+    const thisWeek = JSON.stringify((await store.sessionsBetween(TODAY, addDays(TODAY, 6))).map((x) => `${x.date} ${x.libraryId}`).sort());
+    await run({ review: TODAY });
+    expect(llm.calls).toHaveLength(1);
+    expect(JSON.parse(llm.calls[0]![0]!.content as string).dates_to_plan).toEqual(range(addDays(TODAY, 7), 7));
+    expect(JSON.stringify((await store.sessionsBetween(TODAY, addDays(TODAY, 6))).map((x) => `${x.date} ${x.libraryId}`).sort())).toBe(thisWeek);
+    expect(await store.getCursor("claude_week")).toBe(addDays(TODAY, 7));
+    await run({ review: TODAY });
+    await run({ review: addDays(TODAY, 1) }, addDays(TODAY, 1));
+    expect(llm.calls).toHaveLength(1);
   });
 
-  it("changes nothing if Claude is unavailable, rather than undoing the swap with a standard week", async () => {
-    const { store, sent } = await setup(null);
-    expect((await store.changes()).at(-1)!.reason).toBe("swap");
-    expect(sent).toEqual([]);
+  it("fills the new day on other nights by rule", async () => {
+    const { store, llm, run } = await planned();
+    await store.setCursor("claude_week", addDays(TODAY, 7));
+    await run({ review: addDays(TODAY, 3) }, addDays(TODAY, 3));
+    expect(llm.calls).toHaveLength(0);
+    expect(await store.getCursor("horizon_end")).toBe(addDays(TODAY, 16));
+  });
+
+  it("a change of hours or gym re-plans by rule; a changed goal calls Claude at most once a day", async () => {
+    const { llm, run } = await planned();
+    await run({ full: true });
+    expect(llm.calls).toHaveLength(0);
+    await run({ full: true, design: true });
+    expect(llm.calls).toHaveLength(1);
+    await run({ full: true, design: true });
+    expect(llm.calls).toHaveLength(1);
   });
 });
 
@@ -347,7 +421,7 @@ describe("regression 28 Nov: a full re-plan dropped the rider's Sunday choice", 
     await store.replaceSessions(TODAY, addDays(TODAY, 13), [{ date: sun, slot: "morning", libraryId: "z2-sprint-touches", params: { minutes: 90 }, reason: RIDER_SWAP_REASON, externalId: `coach-${sun}-morning`, horizonState: "committed", isKey: false, status: "planned" }]);
     const llm = new FakeLlm([json(goodDays())]);
     const d: Deps = { store, intervals: {} as IntervalsClient, writer: { upsertEvents: async (e: IntervalsEvent[]) => e.map((x, i) => ({ ...x, id: i + 1 })), deleteEvent: async () => undefined } as unknown as Deps["writer"], rider: async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: () => ctx() }), today: () => TODAY, now: () => 0, llm };
-    await store.enqueue("plan-horizon", { full: true });
+    await store.enqueue("plan-horizon", { full: true, design: true });
     await runOne(d);
     const msg = JSON.parse(llm.calls[0]![0]!.content as string);
     expect(msg.dates_to_plan).not.toContain(sun);

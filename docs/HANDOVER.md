@@ -57,6 +57,8 @@ Branch: `claude/cycling-training-app-design-9ekyj2`. Read `docs/decisions.md`, t
 
 - **Live since 26 Nov.** Supabase is managed from this environment through a personal access token saved for `api.supabase.com`: SQL through `/v1/projects/{ref}/database/query`, deploys through `/v1/projects/{ref}/functions/deploy?slug=...`. The cron secret is in Vault and in the function secrets. Remaining for Ali: Vercel and Supabase URL config (`docs/DEPLOY.md` steps 4–6).
 
+- 22 Dec 2026: AI calls cut to one a week plus goal changes, graded return from illness or injury (chat card and Today), FTP checks, fairer scoring, weekly review, simpler Today and Plan. See the last three sections of `docs/decisions.md`. Anything above that says Claude plans nightly or gets 2 retries is superseded.
+
 ## Next steps, in order
 1. Supabase project `cycling-coach` is in Ali's new **free** organisation (eu-west-2). Find it with `list_organizations` / `list_projects`, and wait for `ACTIVE_HEALTHY`.
    - Do **not** create projects in "alirobinson-del's Org", which is on the Pro plan and billed.

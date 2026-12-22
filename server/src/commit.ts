@@ -24,6 +24,9 @@ import type { PlanChange, Store, StoredSession } from "./store";
 
 export const COMMITTED_DAYS = 7;
 const DROPPED: PlannedSessionInput["libraryId"] = "recovery-spin";
+/** What a dropped day says while the rider is ill or injured: rest, with no ride suggested. (The
+ * event is overwritten rather than deleted, because a deletion doesn't reach the Bolt.) */
+const RESTING = "You're off until you say you're ready, so there's nothing to ride. Tell the coach when you are.";
 
 export interface CommitInput {
   /** The full desired plan for [from, to]. Days with no session are rest days. */
@@ -74,8 +77,8 @@ function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): Inter
     type: s.indoor ? "VirtualRide" : "Ride",
     start_date_local: startLocal(s.date),
     // A day that became rest is named as such, so it's never mistaken for a planned session.
-    name: s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params),
-    description: `${s.indoor ? "Indoors on the trainer: ride it in ERG.\n\n" : ""}${brief}${text}\n${s.reason}${ftpNote}`.trim(),
+    name: s.reason === RESTING ? "Rest: nothing to ride" : s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params),
+    description: s.reason === RESTING ? `${text}\n${RESTING}`.trim() : `${s.indoor ? "Indoors on the trainer: ride it in ERG.\n\n" : ""}${brief}${text}\n${s.reason}${ftpNote}`.trim(),
     external_id: s.externalId,
     moving_time: durationS(w),
     icu_training_load: Math.round(estimateTss(w)),
@@ -139,7 +142,7 @@ export async function commitPlanChange(store: Store, writer: Pick<IntervalsWrite
     if (b.date < ctx.today || b.date > lastCommitted) continue;
     if (after.some((a) => a.externalId === b.externalId)) continue;
     if (b.intervalsEventId === undefined) continue; // never reached Intervals.icu
-    after.push({ ...b, libraryId: DROPPED, params: { minutes: 30 }, reason: "Plan changed: this day is now rest. Optional easy spin if you fancy it.", isKey: false, horizonState: "committed", status: "swapped" });
+    after.push({ ...b, libraryId: DROPPED, params: { minutes: 30 }, reason: ctx.healthFlags.some((f) => !f.clearedAt) ? RESTING : "Plan changed: this day is now rest. Optional easy spin if you fancy it.", isKey: false, horizonState: "committed", status: "swapped" });
   }
 
   // 4. Write committed days that changed. Compile everything first so a failure writes nothing.

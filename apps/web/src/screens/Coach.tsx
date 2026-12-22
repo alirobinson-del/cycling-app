@@ -1,3 +1,4 @@
+import { activeFlag } from "@coach/core";
 import { useEffect, useRef, useState } from "react";
 import { acceptCard, type ChatItem, keepCard, loadConversation, pendingProposals, type ProposalCard, sendMessage } from "../coachApi";
 import { cue } from "../cue";
@@ -14,6 +15,8 @@ export function Coach({ app }: { app: App }) {
   const [error, setError] = useState<string | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const online = app.auth === "signed_in";
+  const off = Boolean(activeFlag(app.derived.ctx.healthFlags));
+  const chips = off ? ["I'm ready to start training again", "What will my first week back look like?", "It still hurts"] : CHIPS;
 
   useEffect(() => {
     if (!online) return;
@@ -56,7 +59,8 @@ export function Coach({ app }: { app: App }) {
           return;
         }
         cue("confirm");
-        app.refreshPlan();
+        if (card.kind === "return") await app.reload();
+        else app.refreshPlan();
       } else {
         await keepCard(card.id);
         cue("tick");
@@ -90,9 +94,9 @@ export function Coach({ app }: { app: App }) {
         )}
         {cards.map((c) => (
           <div key={c.id} className="card arrive" style={{ borderColor: c.status === "accepted" ? "var(--ok)" : undefined, transition: "border-color .3s" }}>
-            <span className="inset-label">Proposed change</span>
+            <span className="inset-label">{c.kind === "return" ? "Return to training" : "Proposed change"}</span>
             <span style={{ fontWeight: 600 }}>{c.summary}</span>
-            {c.changes.map((ch) => (
+            {c.changes.slice(0, c.kind === "return" ? 5 : undefined).map((ch) => (
               <div key={ch.date} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 <span className="small">{dayLabel(ch.date, app.derived.today)}</span>
                 <span className="small" style={{ textDecoration: "line-through" }}>{ch.before}</span>
@@ -101,21 +105,21 @@ export function Coach({ app }: { app: App }) {
             ))}
             {c.status === "pending" && (
               <div className="row">
-                <button className="btn primary press" style={{ flex: 1 }} onClick={() => decide(c, true)}>Accept change</button>
-                <button className="btn press" style={{ flex: 1 }} onClick={() => decide(c, false)}>Keep original</button>
+                <button className="btn primary press" style={{ flex: 1 }} onClick={() => decide(c, true)}>{c.kind === "return" ? "Start my return" : "Accept change"}</button>
+                <button className="btn press" style={{ flex: 1 }} onClick={() => decide(c, false)}>{c.kind === "return" ? "Not yet" : "Keep original"}</button>
               </div>
             )}
-            {c.status === "accepted" && <div className="row small arrive" role="status" style={{ color: "var(--ok-soft)" }}><IconTick /> Change accepted. It syncs to your Bolt overnight.</div>}
-            {c.status === "kept" && <div className="small" role="status">Original kept.</div>}
+            {c.status === "accepted" && <div className="row small arrive" role="status" style={{ color: "var(--ok-soft)" }}><IconTick /> {c.kind === "return" ? "Your return has started." : "Change accepted."} Open the Wahoo app to sync it to your Bolt.</div>}
+            {c.status === "kept" && <div className="small" role="status">{c.kind === "return" ? "Nothing changed. Tell me when you're ready." : "Original kept."}</div>}
             {c.status === "stale" && <div className="small" role="status" style={{ color: "var(--warn)" }}>The plan changed since this was proposed. Ask the coach again.</div>}
           </div>
         ))}
         {error && <div className="warn-text" role="alert">{error}</div>}
         <div ref={end} />
       </main>
-      <div className="row" style={{ padding: "8px 16px 4px", flexWrap: "wrap", flexShrink: 0 }}>
-        {CHIPS.map((c) => (
-          <button key={c} className="chip press" style={{ minHeight: 36, padding: "0 12px", fontSize: 13 }} disabled={!online || busy} onClick={() => setDraft(c)}>{c}</button>
+      <div className="chip-row">
+        {chips.map((c) => (
+          <button key={c} className="chip press" style={{ minHeight: 40, padding: "0 14px", fontSize: 13 }} disabled={!online || busy} onClick={() => setDraft(c)}>{c}</button>
         ))}
       </div>
       <form className="row" style={{ padding: "8px 16px 12px", flexShrink: 0 }} onSubmit={(e) => { e.preventDefault(); void send(draft); }}>

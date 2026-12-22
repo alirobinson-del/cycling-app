@@ -1,7 +1,7 @@
 // Supabase connection: sign-in and saving the rider's settings (spec 5). RLS limits every
 // query to the signed-in rider. Planned sessions are read-only here: the server writes them.
 
-import { clampParams } from "@coach/core";
+import { type HealthFlag, clampParams } from "@coach/core";
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import type { Settings } from "./state";
 
@@ -227,29 +227,21 @@ export async function saveRpe(activityId: string, value: number): Promise<string
   return error ? error.message : null;
 }
 
-export interface HealthFlagRow {
-  id: number;
-  kind: "ill" | "injured" | "pain";
-  started_at: string;
-}
+export type HealthKind = HealthFlag["kind"];
 
-export async function activeHealthFlags(): Promise<HealthFlagRow[]> {
+/** Active flags, and those cleared recently enough for a graded return to still be running. */
+export async function loadHealthFlags(): Promise<HealthFlag[]> {
   if (!supabase) return [];
-  const { data } = await supabase.from("health_flags").select("id, kind, started_at").is("cleared_at", null);
-  return (data as HealthFlagRow[] | null) ?? [];
+  const since = new Date(Date.now() - 35 * 86_400_000).toISOString().slice(0, 10);
+  const { data } = await supabase.from("health_flags").select("kind, started_at, cleared_at").or(`cleared_at.is.null,cleared_at.gte.${since}`);
+  return (data ?? []).map((f) => ({ kind: f.kind as HealthKind, startedAt: f.started_at as string, ...(f.cleared_at ? { clearedAt: f.cleared_at as string } : {}) }));
 }
 
-export async function flagHealth(kind: HealthFlagRow["kind"], date: string): Promise<string | null> {
+export async function flagHealth(kind: HealthKind, date: string): Promise<string | null> {
   if (!supabase) return "Sign in first.";
   const { data: u } = await supabase.auth.getUser();
   if (!u.user) return "Not signed in";
   const { error } = await supabase.from("health_flags").insert({ user_id: u.user.id, kind, started_at: date });
-  return error ? error.message : null;
-}
-
-export async function clearHealth(date: string): Promise<string | null> {
-  if (!supabase) return null;
-  const { error } = await supabase.from("health_flags").update({ cleared_at: date }).is("cleared_at", null);
   return error ? error.message : null;
 }
 

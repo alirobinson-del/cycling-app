@@ -57,3 +57,25 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - Tapers are counted in days back from the A race, not in whole weeks: 9 days for FTP, 10-mile TT and short climbs, 11 for the 25-mile TT, 12 for long climbs, 14 for the 50-mile TT, and 10 for sprint and road racing. Days left over after whole taper weeks start the taper part-way through the last loading week ("taper starts Tue"), riding at the taper's share of the time. Blocks under 6 weeks get no whole taper week, and blocks under 12 weeks get at most one.
 - B races get a 3-day mini-taper: easy riding only, at most 70% of the time, and openers the day before (rule 15). A second A race gets 5 days at 60%. A C race changes nothing around it, but it counts as that day's key session.
 - Blocks that roll on after the rider's block rotate their emphasis: extensive threshold, then VO2, then intensive threshold. Base weeks keep the goal's own keys. FTP and long-climb goals rotate both keys. TT goals keep race-pace Key B and rotate Key A. Short-climb and sprint goals keep their own block shape.
+
+## Less AI, same plan quality (22 Dec 2026)
+
+- Planning was about 99% of the AI spend, and most of it was a nightly call that chose one draft day. The rules already dosed, spaced and checked every session, so the routine work is now done by code: the nightly fill, missed or failed key sessions, readiness changes, swaps, time and gym changes, illness and the return from it (`packages/core/src/repair.ts`, `planWithRules` in `server/src/planner-ai.ts`).
+- Claude is called for judgement only: once a week (Monday evening, retried to Wednesday if it fails) to design the whole of next week, for an empty plan, and when the goal, block or a race changes (at most once a day). Never while off or easing back. If it fails, the rules plan stands.
+- The planner prompt is about a sixth of its old length: compact JSON, weekly history, no citations, no dosing detail. It isn't cached, since calls a week apart never read the cache back. One retry instead of two, and small faults are mended by code first.
+- Chat replays the words of the last 12 turns, not old tool results. Debriefs call Haiku only for planned sessions, never while off or returning.
+- Models stay as they are. Changing one needs evidence that it plans better, and that costs money to gather.
+
+## Off sick or injured, and coming back (22 Dec 2026)
+
+- An active flag means rest: nothing planned, nothing scored, no level lost, no nagging.
+- Clearing it starts a graded return (`packages/core/src/returning.ts`, validator rule 17). Length depends on days off: 3-6 days, one week; 7-13, two; 14-27, three; 28 or more, four. Easy riding first, then one controlled threshold session held below the old level, then two. Volume is a share of a normal week in the block, not of free time. The shares are coaching practice (weak evidence), set to be cautious.
+- The block moves on by the weeks lost. A race date never moves.
+- Only the rider starts the return: through chat (the coach asks about medical clearance after a head injury, fracture, surgery, chest symptoms or fever, then shows a card to accept) or "I'm ready to ride" on Today. The app never says anyone is fit to ride.
+- An FTP check is booked in place of one key session when recent riding can't say what FTP is, at least 28 days after the last, never while off or returning.
+- Untracked hours set a starting fitness that moves with real riding from the first synced ride, instead of a fixed floor.
+
+## Scoring and the weekly review (22 Dec 2026)
+
+- A short or missed endurance or tempo ride costs half a level. A failed key session costs at most one. Extra easy time is penalised less than riding harder. Easy rides carry a power cap in the workout notes.
+- Sunday evening's review (`packages/core/src/review.ts`) is worked out by rule: what happened, what it means, and at most one change, which goes through the normal swap when accepted.

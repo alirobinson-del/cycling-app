@@ -9,6 +9,7 @@ import { KEY_MAX_BY_TYPE, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
 import { type GymDay, type HealthFlag, legLoadOf, type Params, type Slot, type TrainingEvent, type WeekType } from "./types";
 import { compileChecked, WorkoutError } from "./workout";
 import { OUTDOOR_ONLY, taperWindows } from "./taper";
+import { returnRamp, stageMinutes } from "./returning";
 
 export interface PlannedSessionInput {
   date: string;
@@ -243,6 +244,24 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     for (const d of span) if ((days.get(d)?.keys ?? 0) > 0) fail(12, "Health flag active: no key sessions until cleared", d);
     if (plannedWeekTss > lastWeekTss + 1) fail(12, `Health flag active: planned load ${Math.round(plannedWeekTss)} exceeds last week's ${Math.round(lastWeekTss)}`);
   }
+
+  // Rule 17: the graded return after a cleared flag (returning.ts): each seven-day stage has its own
+  // key sessions, longest ride and riding time. Riding already done in the stage counts.
+  const ramp = returnRamp(ctx.healthFlags, ctx.today);
+  ramp?.stages.forEach((stage, i) => {
+    const sd = range(addDays(ramp.from, i * 7), 7).filter((d) => d >= ctx.today && d <= last);
+    if (!sd.length) return;
+    const all = range(addDays(ramp.from, i * 7), 7);
+    const keys = all.reduce((t, d) => t + keysOn(d), 0);
+    const plannedKey = sd.filter((d) => (days.get(d)?.sessions ?? []).some((s) => LIBRARY_BY_ID[s.libraryId]?.isKey));
+    if (plannedKey.length && keys > stage.keys) fail(17, stage.keys === 0 ? "Easy riding only in the first days back" : `${keys} key sessions in week ${i + 1} of your return (max ${stage.keys})`, plannedKey.at(-1)!);
+    for (const d of sd) for (const s of days.get(d)?.sessions ?? []) if (["vo2", "anaerobic", "sprint"].includes(LIBRARY_BY_ID[s.libraryId]?.energySystem ?? "") && stage.keys < 2) fail(17, "No sprints or VO2 work this early in your return", d);
+    for (const d of sd) if ((days.get(d)?.sessions.length ?? 0) > 0 && days.get(d)!.load.minutes > stage.longest + 1) fail(17, `${Math.round(days.get(d)!.load.minutes)} min is long for week ${i + 1} of your return (max ${stage.longest})`, d);
+    const planned = sd.reduce((t, d) => t + (days.get(d)?.sessions.length ? days.get(d)!.load.minutes : 0), 0);
+    const ridden = all.filter((d) => d < ctx.today).reduce((t, d) => t + (hist.get(d)?.minutes ?? 0), 0);
+    const allowed = Math.max(0, stageMinutes(ramp, i, ctx.skeleton) - ridden);
+    if (planned > allowed + 10) fail(17, `${Math.round(planned)} min left in week ${i + 1} of your return (max ${Math.round(allowed)})`, sd[0]);
+  });
 
   // Rule 2: projected form.
   let ctl = ctx.ctl;

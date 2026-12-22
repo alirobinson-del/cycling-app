@@ -1,6 +1,7 @@
 import { addDays, buildSkeleton, type PlannedSessionInput, range, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
-import { acceptProposal, type ChatLlm, type ChatReply, type CoachDeps, type CoachStore, coachTurn, type Proposal, unmatchedNumbers } from "../src/coach";
+import { textHistory } from "../src/coach-handler";
+import { acceptProposal, type ChatLlm, type ChatMessage, type ChatReply, type CoachDeps, type CoachStore, coachTurn, type Proposal, unmatchedNumbers } from "../src/coach";
 import { commitPlanChange } from "../src/commit";
 import type { IntervalsClient, IntervalsEvent } from "../src/intervals";
 import { MemoryStore } from "../src/store";
@@ -157,5 +158,59 @@ describe("unmatchedNumbers", () => {
   });
   it("ignores dates, clock times and small counts", () => {
     expect(unmatchedNumbers("On 2026-12-01 at 07:30 do 3 reps", [])).toEqual([]);
+  });
+});
+
+describe("return to training through chat", () => {
+  const flagged = () => {
+    const d = deps();
+    const off = [{ kind: "injured" as const, startedAt: addDays(TODAY, -21) }];
+    let cleared = false;
+    const hist = range(addDays(TODAY, -42), 42).map((date) => ({ date, tss: 0, minutes: 0, hadKey: false }));
+    const c = (flags: ValidationContext["healthFlags"]) => () => ({ ...ctx(), healthFlags: flags, history: hist, ctl: 40, atl: 20 });
+    d.rider = async () => ({ ftp: 390, maxHr: 179, goal: "ftp", skeleton: sk, ctx: c(cleared ? off.map((f) => ({ ...f, clearedAt: TODAY })) : off) }) as never;
+    d.returning = { rider: async () => ({ ftp: 390, goal: "ftp", skeleton: sk, ctx: c(off.map((f) => ({ ...f, clearedAt: TODAY }))) }) as never, save: async () => void (cleared = true) };
+    return { d, isCleared: () => cleared };
+  };
+
+  it("shows a card, changes nothing until it's accepted, then starts with an easy week", async () => {
+    const { d, isCleared } = flagged();
+    const llm = new Script([[tool("propose_return", {})], [text("Here's a gradual way back. Accept it when you're happy.")]]);
+    const r = await coachTurn(llm, d, [], "The physio has cleared me. I'm ready to start again.", "ctx");
+    expect(r.proposals).toEqual([1]);
+    expect(isCleared()).toBe(false);
+    expect(d.writes).toHaveLength(0);
+    const a = await acceptProposal(d, 1);
+    expect(a.ok).toBe(true);
+    expect(isCleared()).toBe(true);
+    const week = (await d.store.sessionsBetween(TODAY, addDays(TODAY, 6))).filter((s) => s.status === "planned");
+    expect(week.length).toBeGreaterThanOrEqual(3);
+    expect(week.every((s) => ["z2-endurance", "recovery-spin"].includes(s.libraryId))).toBe(true);
+    expect(week.reduce((t, s) => t + (s.params.minutes ?? 0), 0)).toBeLessThan(400);
+  });
+
+  it("says so when nothing is flagged", async () => {
+    const d = deps();
+    const r = await coachTurn(new Script([[tool("propose_return", {})], [text("You're not marked as injured.")]]), d, [], "I'm better", "ctx");
+    expect(r.proposals).toEqual([]);
+  });
+
+  it("flagging re-plans straight away", async () => {
+    const d = deps();
+    await coachTurn(new Script([[tool("flag_health", { kind: "ill", note: "cold" })], [text("Rest up.")]]), d, [], "I've got a cold", "ctx");
+    expect((await d.store.jobs()).some((j) => j.kind === "plan-horizon")).toBe(true);
+  });
+});
+
+describe("chat history", () => {
+  it("keeps what was said and drops old tool results", () => {
+    const h = textHistory([
+      { role: "user", content: "How's my week?" },
+      { role: "assistant", content: [{ type: "tool_use", id: "a", name: "get_plan", input: {} }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "a", content: "x".repeat(5000) }] },
+      { role: "assistant", content: [{ type: "text", text: "Two hard sessions." }] },
+      { role: "user", content: "unanswered" },
+    ] as ChatMessage[]);
+    expect(h).toEqual([{ role: "user", content: "How's my week?" }, { role: "assistant", content: "Two hard sessions." }]);
   });
 });

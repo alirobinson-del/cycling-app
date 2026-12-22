@@ -1,5 +1,5 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { addDays, assessReadiness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { activeFlag, addDays, daysBetween, assessReadiness, type HealthFlag, returnRamp, shiftedStart, stepFitness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import { type Fitness, expandPatterns, kindOfSport, syncedLegLoad, type TrainingPattern, type WellnessDay } from "@coach/core";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { IntervalsClient } from "./intervals";
@@ -16,7 +16,9 @@ export interface Rider {
   ctx: (today: string) => ValidationContext;
 }
 
-export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string): Promise<Rider> {
+/** `returning`: load the rider as they'd be if they were cleared to train today (flag cleared, block
+ * moved on by the time lost), to plan a return before anything is saved. */
+export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string, opts: { returning?: boolean } = {}): Promise<Rider> {
   const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins, fitnessNow, indoor] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),
@@ -44,7 +46,9 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   // how the last key sessions went. It sets the recovery cadence (green extends the run a week,
   // red brings the unload forward) and turns a key session easy on an amber day.
   const EXPECTED_RPE: Record<string, number> = { threshold: 7, vo2: 8, anaerobic: 9, sprint: 9 };
-  const readiness = assessReadiness({
+  const healthFlags: HealthFlag[] = (flags.data ?? []).map((f) => ({ kind: f.kind, startedAt: f.started_at, ...(f.cleared_at ? { clearedAt: f.cleared_at } : opts.returning ? { clearedAt: today } : {}) }));
+  const recovering = Boolean(activeFlag(healthFlags) || returnRamp(healthFlags, today));
+  const measured = assessReadiness({
     today,
     wellness: mergeCheckins(
       (wellnessLog as Awaited<ReturnType<IntervalsClient["wellness"]>>).map((w) => ({ date: w.id, hrv: w.hrv ?? null, soreness: w.soreness ?? null, fatigue: w.fatigue ?? null, stress: w.stress ?? null, mood: w.mood ?? null, motivation: w.motivation ?? null, sleepQuality: w.sleepQuality ?? null })),
@@ -52,6 +56,12 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
     ),
     keys: (outcomes.data ?? []).filter((o) => o.system in EXPECTED_RPE).map((o) => ({ date: o.date as string, score: o.score as number | null, rpe: o.rpe as number | null, expectedRpe: EXPECTED_RPE[o.system as string]! })),
   });
+  // Ill or injured is never "good to go", whatever the other signals say. Easing back is left as
+  // measured: the ramp already sets the load, and amber would turn its controlled sessions into easy rides.
+  const readiness: Readiness = activeFlag(healthFlags) && measured.state === "green" ? { ...measured, state: "amber", reasons: ["You're recovering", ...measured.reasons] } : measured;
+  // The recovery cadence only moves on evidence: with no signal at all, or while recovering, the
+  // block keeps its default run rather than earning an extra loading week.
+  const cadenceState = recovering || measured.signals.length === 0 ? undefined : measured.state;
   const birthYear = Number(profile.data.birth_year ?? 0);
   const loadingRun = loadingRunForAge(birthYear > 1900 ? Number(today.slice(0, 4)) - birthYear : undefined);
   // Cadence decisions already made (a run extended last week stays extended), then today's.
@@ -63,13 +73,13 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
   }
   const planned = plannedSkeleton({
     goal,
-    start: block?.start_date ?? weekStart(today),
+    start: opts.returning && block ? returnStart(block, (flags.data ?? []) as FlagRow[], today) : (block?.start_date ?? weekStart(today)),
     hours: Number(block?.hours ?? 11),
     loadingRun,
     ...(block?.goals?.target_date ? { eventDate: block.goals.target_date } : {}),
-  }, addDays(today, 28), today, readiness.state, prior);
+  }, addDays(today, 28), today, cadenceState, prior);
   const planSkeleton = planned.skeleton;
-  void db.from("app_state").upsert({ key: "cursor:readiness", value: JSON.stringify({ at: today, ...readiness, loadingRun, ...(planned.cadence ? { cadence: planned.cadence } : {}) }), updated_at: new Date().toISOString() }).then(() => undefined, () => undefined);
+  if (!opts.returning) void db.from("app_state").upsert({ key: "cursor:readiness", value: JSON.stringify({ at: today, ...readiness, loadingRun, ...(planned.cadence ? { cadence: planned.cadence } : {}) }), updated_at: new Date().toISOString() }).then(() => undefined, () => undefined);
 
   const week: number[] = [75, 90, 90, 90, 60, 240, 180];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
@@ -142,7 +152,10 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
       estimatedDays.add(d);
     }
   }
-  const floorCtl = untrackedOn ? (untrackedHours * 45) / 7 : 0;
+  const first = untrackedHours > 0 ? ((await db.from("activities").select("start_utc").order("start_utc").limit(1).maybeSingle()).data?.start_utc as string | undefined)?.slice(0, 10) : undefined;
+  const floor = untrackedHours > 0 && (!profile.data.untracked_until || profile.data.untracked_until >= addDays(today, -28))
+    ? untrackedFloor(untrackedHours, first, today, (d) => (estimatedDays.has(d) && !marks.data?.some((m) => m.date === d) ? 0 : (byDay.get(d)?.tss ?? 0)))
+    : { ctl: 0, atl: 0 };
   const hadKey = (d: string) => {
     const x = byDay.get(d);
     return Boolean(x && x.minutes >= 20 && (keyDates.has(d) || x.tss / (x.minutes / 60) >= 75));
@@ -164,15 +177,34 @@ export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, 
       availability,
       gymDays,
       events: evs,
-      healthFlags: (flags.data ?? []).map((f) => ({ kind: f.kind, startedAt: f.started_at, ...(f.cleared_at ? { clearedAt: f.cleared_at } : {}) })),
+      healthFlags,
       history,
       indoorDays: (indoor.data ?? []).map((r) => String(r.date)),
-      ctl: Math.max(w?.ctl ?? 0, floorCtl),
-      atl: Math.max(w?.atl ?? 0, floorCtl),
+      ctl: Math.max(w?.ctl ?? 0, floor.ctl),
+      atl: Math.max(w?.atl ?? 0, floor.atl),
       // Amber only changes today and tomorrow, so it applies when planning from today.
       ...(t === today ? { readiness } : {}),
     }),
   };
+}
+
+/** Starting fitness for a rider whose earlier riding never synced: their stated weekly hours, up to
+ * the first ride that did. From then on it moves with what was really ridden, so a layoff lowers it
+ * like any other. Six weeks after that first ride the synced history speaks for itself. */
+export function untrackedFloor(hoursAWeek: number, firstRide: string | undefined, today: string, tssOn: (date: string) => number): { ctl: number; atl: number } {
+  const start = (hoursAWeek * 45) / 7;
+  let f = { ctl: start, atl: start };
+  if (!firstRide || firstRide >= today) return f;
+  if (firstRide < addDays(today, -42)) return { ctl: 0, atl: 0 };
+  for (const d of range(firstRide, daysBetween(firstRide, today))) f = stepFitness(f.ctl, f.atl, tssOn(d));
+  return f;
+}
+
+interface FlagRow { started_at: string; cleared_at: string | null }
+/** Where the block restarts when the active flag is cleared today (returning.ts shiftedStart). */
+export function returnStart(block: { start_date: string; goals?: { target_date?: string | null } | null }, rows: FlagRow[], today: string): string {
+  const open = rows.filter((f) => !f.cleared_at).map((f) => f.started_at).sort()[0];
+  return open ? shiftedStart(block.start_date, { startedAt: open }, today, block.goals?.target_date ?? undefined) : block.start_date;
 }
 
 interface GymRow { weekday: number | null; date: string | null; type: string; kind?: string | null; leg_load?: string | null; time: "morning" | "evening"; minutes?: number | null; label?: string | null; valid_from?: string | null; valid_until?: string | null }

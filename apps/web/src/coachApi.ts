@@ -4,6 +4,7 @@ import { supabase } from "./remote";
 
 export interface ProposalCard {
   id: number;
+  kind?: "change" | "return";
   summary: string;
   changes: { date: string; before: string; after: string }[];
   status?: "pending" | "accepted" | "kept" | "stale" | "failed";
@@ -33,8 +34,8 @@ export async function loadConversation(): Promise<ChatItem[]> {
 
 export async function pendingProposals(): Promise<ProposalCard[]> {
   if (!supabase) return [];
-  const { data } = await supabase.from("proposals").select("id, summary, status, created_at").eq("status", "pending").order("id", { ascending: false }).limit(3);
-  return (data ?? []).map((p) => ({ id: p.id, summary: p.summary, changes: [], status: p.status }));
+  const { data } = await supabase.from("proposals").select("id, kind, summary, status, created_at").eq("status", "pending").order("id", { ascending: false }).limit(3);
+  return (data ?? []).map((p) => ({ id: p.id, kind: p.kind, summary: p.summary, changes: [], status: p.status }));
 }
 
 async function call<T>(body: Record<string, unknown>): Promise<T> {
@@ -94,7 +95,14 @@ export const readinessStatus = () => call<ReadinessStatus>({ action: "readiness"
 export type CheckinField = "sleep" | "soreness" | "fatigue" | "stress" | "motivation";
 export const submitCheckin = (checkin: Partial<Record<CheckinField, number>>) =>
   call<{ ok: boolean; readiness: { state: "green" | "amber" | "red"; reasons: string[] }; replanning: boolean }>({ action: "checkin", checkin });
-export const requestReplan = (dates?: string[]) => call<{ ok: boolean; message?: string }>({ action: "replan", ...(dates?.length ? { dates } : {}) });
+/** Re-plan now. `design` says the goal or a race changed, so the block is worth designing afresh;
+ * anything else is re-planned by rule. */
+export const requestReplan = (dates?: string[], design = false) => call<{ ok: boolean; message?: string }>({ action: "replan", ...(dates?.length ? { dates } : {}), ...(design ? { design: true } : {}) });
+export interface ReturnOutline { days_off: number; until: string; weeks: string[] }
+export const previewReturn = () => call<{ ok: boolean; message?: string; summary?: string; outline?: ReturnOutline | null }>({ action: "return-preview" });
+export const startReturn = () => call<{ ok: boolean; message?: string }>({ action: "return" });
+export type WeeklyReview = import("@coach/core").WeeklyReview;
+export const weeklyReview = () => call<{ review: WeeklyReview | null }>({ action: "review" });
 export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });
 
 export interface FitnessData {

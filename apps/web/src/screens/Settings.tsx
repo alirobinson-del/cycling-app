@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import { HealthCard } from "../ui/Health";
 import { requestReplan, testPush } from "../coachApi";
-import { addDays } from "@coach/core";
+import { activeFlag, addDays } from "@coach/core";
 import { cue } from "../cue";
 import { todayLocal } from "../state";
-import { activeHealthFlags, clearHealth, flagHealth, type HealthFlagRow, signOut } from "../remote";
+import { flagHealth, type HealthKind, signOut } from "../remote";
 import type { App } from "../state";
 import { disablePush, enablePush, pushEnabled, pushSupported } from "../push";
 import { IconBack } from "../ui/Icons";
@@ -22,12 +23,10 @@ function Stepper({ label, value, unit, step, min, max, onChange }: { label: stri
 
 export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
   const { settings, update } = app;
-  const [flags, setFlags] = useState<HealthFlagRow[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const signedIn = app.auth === "signed_in";
   const [push, setPush] = useState(false);
   useEffect(() => {
-    if (signedIn) void activeHealthFlags().then(setFlags);
     void pushEnabled().then(setPush);
   }, [signedIn]);
   const togglePush = async () => {
@@ -43,23 +42,14 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
     cue(err ? "tick" : "confirm");
   };
 
-  const unwell = async (kind: HealthFlagRow["kind"]) => {
+  const unwell = async (kind: HealthKind) => {
     const err = await flagHealth(kind, app.derived.today);
     if (err) return setMsg(err);
     cue("confirm");
-    setFlags(await activeHealthFlags());
-    setMsg("Logged. Load increases and FTP rises are paused, and your plan is being made easier.");
+    app.refreshPlan();
+    setMsg("Logged. Your plan is resting until you say you're ready.");
     void requestReplan().then(() => app.watchPlan()).catch(() => undefined);
   };
-  const cleared = async () => {
-    const err = await clearHealth(app.derived.today);
-    if (err) return setMsg(err);
-    cue("win");
-    setFlags([]);
-    setMsg("Cleared. The plan eases you back in: an easy first ride, then a lighter key session.");
-    void requestReplan().then(() => app.watchPlan()).catch(() => undefined);
-  };
-
   return (
     <main className="screen">
       <button className="btn press" style={{ alignSelf: "flex-start", minHeight: 44, background: "none", border: 0, color: "var(--muted)", padding: "0 12px 0 0" }} onClick={onBack}><IconBack /> Today</button>
@@ -78,18 +68,15 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
         <span className="section-title">Riding not on Intervals.icu</span>
         <Stepper label="Hours a week" value={settings.untrackedHours} unit="h" step={1} min={0} max={20} onChange={(v) => update((s) => ({ ...s, untrackedHours: v, untrackedUntil: addDays(todayLocal(), 28) }))} />
         <span className="small">
-          If rides haven't been syncing, tell the planner roughly how much you've been riding (mostly easy). It fills the gaps in your history and sets a fitness floor, so the plan isn't built for someone coming back from a break.
+          If rides haven't been syncing, tell the planner roughly how much you've been riding (mostly easy). It fills the gaps in your history and gives the plan a realistic starting fitness. Once rides sync, they take over.
           {settings.untrackedHours > 0 && settings.untrackedUntil ? ` Counts until ${new Date(`${settings.untrackedUntil}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}, by when your synced rides take over.` : ""}
         </span>
       </section>
 
       <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <span className="section-title">Health</span>
-        {flags.length > 0 ? (
-          <div className="card">
-            <span>Logged as {flags[0]!.kind} since {flags[0]!.started_at}. Load increases are paused.</span>
-            <button className="btn primary press" onClick={cleared}>I'm cleared to train</button>
-          </div>
+        {activeFlag(app.derived.ctx.healthFlags) ? (
+          <HealthCard app={app} onMessage={setMsg} />
         ) : (
           <div className="row" style={{ flexWrap: "wrap" }}>
             <button className="chip press" disabled={!signedIn} onClick={() => unwell("ill")}>I'm ill</button>

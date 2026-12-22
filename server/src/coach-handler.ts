@@ -5,13 +5,13 @@ import { addDays, buildSession, calibrate, cleanOutcome, type Difficulty, type S
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
-import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, type Proposal } from "./coach";
+import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, planReturn, type Proposal, startReturn } from "./coach";
 import { IntervalsClient } from "./intervals";
 import { IntervalsWriter } from "./intervals-write";
 import { type Deps, type RebalancePayload, rebalanceAfterSwap, REPORTED_REASON, riderSwap } from "./jobs";
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
-import { loadRider } from "./rider";
+import { loadRider, returnStart } from "./rider";
 import { SupabaseStore } from "./supabase-store";
 import { londonNow } from "./time";
 import type { Env } from "./worker";
@@ -28,14 +28,14 @@ export class SupabaseCoachStore implements CoachStore {
     private readonly threadId: number | null,
   ) {}
   async saveProposal(p: Proposal) {
-    const r = await this.db.from("proposals").insert({ user_id: this.userId, thread_id: this.threadId, summary: p.summary, plan: p.plan, changed_dates: p.changedDates, expected_before: p.expectedBefore, status: p.status }).select("id").single();
+    const r = await this.db.from("proposals").insert({ user_id: this.userId, thread_id: this.threadId, summary: p.summary, plan: p.plan, changed_dates: p.changedDates, expected_before: p.expectedBefore, status: p.status, kind: p.kind ?? "change" }).select("id").single();
     if (r.error) throw new Error(r.error.message);
     return r.data.id as number;
   }
   async getProposal(id: number): Promise<Proposal | null> {
     const r = await this.db.from("proposals").select("*").eq("id", id).maybeSingle();
     if (!r.data) return null;
-    return { id: r.data.id, summary: r.data.summary, plan: r.data.plan, changedDates: r.data.changed_dates, expectedBefore: r.data.expected_before, status: r.data.status };
+    return { id: r.data.id, summary: r.data.summary, plan: r.data.plan, changedDates: r.data.changed_dates, expectedBefore: r.data.expected_before, status: r.data.status, kind: r.data.kind ?? "change" };
   }
   async setProposalStatus(id: number, status: Proposal["status"]) {
     await this.db.from("proposals").update({ status, decided_at: new Date().toISOString() }).eq("id", id);
@@ -63,11 +63,30 @@ export class SupabaseCoachStore implements CoachStore {
   }
 }
 
+/** Earlier turns as plain text: what the rider said and what the coach answered. Old tool results
+ * (the bulk of a long chat, and out of date) are left out; the coach reads fresh data when needed. */
+export function textHistory(rows: ChatMessage[], turns = 12): ChatMessage[] {
+  const out: ChatMessage[] = [];
+  for (const m of rows) {
+    const text = typeof m.content === "string" ? m.content : m.role === "assistant" ? (m.content as { type: string; text?: string }[]).filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n").trim() : "";
+    if (!text) continue;
+    const last = out.at(-1);
+    if (last && last.role === m.role) last.content = `${last.content as string}\n${text}`;
+    else out.push({ role: m.role, content: text });
+  }
+  const kept = out.slice(-turns);
+  // It must start with the rider and end with the coach (the new message follows).
+  while (kept.length && kept[0]!.role !== "user") kept.shift();
+  while (kept.length && kept.at(-1)!.role !== "assistant") kept.pop();
+  return kept;
+}
+
 /** Card data for a proposal: what changes, date by date. */
 export function proposalCard(p: Proposal, ftp: number) {
   const name = (id?: string, params?: Record<string, number>) => (id ? `${LIBRARY_BY_ID[id]?.name ?? id}: ${describeWorkout(buildSession(id, params ?? {}), ftp).headline}` : "Rest");
   return {
     id: p.id,
+    kind: p.kind ?? "change",
     summary: p.summary,
     changes: p.changedDates.sort().map((date) => {
       const b = p.expectedBefore.find((s) => s.date === date && s.status !== "swapped");
@@ -91,7 +110,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
   if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync"; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync" | "return-preview" | "return" | "review"; design?: boolean; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
@@ -114,7 +133,39 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     rider: async () => (rider ??= await loadRider(db, intervals, today())),
     coachStore: new SupabaseCoachStore(db, userId, thread),
     weightKg: Number(prof?.weight_kg ?? 90),
+    returning: {
+      rider: () => loadRider(db, intervals, today(), { returning: true }),
+      save: async () => {
+        const t = today();
+        const [block, flags] = await Promise.all([
+          db.from("blocks").select("id, start_date, goals(target_date)").eq("status", "active").order("start_date", { ascending: false }).limit(1).maybeSingle(),
+          db.from("health_flags").select("started_at, cleared_at").is("cleared_at", null),
+        ]);
+        const b = block.data as unknown as { id: number; start_date: string; goals: { target_date?: string | null } | null } | null;
+        if (b) {
+          const start = returnStart(b, flags.data ?? [], t);
+          if (start !== b.start_date) {
+            const u = await db.from("blocks").update({ start_date: start }).eq("id", b.id);
+            if (u.error) throw new Error(u.error.message);
+          }
+        }
+        const c = await db.from("health_flags").update({ cleared_at: t }).is("cleared_at", null);
+        if (c.error) throw new Error(c.error.message);
+        rider = null;
+      },
+    },
   };
+
+  // "I'm ready to ride" on Today or in Settings: the outline first, then the return itself. No AI call.
+  if (body.action === "return-preview") {
+    const p = await planReturn(deps);
+    return json(p.ok ? { ok: true, summary: p.proposal.summary, outline: p.outline } : p);
+  }
+  if (body.action === "return") return json(await startReturn(deps));
+  if (body.action === "review") {
+    const raw = await store.getCursor("weekly_review");
+    return json({ review: raw ? JSON.parse(raw) : null });
+  }
 
   if (body.action === "accept" && body.proposalId) return json(await acceptProposal(deps, body.proposalId));
   if (body.action === "test-push") {
@@ -195,11 +246,11 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const after = running.data?.length ? Date.now() + 45_000 : Date.now();
     // Days whose time the rider changed: designed afresh, not held steady (merged into a waiting re-plan).
     const changed = (body.dates ?? []).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x)).slice(0, 14);
-    if (id === undefined) await store.enqueue("plan-horizon", { full: true, ...(changed.length ? { timeChanged: changed } : {}) }, { dedupeKey: `replan:${Date.now()}`, runAfter: after });
+    if (id === undefined) await store.enqueue("plan-horizon", { full: true, ...(body.design ? { design: true } : {}), ...(changed.length ? { timeChanged: changed } : {}) }, { dedupeKey: `replan:${Date.now()}`, runAfter: after });
     else {
       const prevPayload = (await db.from("jobs").select("payload").eq("id", id).maybeSingle()).data?.payload as { timeChanged?: string[] } | undefined;
       const merged = [...new Set([...(prevPayload?.timeChanged ?? []), ...changed])];
-      await db.from("jobs").update({ run_after: new Date(after).toISOString(), ...(merged.length ? { payload: { ...prevPayload, full: true, timeChanged: merged } } : {}) }).eq("id", id).eq("status", "queued");
+      await db.from("jobs").update({ run_after: new Date(after).toISOString(), ...(merged.length || body.design ? { payload: { ...prevPayload, full: true, ...(body.design ? { design: true } : {}), ...(merged.length ? { timeChanged: merged } : {}) } } : {}) }).eq("id", id).eq("status", "queued");
     }
     kickWorker(env);
     return json({ ok: true, ...(message ? { message } : {}) });
@@ -223,8 +274,9 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     } catch (e) {
       intervalsNote = ` Intervals.icu wasn't updated (${e instanceof Error ? e.message : "error"}); set it there by hand.`;
     }
-    await store.enqueue("plan-horizon", { full: true }, { dedupeKey: `replan:ftp:${sug.id}` });
-    return json({ ok: true, ftp: sug.ftp_w, message: `FTP set to ${sug.ftp_w} W. Re-planning your fortnight now.${intervalsNote}` });
+    // Targets are % of FTP, so the plan's shape stands: the week is re-sent with the new watts.
+    await store.enqueue("refresh-bolt", {}, { dedupeKey: `refresh:ftp:${sug.id}` });
+    return json({ ok: true, ftp: sug.ftp_w, message: `FTP set to ${sug.ftp_w} W. Your week is being re-sent with the new targets.${intervalsNote}` });
   }
 
   // "I did something else": record what was really ridden, so it's never scored against the
@@ -312,7 +364,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     if (r.state !== was) {
       const rodeToday = (await store.dayRides(t)).length > 0;
       const dates = r.state !== "green" && !rodeToday ? [t] : [];
-      await store.enqueue("plan-horizon", { full: true, ...(dates.length ? { timeChanged: dates } : {}) }, { dedupeKey: `checkin:${t}:${r.state}` });
+      await store.enqueue("plan-horizon", { mend: "readiness change", ...(dates.length ? { timeChanged: dates } : {}) }, { dedupeKey: `checkin:${t}:${r.state}` });
       replanning = true;
     }
     return json({ ok: true, readiness: r, replanning });
@@ -373,9 +425,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   }
 
   const rows = (await db.from("chat_messages").select("role, content").eq("thread_id", thread).order("id", { ascending: false }).limit(HISTORY_MESSAGES)).data ?? [];
-  const history = rows.reverse().map((r) => ({ role: r.role, content: r.content })) as ChatMessage[];
-  // History must start with a plain user message.
-  while (history.length && (history[0]!.role !== "user" || typeof history[0]!.content !== "string")) history.shift();
+  const history = textHistory(rows.reverse() as ChatMessage[]);
 
   const r0 = await deps.rider();
   const ctx = r0.ctx(today());

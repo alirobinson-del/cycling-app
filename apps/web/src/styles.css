@@ -93,7 +93,9 @@ html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 
 /* Floating tab bar: a translucent pill over the content, clear of the home indicator. */
 .app { --tab-space: calc(64px + var(--tab-gap) + 12px); }
-.tabbar { position: absolute; left: 12px; right: 12px; bottom: var(--tab-gap); z-index: 20; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 4px; border-radius: 26px; background: rgba(22, 27, 34, 0.62); -webkit-backdrop-filter: blur(22px) saturate(1.6); backdrop-filter: blur(22px) saturate(1.6); border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.05) inset; }
+/* Content fades out behind the tab bar instead of showing through it. */
+.app::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--tab-space) + 8px); z-index: 19; pointer-events: none; background: linear-gradient(to top, var(--bg) 45%, transparent); }
+.tabbar { position: absolute; left: 12px; right: 12px; bottom: var(--tab-gap); z-index: 20; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 4px; border-radius: 26px; background: rgba(22, 27, 34, 0.88); -webkit-backdrop-filter: blur(22px) saturate(1.6); backdrop-filter: blur(22px) saturate(1.6); border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.05) inset; }
 .tab { position: relative; min-height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--muted); font-size: 11px; font-weight: 600; background: none; border: 0; border-radius: 22px; cursor: pointer; transition: color 0.2s, background-color 0.25s; }
 .tab[aria-current="page"] { color: var(--accent); background: rgba(200, 240, 74, 0.1); }
 .screen { padding-bottom: calc(var(--tab-space) + 12px); }
@@ -266,3 +268,17 @@ html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 .day[aria-pressed="true"]:not(.today) { background: var(--surface-2); border-color: var(--text-2); }
 .day[aria-pressed="true"].today { box-shadow: inset 0 0 0 1px var(--accent); }
 .day:focus-visible, .checkin-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Return to training: the ramp as rising steps, this week lit. */
+.return-strip { display: flex; flex-direction: column; gap: 10px; }
+.return-steps { display: flex; align-items: flex-end; gap: 4px; height: 36px; }
+.return-steps > span { flex: 1; border-radius: 4px; background: var(--line); }
+.return-steps > .past { background: var(--info); opacity: 0.4; }
+.return-steps > .now { background: var(--info); }
+.return-weeks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.return-weeks li { display: grid; grid-template-columns: 72px 1fr; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+.return-weeks li:last-child { border-bottom: 0; }
+
+/* Coach prompts: one row that scrolls sideways, so the conversation keeps the height. */
+.chip-row { display: flex; gap: 8px; padding: 8px 16px 4px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none; }
+.chip-row::-webkit-scrollbar { display: none; }

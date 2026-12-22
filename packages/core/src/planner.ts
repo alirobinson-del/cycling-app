@@ -9,6 +9,7 @@ import { summarise } from "./metrics";
 import { extendKeyDays } from "./fitday";
 import { DEFAULT_LEVELS, type Levels, paramsForLevel, systemOf, targetLevel } from "./progression";
 import { GOAL_PROFILES, type KeyChoice, keysFor, namedKeys } from "./goals";
+import { activeFlag, returnRamp, type ReturnRamp, stageMinutes, stageOn } from "./returning";
 import { OUTDOOR_ONLY, type TaperWindow, taperWindows, windowOn } from "./taper";
 import { type GoalType, type SkeletonWeek, SPLIT_BY_TYPE } from "./skeleton";
 import { type GymDay, legLoadOf, type Params, type TrainingEvent, type WeekType } from "./types";
@@ -69,6 +70,8 @@ const ENDURANCE_ROTATION = ["z2-endurance", "z2-rolling", "z2-cadence-drills", "
 const RECOVERY_KEY = K("threshold-3x12", { reps: 2, rep_min: 10 });
 
 export interface WeekPlanInput {
+  /** The week already had a day with no riding. */
+  restTaken?: boolean;
   week: SkeletonWeek;
   goal: GoalType;
   availability: Record<string, number>;
@@ -96,7 +99,7 @@ const minutesOf = (id: string, params?: Params) => summarise(buildSession(id, pa
 /** No key session on a heavy-legs day or the day after it (ride by day, gym in the evening), nor
  * after a morning session that loads the legs moderately (maintenance strength, a run). An evening
  * moderate session after a key ride is fine: hard days hard. Light sessions change nothing. */
-function blockedForKey(date: string, gym: GymDay[]): boolean {
+export function blockedForKey(date: string, gym: GymDay[]): boolean {
   return gym.some((g) => {
     const load = legLoadOf(g);
     const gap = daysBetween(g.date, date);
@@ -148,7 +151,8 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   const target = Math.min(week.targetHours * 60 * fraction, input.referenceMinutes ? input.referenceMinutes * (week.type === "recovery" ? 0.68 : week.type === "taper" ? 0.58 : 1.08) : Infinity);
 
   // Rest day: the lowest-availability day without an event (Monday on ties).
-  const restDay = [...days].filter((d) => !eventDays.has(d) && !pinnedDays.has(d)).sort((a, b) => avail(a) - avail(b))[0];
+  // A week re-planned part-way that has already had a day off doesn't need another.
+  const restDay = input.restTaken ? undefined : [...days].filter((d) => !eventDays.has(d) && !pinnedDays.has(d)).sort((a, b) => avail(a) - avail(b))[0];
 
   // Key sessions.
   let keys: KeyChoice[];
@@ -253,6 +257,49 @@ export function planWeek(input: WeekPlanInput): PlannedSessionInput[] {
   return [...out.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** The rides of a graded return (returning.ts) for the days in `dates`: every other day first, short
+ * and easy, then a controlled threshold session, then a second key session. */
+export function returnSessions(ramp: ReturnRamp, ctx: ValidationContext, dates: string[], levels: Levels = DEFAULT_LEVELS, taken: PlannedSessionInput[] = []): (PlannedSessionInput & { reason: string })[] {
+  const out: (PlannedSessionInput & { reason: string })[] = [];
+  const events = new Set(ctx.events.map((e) => e.date));
+  const isKeyId = (id: string) => Boolean(LIBRARY_BY_ID[id]?.isKey);
+  ramp.stages.forEach((stage, i) => {
+    const all = range(addDays(ramp.from, i * 7), 7);
+    const last = i === ramp.stages.length - 1 && ramp.stages.length > 1;
+    const fixed = taken.filter((s) => all.includes(s.date));
+    const past = ctx.history.filter((h) => all.includes(h.date) && h.date < ctx.today);
+    let left = stageMinutes(ramp, i, ctx.skeleton) - past.reduce((t, h) => t + h.minutes, 0) - fixed.reduce((t, s) => t + minutesOf(s.libraryId, s.params), 0);
+    const free = all.filter((d) => dates.includes(d) && d >= ctx.today && !events.has(d) && !fixed.some((s) => s.date === d) && (ctx.availability[d] ?? 0) >= 30);
+    const keyDates = new Set([...past.filter((h) => h.hadKey).map((h) => h.date), ...[...fixed, ...out].filter((s) => isKeyId(s.libraryId)).map((s) => s.date)]);
+    // Key sessions: threshold first, held two levels below where the rider was.
+    const wanted: { id: string; reason: string }[] = [
+      { id: "threshold-4x8", reason: "Your first hard session back: controlled threshold, set below where you were. Stop if anything hurts or feels wrong." },
+      { id: "threshold-3x12", reason: "A second controlled session now the first weeks back are done." },
+    ].slice(0, Math.max(0, stage.keys - [...keyDates].filter((d) => all.includes(d)).length));
+    for (const k of wanted) {
+      const d = free.filter((x) => (i > 0 || x > addDays(ramp.from, 3)) && !out.some((s) => s.date === x) && !keyDates.has(addDays(x, -1)) && !keyDates.has(addDays(x, 1)) && !keyDates.has(x) && !blockedForKey(x, ctx.gymDays)).sort((a, b) => keyPreference(a, "A", ctx.gymDays, (y) => ctx.availability[y] ?? 0) - keyPreference(b, "A", ctx.gymDays, (y) => ctx.availability[y] ?? 0))[0];
+      const params = d ? paramsForLevel(k.id, Math.max(1, levels.threshold - (last ? 1 : 2)), Math.min(ctx.availability[d] ?? 0, stage.longest, left)) : null;
+      if (!d || !params) continue;
+      out.push({ date: d, slot: "morning", libraryId: k.id, params, reason: k.reason });
+      keyDates.add(d);
+      left -= minutesOf(k.id, params);
+    }
+    // Easy rides: alternate days first, so there's a day to see how each one sat.
+    const order = [0, 2, 4, 6, 5, 1, 3];
+    const rides = (i === 0 ? 4 : i === 1 ? 5 : 6) - out.filter((s) => all.includes(s.date)).length - past.filter((h) => h.minutes > 0).length - fixed.length;
+    const picks = order.map((n) => all[n]!).filter((d) => free.includes(d) && !out.some((s) => s.date === d)).slice(0, Math.max(0, rides));
+    // The shortest slots first, so time they can't use goes to the longer ones.
+    const slots = picks.map((d) => ({ d, max: Math.min(ctx.availability[d] ?? 0, stage.longest) })).sort((a, b) => a.max - b.max);
+    slots.forEach(({ d, max }, j) => {
+      const m = Math.floor(Math.min(max, left / (slots.length - j)) / 5) * 5;
+      if (m < 30) return;
+      left -= m;
+      out.push({ date: d, slot: "morning", libraryId: m < 45 ? "recovery-spin" : "z2-endurance", params: { minutes: m }, reason: i === 0 ? "Easy riding only in your first week back. Finish feeling you could do more." : "Easy riding while your training builds back up." });
+    });
+  });
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export interface HorizonInput {
   today: string;
   days?: number; // default 14
@@ -271,8 +318,16 @@ export interface HorizonDay {
 }
 
 /** Build the rolling horizon from default weeks and validate it. Days 1-7 committed, 8-14 draft. */
-export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: ReturnType<typeof validate> } {
-  const n = h.days ?? 14;
+export function planHorizon(hIn: HorizonInput): { days: HorizonDay[]; result: ReturnType<typeof validate> } {
+  const n = hIn.days ?? 14;
+  // Coming back after a health flag: the ramp's days have their own rides, and the ordinary weeks
+  // are planned around them (no time left over on those days for anything else).
+  const ramp = returnRamp(hIn.ctx.healthFlags, hIn.today);
+  const rampDays = range(hIn.today, n).filter((d) => stageOn(ramp, d) !== null);
+  const back = ramp ? returnSessions(ramp, hIn.ctx, rampDays, hIn.levels, hIn.pinned) : [];
+  const h: HorizonInput = ramp
+    ? { ...hIn, pinned: [...(hIn.pinned ?? []), ...back], ctx: { ...hIn.ctx, availability: { ...hIn.ctx.availability, ...Object.fromEntries(rampDays.map((d) => [d, 0])) } } }
+    : hIn;
   const last = addDays(h.today, n - 1);
   const weeks = [...new Set(range(h.today, n).map(weekStart))];
   const sessions: PlannedSessionInput[] = [];
@@ -303,19 +358,23 @@ export function planHorizon(h: HorizonInput): { days: HorizonDay[]; result: Retu
       ...(refMinutes ? { referenceMinutes: refMinutes } : {}),
       windows: taperWindows(h.skeleton, h.ctx.events),
       ...(h.ctx.indoorDays ? { indoorDays: h.ctx.indoorDays } : {}),
+      restTaken: h.ctx.history.some((x) => weekStart(x.date) === ws && x.date < h.today && x.minutes === 0 && !x.estimated),
     });
     sessions.push(...weekSessions.filter((s) => s.date >= h.today && s.date <= last));
   }
   // Health flag active (spec 4.6): no planned load until the rider clears it.
-  if (h.ctx.healthFlags.some((f) => !f.clearedAt)) sessions.length = 0;
+  const flagged = Boolean(activeFlag(h.ctx.healthFlags));
+  if (flagged) sessions.length = 0;
   // Spare time on key days becomes easy endurance, up to each week's hours target (pinned days
   // are left alone).
   const pinnedDates = new Set((h.pinned ?? []).map((x) => x.date));
-  const free = range(h.today, n).filter((d) => !pinnedDates.has(d));
-  const strong = h.ctx.healthFlags.some((f) => !f.clearedAt) ? sessions : (strengthenWeeks(sessions, h.ctx, { goal: h.goal, only: free, ...(h.levels ? { levels: h.levels } : {}) }) as PlannedSessionInput[]);
-  const extended = extendKeyDays(strong, h.ctx, free, addDays(h.today, n - 1));
-  sessions.splice(0, sessions.length, ...softenForReadiness(extended, h.ctx, free));
-  const result = validate(sessions, h.ctx);
+  const free = range(h.today, n).filter((d) => !pinnedDates.has(d) && !rampDays.includes(d));
+  // From here the real availability: the ramp's rides are planned sessions like any other.
+  const ctx = hIn.ctx;
+  const strong = flagged ? sessions : (strengthenWeeks(sessions, ctx, { goal: h.goal, only: free, ...(h.levels ? { levels: h.levels } : {}) }) as PlannedSessionInput[]);
+  const extended = extendKeyDays(strong, ctx, free, addDays(h.today, n - 1));
+  sessions.splice(0, sessions.length, ...softenForReadiness(extended, ctx, free));
+  const result = validate(sessions, ctx);
   const days = range(h.today, n).map((date, i) => ({ date, state: (i < 7 ? "committed" : "draft") as HorizonDay["state"], sessions: sessions.filter((s) => s.date === date) }));
   return { days, result };
 }

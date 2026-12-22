@@ -767,7 +767,7 @@ describe("plan-horizon dry run", () => {
     expect(JSON.stringify(store.sessions)).toBe(before);
     expect(w.upserts.length).toBe(writes);
     const log = JSON.parse((await store.getCursor("planner_log"))!);
-    expect(log.at(-1)).toMatchObject({ route: "plan-horizon (dry run)", source: "default" });
+    expect(log.at(-1)).toMatchObject({ route: "plan-horizon (dry run)", source: "rules" });
   });
 });
 
@@ -860,5 +860,44 @@ describe("projections", () => {
     const store = new MemoryStore();
     await handlers.fitness!(job, pdeps(store, "2026-12-10"));
     expect(store.projectionLog).toHaveLength(0);
+  });
+});
+
+describe("untracked riding", () => {
+  it("sets a starting fitness that then moves with what was really ridden", async () => {
+    const { untrackedFloor } = await import("../src/rider");
+    const start = untrackedFloor(14, undefined, TODAY, () => 0);
+    expect(start.ctl).toBe(90);
+    const off = untrackedFloor(14, addDays(TODAY, -21), TODAY, () => 0);
+    expect(off.ctl).toBeLessThan(60);
+    expect(off.atl).toBeLessThan(10);
+    expect(untrackedFloor(14, addDays(TODAY, -21), TODAY, () => 90).ctl).toBeCloseTo(90, 0);
+    expect(untrackedFloor(14, addDays(TODAY, -50), TODAY, () => 0)).toEqual({ ctl: 0, atl: 0 });
+  });
+});
+
+describe("weekly review job", () => {
+  it("saves the review without any AI call", async () => {
+    const store = new MemoryStore();
+    const d = { store, today: () => addDays(TODAY, 6), rider: async () => ({ ftp: 300, goal: "ftp", skeleton: sk, ctx: () => ctx() }) } as unknown as Deps;
+    await handlers["weekly-review"]!({ id: 1, kind: "weekly-review", payload: {}, status: "running", attempts: 1, runAfter: 0 } as never, d);
+    expect(JSON.parse((await store.getCursor("weekly_review"))!)).toMatchObject({ weekStart: TODAY, weekEnd: addDays(TODAY, 6) });
+    expect(store.usage).toHaveLength(0);
+  });
+});
+
+describe("off sick or injured", () => {
+  it("overwrites the coming days as rest and never suggests a ride", async () => {
+    const store = new MemoryStore();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: plan(), from: TODAY, to: addDays(TODAY, 13), ctx: ctx(), reason: "first", approvedBy: "planner" });
+    const n = w.upserts.length;
+    const off = { ...ctx(), healthFlags: [{ kind: "injured" as const, startedAt: TODAY }] };
+    const d = { store, writer: w, today: () => TODAY, now: () => 0, rider: async () => ({ ftp: 300, goal: "ftp", skeleton: sk, ctx: () => off }), llm: null } as unknown as Deps;
+    await handlers["plan-horizon"]!({ id: 1, kind: "plan-horizon", payload: {}, status: "running", attempts: 1, runAfter: 0 } as never, d);
+    expect((await store.sessionsBetween(TODAY, addDays(TODAY, 13))).filter((s) => s.status === "planned")).toEqual([]);
+    const sent = w.upserts.slice(n).flat();
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.every((e) => e.name === "Rest: nothing to ride" && !/optional/i.test(e.description ?? ""))).toBe(true);
   });
 });

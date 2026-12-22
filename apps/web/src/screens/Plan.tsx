@@ -1,4 +1,4 @@
-import { addDays, blockOf, EMPHASIS_NAMES, EMPHASIS_WHY, taperWindows, windowOn, GOAL_PROFILES, KIND_NAMES, LEG_LOAD_NAMES, type LegLoad, type TrainingPattern, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
+import { activeFlag, returnRamp, addDays, blockOf, EMPHASIS_NAMES, EMPHASIS_WHY, taperWindows, windowOn, GOAL_PROFILES, KIND_NAMES, LEG_LOAD_NAMES, type LegLoad, type TrainingPattern, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
 import { DifficultyGauge, difficultyFor } from "../ui/Difficulty";
@@ -50,6 +50,8 @@ function BlockOutlook({ app }: { app: App }) {
   const shown = open ? ahead : ahead.slice(0, 3);
   const max = Math.max(...block.map((w) => w.targetHours));
   const windows = taperWindows(derived.skeleton, derived.ctx.events);
+  const ramp = returnRamp(derived.ctx.healthFlags, derived.today);
+  const lastDay = derived.horizon.at(-1)?.date ?? derived.today;
   return (
     <div className="card">
       <div className="section-head">
@@ -65,25 +67,27 @@ function BlockOutlook({ app }: { app: App }) {
           {EMPHASIS_WHY[block[0].emphasis]}
         </p>
       )}
-      {derived.readiness?.state && <ReadinessLine r={derived.readiness} next={ahead.find((w) => w.type === "recovery")} />}
+      {!ramp && !activeFlag(derived.ctx.healthFlags) && derived.readiness?.state && <ReadinessLine r={derived.readiness} next={ahead.find((w) => w.type === "recovery")} />}
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {shown.map((w) => {
           const p = inHorizon(w.start) ? planned(w.start) : null;
           const current = w.start === weekStart(derived.today);
+          // The week's own planned hours only once all of it is planned; until then, its target.
+          const whole = p !== null && !current && addDays(w.start, 6) <= lastDay;
+          const easing = ramp !== null && w.start <= ramp.until;
           return (
             <div key={w.weekNo} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4 }}>
               <span style={{ fontSize: 14, fontWeight: 600 }}>
-                Week {w.weekNo} · <span style={{ color: PHASE_COLOUR(w.type) === "var(--line-2)" ? "var(--muted)" : PHASE_COLOUR(w.type) }}>{PHASE_NAME[w.type] ?? w.type}</span>
+                Week {w.weekNo} <span style={{ color: PHASE_COLOUR(w.type) === "var(--line-2)" ? "var(--muted)" : PHASE_COLOUR(w.type) }}>{PHASE_NAME[w.type] ?? w.type}</span>
               </span>
-              <span className="mono small" style={{ textAlign: "right" }}>{w.targetHours} h{w.easyVolume ? " easy" : w.unload === "triggered" ? " cut" : ""}</span>
+              <span className="mono small" style={{ textAlign: "right" }}>{whole ? hrs(p) : easing ? "easing back" : hrs(w.targetHours * 60)}</span>
               <div style={{ gridColumn: "1 / -1", position: "relative", height: 8, borderRadius: 4, background: "var(--inset)", overflow: "hidden" }} role="img" aria-label={`Week ${w.weekNo}: ${w.targetHours} hours planned to your time${w.recommendedHours !== undefined ? `, ${w.recommendedHours} recommended` : ""}${p !== null ? `, ${hrs(p)} planned` : ""}`}>
                 <div style={{ position: "absolute", inset: 0, width: `${(w.targetHours / max) * 100}%`, background: PHASE_COLOUR(w.type), opacity: 0.35 }} />
                 {p !== null && <div className="arrive" style={{ position: "absolute", inset: 0, width: `${Math.min(100, (p / 60 / max) * 100)}%`, background: PHASE_COLOUR(w.type) }} />}
               </div>
               <span className="small" style={{ gridColumn: "1 / -1" }}>
-                {w.recommendedHours !== undefined && w.recommendedHours !== w.targetHours ? `Recommended ${w.recommendedHours} h, planned to your time · ` : ""}
-                {w.keyDefault} key session{w.keyDefault === 1 ? "" : "s"} · long ride {hrs(w.longRideMin ?? 180)}{w.backToBack ? " + back-to-back weekend" : ""}
-                {p !== null ? ` · ${hrs(p)} planned${current ? " from today" : ""}` : ""}
+                {easing ? "Part of your return" : <>{w.keyDefault} hard session{w.keyDefault === 1 ? "" : "s"}, long ride {hrs(w.longRideMin ?? 180)}{w.backToBack ? " + back-to-back weekend" : ""}</>}
+                {current && p !== null ? `, ${hrs(p)} left this week` : ""}
                 {w.taperFrom ? ` · taper starts ${shortWeekday(w.taperFrom)}` : ""}
                 {windows.filter((x) => x.kind === "B" && x.event && weekStart(x.event) === w.start).map((x) => ` · ${x.name ?? "race"} ${shortWeekday(x.event!)}, easier from ${shortWeekday(x.from)}`).join("")}
               </span>
@@ -104,6 +108,7 @@ const READY_COLOUR = { green: "var(--ok)", amber: "var(--warn)", red: "var(--acc
  * week forward, amber eases a key session today or tomorrow. */
 function ReadinessLine({ r, next }: { r: NonNullable<App["derived"]["readiness"]>; next?: { weekNo: number; start: string } }) {
   if (!r.state) return null;
+  if (r.signals && r.signals.length === 0) return <div className="small" style={{ margin: "0 0 12px" }}>No readiness signals yet, so the plan keeps its standard easier weeks. A morning check-in on Today is enough to start.</div>;
   const what = r.state === "green" ? `Readiness good: loading runs ${(r.loadingRun ?? 4) + 1} weeks before the easier week` : r.state === "amber" ? "Readiness down: a key session today or tomorrow is eased to steady riding" : "Readiness low: the easier week comes forward, with fewer hours";
   return (
     <div className="small" style={{ display: "flex", gap: 8, alignItems: "baseline", margin: "0 0 12px" }}>
@@ -155,9 +160,9 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           {msg ?? <><span style={{ color: "var(--info)", fontWeight: 600 }}>{auto!.rule === "rebalance after swap" ? "Rebalanced after your change" : `Adjusted: ${auto!.rule}`}</span> · {auto!.reason}</>}
         </div>
       )}
-      <BlockOutlook app={app} />
+      {activeFlag(derived.ctx.healthFlags) ? <div className="banner">Your plan is resting. When you're ready, tap "I'm ready to ride" on Today or tell the coach, and the fortnight fills with a gradual return.</div> : <BlockOutlook app={app} />}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {derived.horizon.map((d, i) => {
+        {!activeFlag(derived.ctx.healthFlags) && derived.horizon.map((d, i) => {
           const s = d.sessions[0];
           const ev = settings.events.find((x) => x.date === d.date);
           const w = s ? buildSession(s.libraryId, s.params) : undefined;

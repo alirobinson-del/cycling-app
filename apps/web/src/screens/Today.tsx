@@ -1,4 +1,4 @@
-import { addDays, blockOf, buildSession, describeWorkout, REPORTED_KINDS, type ReportedKind, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
+import { activeFlag, addDays, blockOf, buildSession, describeWorkout, REPORTED_KINDS, type ReportedKind, LIBRARY_BY_ID, range, summarise, weekStart, ZONES } from "@coach/core";
 import { useEffect, useRef, useState } from "react";
 import { loadRides, type RideRow, saveRpe } from "../remote";
 import { CheckinCard, OffBikeCard } from "../ui/Checkin";
@@ -9,6 +9,7 @@ import { type App, dayLabel, sessionName } from "../state";
 import { IconBolt } from "../ui/Icons";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
+import { HealthCard, ReviewCard } from "../ui/Health";
 import { MinutesStepper, Segmented, Sheet } from "../ui/Sheet";
 import { Wave } from "../ui/Wave";
 
@@ -128,8 +129,8 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
         </div>
       </section>
 
-      {app.auth === "signed_in" && <CheckinCard status={derived.readiness} onSubmit={app.checkIn} />}
-      {app.auth === "signed_in" && <OffBikeCard today={today} onChanged={() => { void requestReplan().then(() => app.watchPlan()).catch(() => undefined); }} />}
+      <HealthCard app={app} onMessage={setMsg} />
+      <ReviewCard app={app} onMessage={setMsg} />
 
       {ftpSug && (
         <article className="card arrive" style={{ borderColor: "var(--accent)" }}>
@@ -150,7 +151,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
 
       {app.auth === "signed_in" && !settings.weightConfirmed && (
         <div className="banner arrive" role="status" style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ flex: 1 }}>Is <strong>{settings.weightKg} kg</strong> your current weight? W/kg and your power profile use it.</span>
+          <span style={{ flex: 1 }}>Are <strong>{settings.weightKg} kg</strong> and an FTP of <strong>{settings.ftp} W</strong> right? Every target uses them.</span>
           <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); update((x) => ({ ...x, weightConfirmed: true })); }}>Yes</button>
           <button className="chip press" style={{ minHeight: 36 }} onClick={() => { cue("tick"); go("settings"); }}>Change</button>
         </div>
@@ -189,7 +190,10 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       {editing && <EditDay app={app} date={editing} onClose={() => setEditing(null)} onDone={setMsg} />}
       {rpeOpen && <RpeSheet initial={rpe ?? 0} name={s ? sessionName(s) : "today's plan"} onClose={() => setRpeOpen(false)} onSave={markDone} onReport={report} />}
 
-      <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {app.auth === "signed_in" && <CheckinCard status={derived.readiness} onSubmit={app.checkIn} />}
+      {app.auth === "signed_in" && <OffBikeCard today={today} onChanged={() => { void requestReplan().then(() => app.watchPlan()).catch(() => undefined); }} />}
+
+      {!activeFlag(derived.ctx.healthFlags) && <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div className="section-head">
           <span className="section-title">This week</span>
           <span className="small">{(weekMinutes / 60).toFixed(1)} h planned. Tap a day to see it.</span>
@@ -208,8 +212,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
             );
           })}
         </div>
-        {addDays(today, 1) && horizon.length > 7 && <span className="small">Plan runs 14 days ahead. See it in Plan.</span>}
-      </section>
+      </section>}
 
       <button className="list-row press" onClick={() => go("debrief")}>
         {(() => {
@@ -219,7 +222,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
             <>
               <div className="ring" style={{ width: 48, height: 48, ["--p" as string]: ringValue }}><div style={{ width: 38, height: 38 }}><span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>{score !== undefined ? (score / 10).toFixed(1) : last ? last.minutes : "–"}</span></div></div>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="small">{last ? `Last ride, ${last.date === today ? "today" : last.date}` : "No rides synced yet"}</div>
+                <div className="small">{last ? `Last ride, ${last.date === today ? "today" : dayLabel(last.date, today)}` : "No rides synced yet"}</div>
                 <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{last?.verdict?.summary ?? (last ? `${last.minutes} min ride` : "See how ride analysis works")}</div>
               </div>
             </>
@@ -299,6 +302,8 @@ function SessionHero({ app, date, label, onEdit, onDone, onBack, bolt }: { app: 
       </article>
     );
   }
+  // Off sick or injured: the health card above already says what's happening today.
+  if (!s && !onBack && activeFlag(derived.ctx.healthFlags)) return null;
   if (!s || !entry || !workout || !load) {
     return (
       <article className="card hero">

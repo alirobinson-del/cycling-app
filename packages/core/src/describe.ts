@@ -147,6 +147,15 @@ const COACHING: Record<string, { feel: string; pacing: string[] }> = {
   test: { feel: "A true maximal 20 minutes, RPE 9-10 by the end.", pacing: ["Start a little below what you think you can hold, at about your FTP, for the first 5 minutes.", "Build in the middle 10 and empty the tank in the last 5.", "Choose a steady road or climb with no junctions; FTP is set at 95% of the 20-minute average."] },
 };
 
+/** The ceiling for an easy ride in watts, or null for harder sessions. Easy rides ridden too hard cost
+ * the next key session, and a number on the head unit is easier to hold to than "easy". */
+export function powerCap(w: Workout, energySystem: string, ftp: number): number | null {
+  const pct = energySystem === "recovery" ? 60 : energySystem === "endurance" ? 76 : null;
+  // A ride with efforts in it (sprint touches, a tempo finish) has no single ceiling.
+  if (!pct || w.blocks.some((b) => b.steps.some((s) => s.highPct > pct))) return null;
+  return Math.round((pct * ftp) / 500) * 5;
+}
+
 /** A short briefing for the workout notes: what it is, how hard, and how to ride it. */
 export function briefing(w: Workout, energySystem: string, ftp: number, opts: { minutes?: number; tss?: number; outdoorNotes?: string } = {}): string {
   const d = describeWorkout(w, ftp);
@@ -156,6 +165,7 @@ export function briefing(w: Workout, energySystem: string, ftp: number, opts: { 
     `What: ${d.headline}.${stats ? ` ${stats}.` : ""}`,
     `How hard: ${c.feel}`,
     `How to ride it: ${c.pacing.join(" ")}`,
+    ...(powerCap(w, energySystem, ftp) ? [`Power cap: stay under ${powerCap(w, energySystem, ftp)} W, climbs included.`] : []),
     ...(opts.outdoorNotes ? [`Where: ${opts.outdoorNotes}`] : []),
   ].join("\n");
 }

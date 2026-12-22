@@ -2,9 +2,11 @@
 // the validator checks each proposal before the rider sees it, and nothing is written until
 // the rider taps Accept (commitPlanChange re-validates and checks the plan hasn't moved on).
 
-import { addDays, buildSession, describeWorkout, LIBRARY, LIBRARY_BY_ID, type PlannedSessionInput, validate, blockOf } from "@coach/core";
+import { activeFlag, addDays, range, returnRamp, stageMinutes, stageOn, buildSession, describeWorkout, LIBRARY, LIBRARY_BY_ID, type PlannedSessionInput, validate, blockOf } from "@coach/core";
 import { commitPlanChange } from "./commit";
 import type { Deps } from "./jobs";
+import { planWithRules } from "./planner-ai";
+import type { Rider } from "./rider";
 import type { StoredSession } from "./store";
 
 // ---------- LLM boundary ----------
@@ -38,12 +40,14 @@ Rules you never break:
 - You cannot change the plan yourself. To change it, call propose_change; the app checks it against the training rules and shows the rider a before-and-after card with Accept and Keep original. Never say a change has been made; say you've proposed it.
 - If propose_change comes back with rule failures, fix the proposal and try again, or explain plainly why the request can't be done safely.
 - Hold firm on safety limits even if the rider pushes. Say which rule and why, briefly.
-- If the rider reports illness, injury or pain, call flag_health straight away. Load increases stop until they say they're cleared.
+- If the rider reports a new illness, injury or pain, call flag_health straight away. The plan becomes rest until they're ready.
+- When a flagged rider says they're better, ready or cleared, call propose_return: the app builds a graded return and shows it as a card to accept. First, if it was a crash with a head injury, a broken bone, surgery, chest symptoms or a fever in the last few days, ask whether a doctor or physio has cleared them, and only propose the return once they say yes. If they're unsure or still in pain, don't propose it. Never tell them they are medically fit.
+- During a graded return, don't propose anything harder or longer than the return allows.
 - Be honest about evidence strength: say when something rests on weak evidence or coaching practice.
 - Keep replies under about 120 words unless the rider asks for detail.
 
-Session library you may propose (use these ids only):
-${LIBRARY.map((e) => `- ${e.id}: ${e.name} (${e.energySystem}${e.isKey ? ", key" : ""}, evidence ${e.evidenceGrade}; params ${Object.entries(e.params).map(([k, p]) => `${k} ${p.min}-${p.max}`).join(", ") || "none"})`).join("\n")}`;
+Session library you may propose (id: system, evidence, params; use these ids only):
+${LIBRARY.map((e) => `- ${e.id}: ${e.energySystem}${e.isKey ? " key" : ""}, ${e.evidenceGrade}; ${Object.entries(e.params).map(([k, p]) => `${k} ${p.min}-${p.max}`).join(", ") || "none"}`).join("\n")}`;
 
 const paramsSchema = { type: "array", items: { type: "object", properties: { name: { type: "string" }, value: { type: "number" } }, required: ["name", "value"], additionalProperties: false } };
 
@@ -78,7 +82,8 @@ export const COACH_TOOLS: ToolDef[] = [
       additionalProperties: false,
     },
   },
-  { name: "flag_health", description: "Record that the rider is ill, injured or in pain. Freezes load increases and FTP rises until they clear it.", input_schema: { type: "object", properties: { kind: { type: "string", enum: ["ill", "injured", "pain"] }, note: { type: "string" } }, required: ["kind", "note"], additionalProperties: false } },
+  { name: "propose_return", description: "For a rider who is flagged ill, injured or in pain and says they're ready to train again: propose a graded return, built by the app from how long they were off. Shows a card; accepting it clears the flag and starts the return. Takes no input.", input_schema: { type: "object", properties: {}, additionalProperties: false } },
+  { name: "flag_health", description: "Record that the rider is ill, injured or in pain. The plan becomes rest, and FTP rises stop, until they are ready to return.", input_schema: { type: "object", properties: { kind: { type: "string", enum: ["ill", "injured", "pain"] }, note: { type: "string" } }, required: ["kind", "note"], additionalProperties: false } },
 ];
 
 // ---------- Tool execution ----------
@@ -90,6 +95,8 @@ export interface Proposal {
   changedDates: string[];
   expectedBefore: StoredSession[];
   status: "pending" | "accepted" | "kept" | "stale" | "failed";
+  /** A return to training rather than a change to some days. */
+  kind?: "change" | "return";
 }
 
 export interface CoachStore {
@@ -101,6 +108,8 @@ export interface CoachStore {
 }
 
 export interface CoachDeps extends Deps {
+  /** The rider as they'd be if cleared to train today; and saving that clearance. */
+  returning?: { rider: () => Promise<Pick<Rider, "ftp" | "goal" | "skeleton" | "ctx">>; save: () => Promise<void> };
   coachStore: CoachStore;
   weightKg: number;
 }
@@ -119,11 +128,19 @@ async function runTool(name: string, input: Record<string, unknown>, d: CoachDep
   if (name === "get_fitness") {
     const c = rider.ctx(today);
     const wk = rider.skeleton.find((w) => today >= w.start && today <= addDays(w.start, 6));
-    return { ftp_w: rider.ftp, weight_kg: d.weightKg, w_per_kg: Math.round((rider.ftp / d.weightKg) * 100) / 100, ctl: Math.round(c.ctl), atl: Math.round(c.atl), form: Math.round(c.ctl - c.atl), goal: rider.goal, week_no: wk?.weekNo ?? null, weeks_total: blockOf(rider.skeleton, c.today).length, block_no: wk?.blockNo ?? 1, week_type: wk?.type ?? null, health_flags: c.healthFlags.filter((f) => !f.clearedAt).map((f) => f.kind) };
+    return { ftp_w: rider.ftp, weight_kg: d.weightKg, w_per_kg: Math.round((rider.ftp / d.weightKg) * 100) / 100, ctl: Math.round(c.ctl), atl: Math.round(c.atl), form: Math.round(c.ctl - c.atl), goal: rider.goal, week_no: wk?.weekNo ?? null, weeks_total: blockOf(rider.skeleton, c.today).length, block_no: wk?.blockNo ?? 1, week_type: wk?.type ?? null, health_flag: activeFlag(c.healthFlags) ?? null, ...(returnRamp(c.healthFlags, today) ? { graded_return: describeReturn(c, rider.skeleton) } : {}) };
   }
   if (name === "flag_health") {
     await d.coachStore.addHealthFlag(String(input.kind), String(input.note ?? ""), today);
-    return { ok: true, effect: "Load increases and FTP rises are frozen until the rider taps I'm cleared." };
+    await d.store.enqueue("plan-horizon", { full: true }, { dedupeKey: `flag:${today}:${String(input.kind)}` });
+    return { ok: true, effect: "The plan becomes rest within a minute or two. When they're ready, they tell you here or tap I'm ready to ride on Today." };
+  }
+  if (name === "propose_return") {
+    const p = await planReturn(d);
+    if (!p.ok) return p;
+    const id = await d.coachStore.saveProposal(p.proposal);
+    proposals.push(id);
+    return { ok: true, proposal_id: id, shown_to_rider: true, outline: p.outline };
   }
   if (name === "propose_change") {
     const to = addDays(today, 13);
@@ -145,6 +162,52 @@ async function runTool(name: string, input: Record<string, unknown>, d: CoachDep
     return { ok: true, proposal_id: id, shown_to_rider: true, warnings: v.findings.filter((f) => f.severity === "warn").map((f) => f.message) };
   }
   return { error: `Unknown tool ${name}` };
+}
+
+// ---------- Return to training ----------
+
+/** The graded return in plain words, week by week. */
+export function describeReturn(ctx: Parameters<typeof validate>[1], skeleton: Rider["skeleton"]): { days_off: number; until: string; weeks: string[] } | null {
+  const ramp = returnRamp(ctx.healthFlags, ctx.today);
+  if (!ramp) return null;
+  return {
+    days_off: ramp.daysOff,
+    until: ramp.until,
+    weeks: ramp.stages.map((s, i) => `Week ${i + 1}: up to ${Math.round(stageMinutes(ramp, i, skeleton) / 30) / 2} h, ${s.keys === 0 ? "easy riding only" : s.keys === 1 ? "one controlled hard session" : "two hard sessions"}`),
+  };
+}
+
+type ReturnPlan = { ok: true; proposal: Proposal; outline: ReturnType<typeof describeReturn>; rider: Pick<Rider, "ftp" | "goal" | "skeleton" | "ctx"> } | { ok: false; message: string };
+
+/** Work out the return, by rule, as it would be if the rider were cleared today. Saves nothing. */
+export async function planReturn(d: CoachDeps): Promise<ReturnPlan> {
+  const today = d.today();
+  if (!activeFlag((await d.rider()).ctx(today).healthFlags)) return { ok: false, message: "No illness or injury is logged, so there's nothing to return from. The plan is running as normal." };
+  if (!d.returning) return { ok: false, message: "The return can't be planned here." };
+  const rider = await d.returning.rider();
+  const ctx = rider.ctx(today);
+  const to = addDays(today, 13);
+  const before = await d.store.sessionsBetween(today, to);
+  const out = planWithRules({ today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed: [], levels: await d.store.levels(today) });
+  if (!out.validation.ok) return { ok: false, message: out.validation.findings.find((f) => f.severity === "fail")?.message ?? "No plan fits the rules." };
+  const outline = describeReturn(ctx, rider.skeleton);
+  const ramp = returnRamp(ctx.healthFlags, today);
+  const summary = ramp ? `Return to training over ${ramp.stages.length === 1 ? "a week" : `${ramp.stages.length} weeks`}: ${["easy riding only", "one hard session", "two hard sessions"][ramp.stages[stageOn(ramp, today) ?? 0]!.keys]} to start, then building back.` : "Back to your normal plan.";
+  return { ok: true, rider, outline, proposal: { kind: "return", summary, plan: out.plan, changedDates: range(today, 14).filter((x) => out.plan.some((s) => s.date === x)), expectedBefore: before, status: "pending" } };
+}
+
+/** The rider says they're ready: commit the graded return, then clear the flag and move the block on.
+ * The plan is worked out afresh, so an old card still starts from today. */
+export async function startReturn(d: CoachDeps) {
+  const p = await planReturn(d);
+  if (!p.ok) return { ok: false as const, message: p.message };
+  const today = d.today();
+  const to = addDays(today, 13);
+  const r = await commitPlanChange(d.store, d.writer, { plan: p.proposal.plan, from: today, to, ctx: p.rider.ctx(today), reason: p.proposal.summary, rule: "return to training", approvedBy: "rider", ftp: p.rider.ftp });
+  if (!r.ok) return { ok: false as const, message: r.reason === "stale" ? r.message : `The return doesn't pass the training rules: ${r.validation.findings.find((f) => f.severity === "fail")?.message}` };
+  await d.returning!.save();
+  await d.store.setCursor("horizon_end", to);
+  return { ok: true as const, written: r.written, summary: p.proposal.summary, outline: p.outline };
 }
 
 // ---------- Number checker (spec 4.7) ----------
@@ -199,6 +262,10 @@ export async function coachTurn(llm: ChatLlm, d: CoachDeps, history: ChatMessage
     }
     const uses = reply.content.filter((b): b is { type: "tool_use"; id: string; name: string; input: Record<string, unknown> } => b.type === "tool_use");
     const text = reply.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n").trim();
+    if (reply.stopReason === "schema_enforcement_failed") {
+      result.text = "Something went wrong with that answer. Please ask me again.";
+      break;
+    }
     if (uses.length === 0 || reply.stopReason !== "tool_use") {
       result.text = text;
       break;
@@ -228,6 +295,11 @@ export async function coachTurn(llm: ChatLlm, d: CoachDeps, history: ChatMessage
 export async function acceptProposal(d: CoachDeps, id: number) {
   const p = await d.coachStore.getProposal(id);
   if (!p || p.status !== "pending") return { ok: false as const, message: "This proposal is no longer open." };
+  if (p.kind === "return") {
+    const r = await startReturn(d);
+    await d.coachStore.setProposalStatus(id, r.ok ? "accepted" : "failed");
+    return r;
+  }
   const today = d.today();
   const rider = await d.rider();
   const r = await commitPlanChange(d.store, d.writer, { plan: p.plan, from: today, to: addDays(today, 13), ctx: rider.ctx(today), reason: p.summary, rule: "chat", approvedBy: "rider", expectedBefore: p.expectedBefore, ftp: rider.ftp });

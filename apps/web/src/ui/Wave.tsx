@@ -9,7 +9,7 @@ export function Wave({ workout, height = 96, animate = true }: { workout: Workou
   const max = Math.max(115, ...bars.map((b) => b.pct));
   const n = bars.length;
   return (
-    <div className="wave" role="img" aria-label={`Workout profile, ${n} steps`} style={{ height }}>
+    <div className="wave" role="img" aria-label={`Workout profile, ${n} steps`} style={{ height, gap: n > 40 ? 0 : n > 24 ? 1 : 2 }}>
       {bars.map((b, i) => (
         <div
           key={i}
@@ -19,7 +19,8 @@ export function Wave({ workout, height = 96, animate = true }: { workout: Workou
             background: zone(b.pct),
             opacity: b.pct >= 95 ? 1 : 0.7,
             ...(animate ? { animationDelay: `${(0.15 + i * Math.min(0.07, 1 / Math.max(n, 1))).toFixed(2)}s` } : { animation: "none" }),
-            minWidth: 2,
+            minWidth: 0,
+            ...(n > 24 ? { borderRadius: n > 40 ? 0 : 1 } : {}),
           }}
         />
       ))}

@@ -1,7 +1,7 @@
 // Background jobs (spec 3 and 4.2): one step per call so each fits an Edge Function's time limit.
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
-import { addDays, blockOf, durabilityOf, estimateFitness, predictDifficulty, projectBlock, readinessFor, type Fitness, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, estimateTss, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
+import { activeFlag, placeKey, softenForReadiness, type PlanSession, FTP_CHECK, FTP_CHECK_GAP, placeFtpCheck, rebalance, repairPlan, returnRamp, stageOn, weeklyReview, addDays, blockOf, durabilityOf, estimateFitness, predictDifficulty, projectBlock, readinessFor, type Fitness, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
 } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -9,7 +9,7 @@ import { type AuditEvent, auditBolt, auditWahoo } from "./audit";
 import { writeVerdict } from "./debrief";
 import { EVENING_HOUR, londonNow } from "./time";
 import type { Notifier } from "./notify";
-import { planWithClaude, type PlannerLlm, type PlannerOutcome } from "./planner-ai";
+import { planWithClaude, planWithRules, type PlannerLlm, type PlannerOutcome } from "./planner-ai";
 import type { IntervalsClient } from "./intervals";
 import type { IntervalsWriter } from "./intervals-write";
 import type { Job, Store, StoredSession } from "./store";
@@ -122,7 +122,8 @@ export const handlers: Record<string, Handler> = {
     const rider = await d.rider();
     // A ride the rider reported as "something else" is never judged against the planned session.
     const reported = (await d.store.rideMarks(date, date)).some((m) => m.kind);
-    const planned = reported ? undefined : (await d.store.sessionsBetween(date, date)).find((s) => s.status === "planned" || s.status === "done");
+    // Nor is a ride while ill or injured: it counts for time and load, never as a failed session.
+    const planned = reported || flaggedOn(rider.ctx(d.today()).healthFlags, date) ? undefined : (await d.store.sessionsBetween(date, date)).find((s) => s.status === "planned" || s.status === "done");
     const plan = planned ? buildSession(planned.libraryId, planned.params) : null;
     const limits = { ftp: rider.ftp, maxHr: rider.maxHr };
     const day = await d.store.dayRides(date);
@@ -240,8 +241,13 @@ export const handlers: Record<string, Handler> = {
     const rpe = await rpeOf(d, activityId, date);
     const monthStart = `${d.today().slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
-    const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.debriefLlm ?? null);
-    const v = await writeVerdict(llm, a.facts, plannedId, rpe, (u) => d.store.logUsage({ route: "debrief", ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }));
+    const rider = await d.rider();
+    const flags = rider.ctx(d.today()).healthFlags;
+    const on = date ?? d.today();
+    const health = flaggedOn(flags, on) ? ("off" as const) : returningOn(flags, on) ? ("returning" as const) : null;
+    // Only a planned session has something to interpret; the rest are described by rule, for free.
+    const llm = spent >= PLAN_SPEND_STOP_GBP || !plannedId || health ? null : (d.debriefLlm ?? null);
+    const v = await writeVerdict(llm, a.facts, plannedId, rpe, { goal: rider.goal, health }, (u) => d.store.logUsage({ route: "debrief", ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }));
     await d.store.saveDebrief(activityId, v, v.source === "claude" ? "claude-haiku-5-5" : "rules");
     if (!quiet && (!date || date >= addDays(d.today(), -1))) await safeNotify(d, { title: "Debrief ready", body: v.summary, url: "/#debrief", tag: `debrief-${activityId}` });
   },
@@ -281,11 +287,13 @@ export const handlers: Record<string, Handler> = {
     const levels = await d.store.levels(d.today());
     const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
     const moved: string[] = [];
+    // A graded return sets its own, lower doses; the rider's level doesn't raise them.
+    const ramp = returnRamp(ctx.healthFlags, today);
     const plan = stored.map((s) => {
       const base = { date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason };
       const e = LIBRARY_BY_ID[s.libraryId];
       const sys = e ? systemOf(e.energySystem) : null;
-      if (!e?.isKey || !sys || s.date <= settled || s.reason === RIDER_SWAP_REASON || (systems && !systems.includes(sys))) return base;
+      if (!e?.isKey || !sys || s.date <= settled || stageOn(ramp, s.date) !== null || s.reason === RIDER_SWAP_REASON || (systems && !systems.includes(sys))) return base;
       const weekType = rider.skeleton.find((w) => w.start === weekStart(s.date))?.type ?? "base";
       const target = targetLevel(levels[sys], weekType);
       const now = sessionLevel(s.libraryId, s.params)?.level ?? target; // extra endurance doesn't change the level
@@ -334,13 +342,20 @@ export const handlers: Record<string, Handler> = {
     throw new Error(`Bolt audit: ${issues.join("; ")}`);
   },
 
-  /** Nightly (and on triggers): Claude designs the open days of the 14-day horizon; commit validates. */
+  /** Nightly, on triggers, and when the rider changes something. The app's own rules do the routine
+   * work for nothing: the new day each night, mending a week that real life bent, injury and the
+   * graded return. Claude is called when there is something to design: a new plan or goal, and once
+   * a week for the whole of next week. The commit validates everything. */
   async "plan-horizon"(job, d) {
     const today = d.today();
     const rider = await d.rider();
     const ctx = rider.ctx(today);
     const to = addDays(today, 13);
     const stored = (await d.store.sessionsBetween(today, to)).filter((s) => s.status === "planned");
+    const payload = job.payload as { full?: boolean; design?: boolean; dry?: boolean; mend?: string };
+    const ill = Boolean(activeFlag(ctx.healthFlags));
+    const ramp = returnRamp(ctx.healthFlags, today);
+    if (ill && stored.length === 0) return; // resting: nothing to plan until the rider is ready
     // Adapt (spec 4.6): a missed or failed key session yesterday, or very low form, re-plans the
     // whole horizon; the missed or failed session is passed to Claude as one to repeat.
     // The evening run (payload.review = today) checks today's ride for a failed attempt, and
@@ -357,6 +372,7 @@ export const handlers: Record<string, Handler> = {
         const scores = rides.map((r) => r.executionScore).filter((x): x is number => x !== undefined);
         const markedDone = (await d.store.rideMarks(c.day, c.day)).length > 0; // rode, file not synced yet
         const when = c.day === today ? "Today's" : "Yesterday's";
+        if (ill || ramp) continue; // nothing to make up while recovering or easing back
         if (c.missed && rides.length === 0 && !markedDone) {
           required.push({ libraryId: k.libraryId, reason: "Missed yesterday. Repeat it when the spacing rules allow." });
           trigger = "missed key session";
@@ -366,21 +382,28 @@ export const handlers: Record<string, Handler> = {
         }
       }
     }
+    if (payload.mend) trigger = trigger || payload.mend;
+    if (ill) trigger = "health flag";
     if (ctx.ctl - ctx.atl < -30) trigger = trigger || "form below -30";
     // The nightly fill only designs the newest day, so if what was really ridden has made the
     // days already planned break a rule (e.g. the week's easy day ridden hard), it can't fix
     // that: re-plan the whole horizon instead of failing.
     const storedPlan = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params }));
     if (!trigger && storedPlan.length && !validate(storedPlan, ctx).ok) trigger = "this week's rides changed its balance";
-    const full = Boolean((job.payload as { full?: boolean }).full) || stored.length === 0 || trigger !== "";
+    // An automatic change mends the plan that's there; only the rider's own change, a health flag or
+    // an empty plan builds a new one.
+    const full = Boolean(payload.full) || stored.length === 0 || ill;
     const monthStart = `${today.slice(0, 7)}-01`;
     const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
-    const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
+    // Claude for a new plan, or a changed goal, block or race (at most once a day, however often the
+    // settings are touched); never while ill or easing back, where the rules leave nothing to choose.
+    const affordable = spent < PLAN_SPEND_STOP_GBP && !ill && !ramp && Boolean(d.llm);
+    const design = affordable && (stored.length === 0 || (Boolean(payload.design) && (payload.dry || (await d.store.getCursor("claude_design")) !== today)));
+    const llm = design ? d.llm! : null;
     // Pinned days (the rider's own choice, e.g. "endurance tomorrow") are kept even on a full re-plan.
     const pins = ((job.payload as { pins?: { date: string; libraryId: string; params: Record<string, number> }[] }).pins ?? []).filter((p) => p.date >= today && p.date <= to).map((p) => ({ date: p.date, slot: "morning" as const, libraryId: p.libraryId, params: p.params, reason: RIDER_SWAP_REASON }));
     // The rider's own choices (swaps, Edit day, reported rides) survive every re-plan, full ones
     // included; only an active health flag overrides them (rest comes first when ill).
-    const ill = ctx.healthFlags.some((f) => !f.clearedAt);
     const chosen = ill ? [] : stored.filter((s) => (s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)) && !pins.some((p) => p.date === s.date) && !(((job.payload as { timeChanged?: string[] }).timeChanged ?? []).includes(s.date) && durationS(buildSession(s.libraryId, s.params)) / 60 > (ctx.availability[s.date] ?? 0) + 1)).map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
     // Today is locked on automatic re-plans (commit keeps it as it is), so the planner is told so
     // and plans the rest around it, rather than around a today that would be thrown away.
@@ -400,30 +423,64 @@ export const handlers: Record<string, Handler> = {
     const dayRule = (f: { rule: number; message: string }) => [2, 7, 8, 12].includes(f.rule) || (f.rule === 6 && f.message.startsWith("Planned"));
     if (validate([...pins, ...chosen, ...todayKept, ...steady], ctx).findings.some((f) => f.severity === "fail" && dayRule(f))) [steady, steadyRest] = [[], []];
     const fixedFull = [...pins, ...chosen, ...todayKept];
-    const fixed = full ? [...fixedFull, ...steady] : stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    let kept = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+    if (!full && trigger) {
+      const movable = range(today, 14).filter((x) => !fixedFull.some((f) => f.date === x) && (x !== today || timeChanged.has(today)));
+      // Amber readiness turns a hard session today or tomorrow into steady riding.
+      kept = repairPlan(softenForReadiness(kept, ctx, movable), ctx, movable).map((s) => ({ ...s, reason: s.reason ?? "" }));
+      // Too far gone to mend around the rider's own days: build the fortnight again.
+      if (!validate(kept, ctx).ok) kept = planWithRules({ today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, fixed: fixedFull, required, levels: await d.store.levels(today) }).plan;
+      for (const q of required) kept = placeRequired(kept, ctx, q, movable, await d.store.levels(today));
+    }
+    const fixed = full ? [...fixedFull, ...steady] : kept;
     // The last date already designed (rest days included), so the nightly fill only plans new days.
     // (Before the cursor existed, fall back to the last stored session.)
     const planned = (await d.store.getCursor("horizon_end")) ?? stored.map((s) => s.date).sort().at(-1);
     const from = planned && planned >= today ? addDays(planned, 1) : today;
     const open = full ? (steadyRest.length ? range(today, 14).filter((x) => !fixed.some((f) => f.date === x) && !steadyRest.includes(x)) : undefined) : range(from, Math.max(0, daysBetween(from, to) + 1));
-    if (open && open.length === 0) return; // horizon already full; nothing new to design
+    // Once a week, early in the week, Claude designs the whole of next week as one piece.
+    const nextWeek = addDays(weekStart(today), 7);
+    const weekType = rider.skeleton.find((w) => w.start === nextWeek)?.type;
+    const weekly = evening && !full && affordable && daysBetween(weekStart(today), today) <= 2 && weekType !== undefined && weekType !== "recovery" && (await d.store.getCursor("claude_week")) !== nextWeek;
+    if (open && open.length === 0 && !trigger && !weekly) return; // horizon already full; nothing new to design
     const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
     const levels = await d.store.levels(d.today());
-    const dry = Boolean((job.payload as { dry?: boolean }).dry);
+    const dry = Boolean(payload.dry);
     const retries: string[][] = [];
     const t0 = (d.now ?? Date.now)();
-    const plan = async (fx: typeof fixed, op: string[] | undefined) => {
-      const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, ...(rider.fitness ? { fitness: rider.fitness } : {}), fixed: fx, required, recent, levels, ...(op ? { open: op } : {}) }, {
-        // Medium effort: the validator and the local repairs check the answer, and the rider is
-        // usually waiting on a full re-plan (high effort took 40 s or more per call).
-        effort: "medium",
-        logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
-        onRetry: (_attempt, problems) => void retries.push(problems),
-      });
-      await logPlannerRun(d, { route: dry ? "plan-horizon (dry run)" : "plan-horizon", full, outcome, retries, ms: (d.now ?? Date.now)() - t0 });
+    type Fixed = typeof fixed;
+    const lastCheck = (await d.store.sessionsBetween(addDays(today, -FTP_CHECK_GAP), addDays(today, -1))).filter((s) => s.libraryId === FTP_CHECK && s.status !== "swapped").map((s) => s.date).sort().at(-1) ?? null;
+    const plan = async (fx: Fixed, op: string[] | undefined, ai: PlannerLlm | null = llm): Promise<PlannerOutcome> => {
+      const request = { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, ...(rider.fitness ? { fitness: rider.fitness } : {}), fixed: fx, required: ai && !full ? [] : required, recent, levels, ...(op ? { open: op } : {}) };
+      const outcome = ai
+        ? await planWithClaude(ai, request, {
+            // Medium effort and one retry: the rules check the answer and mend small faults for free.
+            effort: "medium",
+            maxRetries: 1,
+            logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
+            onRetry: (_attempt, problems) => void retries.push(problems),
+          })
+        : planWithRules(request);
+      // An FTP check when recent riding can't say what FTP is (rider-chosen days are left alone).
+      const dates = (op ?? range(today, 14)).filter((x) => !fx.some((f) => f.date === x));
+      outcome.plan = placeFtpCheck(outcome.plan, ctx, { stale: rider.fitness?.direction === "stale", lastCheck, open: dates }).map((s) => ({ ...s, reason: s.reason ?? "" }));
+      if (ai || dry) await logPlannerRun(d, { route: dry ? "plan-horizon (dry run)" : "plan-horizon", full, outcome, retries, ms: (d.now ?? Date.now)() - t0 });
       return outcome;
     };
     let outcome = await plan(fixed, open);
+    if (design && !dry) await d.store.setCursor("claude_design", today);
+    let designedWeek = false;
+    if (weekly) {
+      // Days the rider chose stay; so does anything already committed to the Bolt.
+      const firm = addDays(today, 6);
+      const week = range(nextWeek, 7).filter((x) => x >= firm && x <= to && !chosen.some((c) => c.date === x));
+      const ours = outcome;
+      const theirs = await plan(ours.plan.filter((s) => !week.includes(s.date)), week, d.llm!);
+      if (theirs.source === "claude" && theirs.validation.ok) {
+        outcome = theirs;
+        designedWeek = true;
+      }
+    }
     if (dry) {
       // A test of the planner: nothing is saved or sent to the Bolt. What it would plan, and the
       // numbers it planned from, are kept for diagnosis.
@@ -437,7 +494,7 @@ export const handlers: Record<string, Handler> = {
       from: today,
       to,
       ctx,
-      reason: outcome.source === "claude" ? outcome.summary : `Standard week: ${outcome.why}`,
+      reason: outcome.source === "default" ? `Planned by the app's rules: ${outcome.why}` : trigger ? `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: ${ill ? "resting until you're ready to train" : "the coming days have been adjusted to fit"}.` : outcome.summary,
       ...(trigger ? { rule: trigger } : {}),
       // The rider changing today's time is the rider's own change, so today may change too.
       approvedBy: timeChanged.has(today) ? "rider" : trigger ? "auto_rule" : "planner",
@@ -445,11 +502,13 @@ export const handlers: Record<string, Handler> = {
     let r = await commit();
     if (!r.ok && full && (steady.length || steadyRest.length)) {
       // The next two days couldn't be kept: plan the fortnight without holding them.
-      outcome = await plan(fixedFull, undefined);
+      // (By rule: a second design call would double the cost for two days' difference.)
+      outcome = await plan(fixedFull, undefined, null);
       r = await commit();
     }
     if (!r.ok) throw new Error(r.reason === "invalid" ? `Plan failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
     await d.store.setCursor("horizon_end", to);
+    if (designedWeek) await d.store.setCursor("claude_week", nextWeek);
     // A full re-plan doses every new key day from the levels as it plans; the nightly roll-forward
     // keeps days already planned, so it re-checks their doses (e.g. levels easing after a break).
     if (!full) await d.store.enqueue("redose", evening ? { evening: true } : {}, { dedupeKey: `redose:nightly:${today}` });
@@ -457,9 +516,46 @@ export const handlers: Record<string, Handler> = {
     await d.store.enqueue("audit", {}, { dedupeKey: `audit:plan:${job.id}`, runAfter: (d.now ?? Date.now)() + 3 * 60_000 });
     // Only automatic rule changes notify: the rider already knows about changes they asked for,
     // and the nightly roll-forward adds a new day every night.
-    if (trigger && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });
+    if (trigger && !ill && r.written > 0) await safeNotify(d, { title: "Plan changed", body: `${trigger[0]!.toUpperCase()}${trigger.slice(1)}: your next days have been adjusted.`, url: "/#plan", tag: "plan" });
+  },
+
+  /** Sunday evening: the week in review (review.ts), read by Today. Rules only, no AI call. */
+  async "weekly-review"(_job, d) {
+    const today = d.today();
+    const rider = await d.rider();
+    const ws = weekStart(today);
+    const days = range(ws, daysBetween(ws, today) + 1);
+    const planned = (await d.store.sessionsBetween(ws, today)).filter((s) => s.status !== "swapped");
+    const entries = await d.store.levelEntries(ws, today);
+    const byDay = new Map(rider.ctx(today).history.filter((h) => !h.estimated).map((h) => [h.date, h]));
+    const rides = (await Promise.all(days.map(async (date) => {
+      const day = await d.store.dayRides(date);
+      const total = day.reduce((t, r) => t + r.minutes, 0);
+      // The day's load shared by time, so a commute's load isn't pinned on the training ride.
+      return day.map((r) => ({ date, minutes: r.minutes, commute: r.isCommute, tss: total ? ((byDay.get(date)?.tss ?? 0) * r.minutes) / total : 0 }));
+    }))).flat();
+    const review = weeklyReview({
+      today,
+      planned,
+      rides,
+      scores: Object.fromEntries(entries.filter((e) => e.score !== undefined && e.score !== null).map((e) => [e.date, e.score!])),
+      levels: entries.map((e) => ({ name: SYSTEM_NAMES[e.system], before: e.before, after: e.after })),
+      ahead: (await d.store.sessionsBetween(today, addDays(today, 13))).filter((s) => s.status === "planned"),
+      ctx: rider.ctx(today),
+    });
+    await d.store.setCursor("weekly_review", JSON.stringify(review));
   },
 };
+
+const flaggedOn = (flags: ValidationContext["healthFlags"], date: string) => flags.some((f) => f.startedAt <= date && (!f.clearedAt || date < f.clearedAt));
+const returningOn = (flags: ValidationContext["healthFlags"], date: string) => stageOn(returnRamp(flags, date), date) !== null;
+
+/** A missed or failed key session back in the plan where the rules allow, unless it's there already. */
+function placeRequired<T extends { date: string; libraryId: string }>(plan: (T & PlanSession & { reason: string })[], ctx: ValidationContext, q: { libraryId: string; reason: string }, open: string[], levels: Awaited<ReturnType<Store["levels"]>>) {
+  if (plan.some((s) => s.libraryId === q.libraryId && s.date > ctx.today && s.date <= addDays(ctx.today, 6))) return plan;
+  const r = placeKey(plan, ctx, q.libraryId, { open: open.filter((x) => x <= addDays(ctx.today, 7)), reason: q.reason, levels });
+  return r ? r.plan.map((s) => ({ ...s, reason: s.reason ?? "" })) as typeof plan : plan;
+}
 
 /** Rolling log of the last 50 planner runs (attempts, why any were sent back, time taken), so
  * retries can be spotted and fixed. Best-effort: never fails the job. */
@@ -516,54 +612,43 @@ export interface RebalancePayload {
   to: { libraryId: string; params: Record<string, number> } | null;
 }
 
-/** Re-plan the six days after a swap. Returns what moved (empty if nothing needed to change). */
+/** Rebalance the six days after a swap by rule (repair.ts): instant and free. Returns what moved
+ * (empty if nothing needed to change). */
 export async function rebalanceAfterSwap(d: Deps, payload: RebalancePayload, opts: { notify: boolean }): Promise<{ moved: string[]; summary: string }> {
-  {
-    const { date, from, to: toSession } = payload;
-    const today = d.today();
-    const rider = await d.rider();
-    const ctx = rider.ctx(today);
-    const end = addDays(today, 13);
-    const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
-    const eventDays = new Set(ctx.events.map((e) => e.date));
-    const riderChosen = new Set(stored.filter((s) => s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)).map((s) => s.date));
-    const open = range(addDays(date, 1), 6).filter((x) => x >= today && x <= end && !eventDays.has(x) && !riderChosen.has(x));
-    if (open.length === 0) return { moved: [], summary: "" };
-    const isKey = (id?: string | null) => Boolean(id && LIBRARY_BY_ID[id]?.isKey);
-    const name = (x: { libraryId: string } | null) => (x ? (LIBRARY_BY_ID[x.libraryId]?.name ?? x.libraryId) : "rest");
-    const required = from && isKey(from.libraryId) && !isKey(toSession?.libraryId) ? [{ libraryId: from.libraryId, reason: `The rider swapped this out on ${date}. Put it back this week where the spacing rules allow.` }] : [];
-    const tss = (x: { libraryId: string; params: Record<string, number> } | null) => (x ? Math.round(estimateTss(buildSession(x.libraryId, x.params))) : 0);
-    const situation = `The rider swapped ${date} from ${name(from)} (TSS ${tss(from)}${isKey(from?.libraryId) ? ", key" : ""}) to ${name(toSession)} (TSS ${tss(toSession)}${isKey(toSession?.libraryId) ? ", key" : ""}). Rebalance only the dates to plan.${payload.note ? ` ${payload.note}` : ""}`;
-    const fixed = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
-    const monthStart = `${today.slice(0, 7)}-01`;
-    const spent = (await d.store.usageSince(monthStart)).reduce((t, u) => t + u.costGbp, 0);
-    const llm = spent >= PLAN_SPEND_STOP_GBP ? null : (d.llm ?? null);
-    const recent = (await d.store.sessionsBetween(addDays(today, -14), addDays(today, -1))).filter((s) => s.status !== "swapped").map((s) => ({ date: s.date, session: s.libraryId }));
-    const levels = await d.store.levels(d.today());
-    const retries: string[][] = [];
-    const t0 = (d.now ?? Date.now)();
-    const outcome = await planWithClaude(llm, { today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, ...(rider.fitness ? { fitness: rider.fitness } : {}), fixed, open, required, situation, recent, levels }, {
-      effort: "medium",
-      logUsage: (u) => d.store.logUsage({ ...u, costGbp: costGbp(u.model, u), at: new Date((d.now ?? Date.now)()).toISOString() }),
-      onRetry: (_attempt, problems) => void retries.push(problems),
-    });
-    await logPlannerRun(d, { route: "rebalance", full: false, outcome, retries, ms: (d.now ?? Date.now)() - t0 });
-    // Without Claude the standard week would ignore the swap entirely; keep the plan as it is then.
-    if (outcome.source !== "claude") return { moved: [], summary: "" };
-    const before = new Map(stored.filter((s) => open.includes(s.date)).map((s) => [s.date, s]));
-    const moved = open.flatMap((x) => {
-      const a = before.get(x);
-      const b = outcome.plan.find((s) => s.date === x);
-      const same = a && b ? a.libraryId === b.libraryId && sameParams(a.params, b.params) : !a && !b;
-      // A dose re-sized under the same name isn't worth a line ("sprints to sprints").
-      return same || (a && b && name(a) === name(b)) ? [] : [`${shortDay(x)}: ${a ? name(a) : "rest"} to ${b ? name(b) : "rest"}`];
-    });
-    if (moved.length === 0) return { moved: [], summary: outcome.summary };
-    const r = await commitPlanChange(d.store, d.writer, { plan: outcome.plan, from: today, to: end, ctx, reason: outcome.summary, rule: "rebalance after swap", approvedBy: "auto_rule", ftp: rider.ftp });
-    if (!r.ok) throw new Error(r.reason === "invalid" ? `Rebalance failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
-    if (opts.notify) await safeNotify(d, { title: "Week rebalanced", body: `${moved.join("; ")}. ${outcome.summary}`, url: "/#plan", tag: "plan" });
-    return { moved, summary: outcome.summary };
-  }
+  const { date, from, to: toSession } = payload;
+  const today = d.today();
+  const rider = await d.rider();
+  const ctx = rider.ctx(today);
+  const end = addDays(today, 13);
+  const stored = (await d.store.sessionsBetween(today, end)).filter((s) => s.status === "planned");
+  const eventDays = new Set(ctx.events.map((e) => e.date));
+  const riderChosen = new Set(stored.filter((s) => s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)).map((s) => s.date));
+  const open = range(addDays(date, 1), 6).filter((x) => x > today && x <= end && !eventDays.has(x) && !riderChosen.has(x));
+  if (open.length === 0) return { moved: [], summary: "" };
+  const isKey = (id?: string | null) => Boolean(id && LIBRARY_BY_ID[id]?.isKey);
+  const name = (x: { libraryId: string } | null) => (x ? (LIBRARY_BY_ID[x.libraryId]?.name ?? x.libraryId) : "rest");
+  const dropped = from && isKey(from.libraryId) && !isKey(toSession?.libraryId) ? from : undefined;
+  const added = isKey(toSession?.libraryId) && !isKey(from?.libraryId);
+  const current = stored.map((s) => ({ date: s.date, slot: s.slot, libraryId: s.libraryId, params: s.params, reason: s.reason }));
+  // The missed key session isn't put back while easing back from illness or injury.
+  const easing = Boolean(activeFlag(ctx.healthFlags) || returnRamp(ctx.healthFlags, today));
+  const plan = rebalance(current, ctx, { date, ...(dropped && !easing ? { dropped } : {}), added, open, levels: await d.store.levels(today) }).map((s) => ({ ...s, reason: s.reason ?? "" }));
+  const before = new Map(current.filter((s) => open.includes(s.date)).map((s) => [s.date, s]));
+  let changed = false;
+  const moved = open.flatMap((x) => {
+    const a = before.get(x);
+    const b = plan.find((s) => s.date === x);
+    const same = a && b ? a.libraryId === b.libraryId && sameParams(a.params, b.params) : !a && !b;
+    if (!same) changed = true;
+    // A dose re-sized under the same name isn't worth a line ("sprints to sprints").
+    return same || (a && b && name(a) === name(b)) ? [] : [`${shortDay(x)}: ${a ? name(a) : "rest"} to ${b ? name(b) : "rest"}`];
+  });
+  if (!changed) return { moved: [], summary: "" };
+  const summary = dropped && moved.length ? `${name(dropped)} moved so your week keeps its hard session.` : added && moved.length ? "Another hard session eased, so your week isn't overloaded." : "The days after your change were eased to fit.";
+  const r = await commitPlanChange(d.store, d.writer, { plan, from: today, to: end, ctx, reason: summary, rule: "rebalance after swap", approvedBy: "auto_rule", ftp: rider.ftp });
+  if (!r.ok) throw new Error(r.reason === "invalid" ? `Rebalance failed validation: ${r.validation.findings.map((f) => f.message).join("; ")}` : r.message);
+  if (opts.notify && moved.length) await safeNotify(d, { title: "Week rebalanced", body: `${moved.join("; ")}. ${summary}`, url: "/#plan", tag: "plan" });
+  return { moved, summary };
 }
 
 /** The block's FTP projection, logged once a week (and when none exists for this block), and
@@ -626,7 +711,9 @@ async function updateLevel(d: Deps, date: string, planned: StoredSession, activi
   // but isn't a failure to progress (RPE still catches "far too hard").
   const isKey = Boolean(LIBRARY_BY_ID[planned.libraryId]?.isKey);
   const outcome = isKey && facts.scoreParts?.efforts !== undefined ? { score: Math.round(facts.scoreParts.efforts * 10) } : { completion: facts.durationS / plannedS };
-  const after = nextLevel(before, lvl.level, sys, { ...outcome, ...(rpe ? { rpe } : {}) });
+  const scored = nextLevel(before, lvl.level, sys, { ...outcome, ...(rpe ? { rpe } : {}) });
+  // While easing back from illness or injury, a short or hard-feeling ride isn't a failure.
+  const after = returningOn((await d.rider()).ctx(d.today()).healthFlags, date) ? Math.max(before, scored) : scored;
   // What the app would have said beforehand, from the level before the session: logged so the
   // predictions can be scored against what happened (projection.ts).
   const ready = date >= addDays(d.today(), -1) ? (JSON.parse((await d.store.getCursor("readiness")) ?? "null") as { state?: "green" | "amber" | "red"; at?: string } | null) : null;

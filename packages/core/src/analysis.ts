@@ -336,7 +336,7 @@ export function scoreSession(facts: RideFacts, plan: Workout | null, watts: numb
     if ((100 * ((pw[i + 1]! - pw[a]!) / (i + 1 - a))) / ftp >= floorPct) aTargeted += 1 / 60;
   }
   const aHard = actual[1]! + actual[2]! + actual[3]!;
-  const excessFrac = Math.max(0, aHard - pHard * 1.2 - 3) / Math.max(30, plannedMin);
+  const excessFrac = Math.max(0, aHard - pHard * 1.2 - 3) / Math.max(30, plannedMin, watts.length / 60);
   const restraint = 1 - Math.min(1, excessFrac * 1.5);
   const hit = pHard > 0 ? Math.min(1, aTargeted / pHard) : 1;
   const intensity = 10 * (pHard >= 5 ? 0.7 * hit + 0.3 * restraint : restraint);
@@ -344,7 +344,10 @@ export function scoreSession(facts: RideFacts, plan: Workout | null, watts: numb
   // Load: within +/-20% of planned TSS scores full marks, tapering outside it.
   const pTss = estimateTss(plan);
   const r = pTss > 0 ? rideTss(watts, ftp) / pTss : 1;
-  const load = Math.max(0, Math.min(10, r < 0.8 ? 10 - (0.8 - r) * 20 : r > 1.2 ? 10 - (r - 1.2) * 12.5 : 10));
+  // Load above plan because the ride was longer costs less than load from riding harder.
+  const perMinute = r / Math.max(1, watts.length / 60 / Math.max(1, plannedMin));
+  const over = 12.5 * Math.max(0, perMinute - 1.2) + 4 * Math.max(0, r - Math.max(1.2, perMinute));
+  const load = Math.max(0, Math.min(10, r < 0.8 ? 10 - (0.8 - r) * 20 : 10 - over));
 
   // Weights by kind of session: key sessions are mostly about the efforts; endurance mostly
   // about riding easy for the time.

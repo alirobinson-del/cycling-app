@@ -2,7 +2,7 @@
 // the words with {placeholders} that the app fills, so no number can be invented. If the model
 // is unavailable or breaks the rules, a deterministic verdict is used instead.
 
-import { LIBRARY_BY_ID, type RideFacts } from "@coach/core";
+import { LIBRARY_BY_ID, PURPOSE, type RideFacts } from "@coach/core";
 import type { LlmReply, LlmTurn, PlannerLlm } from "./planner-ai";
 
 export interface Verdict {
@@ -86,11 +86,18 @@ export function rulesVerdict(f: RideFacts): Verdict {
   };
 }
 
+export function recoveryVerdict(f: RideFacts, health: "off" | "returning"): Verdict {
+  const what = `${Math.round(f.durationS / 60)} minutes${f.avgW !== undefined && f.hasPower ? ` at an average of ${f.avgW} W` : ""}.`;
+  return health === "off"
+    ? { summary: what, insight: "Not scored: you're recovering, so it counts for time and load only.", nextTime: "Keep it easy, and stop if anything hurts. Tell the coach when you're ready to train again.", source: "rules" }
+    : { summary: what, insight: "You're easing back in, so finishing comfortably matters more than the numbers.", nextTime: "If it hurt, or left you unusually tired the next day, tell the coach before the plan steps up.", source: "rules" };
+}
+
 const SYSTEM = `You write a short post-ride debrief for an amateur road and time-trial cyclist. British English, blunt, specific, no cheerleading.
 You get a JSON object of facts. Write three fields:
-- summary: one sentence on how the ride went against its purpose.
+- summary: one sentence on how the ride went against its purpose (the purpose and goal keys say what it was for).
 - insight: one sentence with the single most useful observation from the facts.
-- next_time: one concrete action for the next similar session.
+- next_time: one concrete action for the next similar session. Never suggest a different workout or more intensity than planned; the plan decides that.
 If ride_type is present, this was an extra ride (a commute or easy spin), not the planned session: say so and judge it only as easy riding. If uploads is present, the session was ridden across several uploads (e.g. the head unit stopped); treat them as one ride and don't call it short.
 Numbers: never type a number yourself. Insert facts by writing their key in braces, e.g. {rep4_w} or {score}. Only use keys that are present. Words like "two" or "first" are fine.`;
 
@@ -114,14 +121,17 @@ export async function writeVerdict(
   f: RideFacts,
   plannedId: string | null,
   rpe: number | undefined,
+  about: { goal?: string; health?: "off" | "returning" | null } = {},
   logUsage?: (u: LlmReply["usage"] & { model: string }) => Promise<void> | void,
 ): Promise<Verdict> {
+  // Recovering or easing back: no score, no advice to go harder, and no AI call.
+  if (about.health) return recoveryVerdict(f, about.health);
   const fallback = rulesVerdict(f);
   if (!llm || !f.hasPower) return fallback;
-  const facts = debriefFacts(f, plannedId, rpe);
+  const facts = { ...debriefFacts(f, plannedId, rpe), ...(plannedId && PURPOSE[plannedId] ? { purpose: PURPOSE[plannedId]!.short } : {}), ...(about.goal ? { goal: about.goal } : {}) };
   const turns: LlmTurn[] = [{ role: "user", content: JSON.stringify(facts) }];
   try {
-    const reply = await llm.send(SYSTEM, turns, { effort: "medium", schema: SCHEMA });
+    const reply = await llm.send(SYSTEM, turns, { effort: "low", schema: SCHEMA });
     await logUsage?.({ model: reply.model, ...reply.usage });
     if (reply.stopReason !== "end_turn") return fallback;
     const j = JSON.parse(reply.text) as { summary: string; insight: string; next_time: string };

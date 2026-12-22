@@ -31,6 +31,8 @@ export async function enqueueScheduled(store: Pick<SupabaseStore, "enqueue">, ms
   // Plan once a day at 20:00, a few minutes after that slot's poll, so tomorrow's session is
   // settled the evening before (reviewing today's ride) rather than changing overnight.
   if (t.hour >= 20) await store.enqueue("plan-horizon", { review: t.date }, { dedupeKey: `plan-eve:${t.date}`, runAfter: ms + 5 * 60_000 });
+  // The week in review, on Sunday evening after the plan has settled.
+  if (t.hour >= 20 && new Date(`${t.date}T12:00:00Z`).getUTCDay() === 0) await store.enqueue("weekly-review", {}, { dedupeKey: `review:${t.date}`, runAfter: ms + 10 * 60_000 });
   // Fitness model at 19:00, before the evening plan reads it.
   if (t.hour >= 19) await store.enqueue("fitness", {}, { dedupeKey: `fitness:${t.date}` });
   // Bolt check every hour through the riding day (Intervals.icu and its Wahoo upload).
