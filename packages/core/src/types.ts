@@ -112,6 +112,8 @@ export interface HealthFlag {
   kind: "ill" | "injured" | "pain";
   startedAt: string;
   clearedAt?: string;
+  /** The rider moved ahead in their return: it counts from this day, not the day cleared (advance.ts). */
+  rampFrom?: string;
 }
 
 export interface PlannedDay {

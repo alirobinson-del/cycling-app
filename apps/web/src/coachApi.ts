@@ -101,6 +101,12 @@ export const requestReplan = (dates?: string[], design = false) => call<{ ok: bo
 export interface ReturnOutline { days_off: number; until: string; weeks: string[] }
 export const previewReturn = () => call<{ ok: boolean; message?: string; summary?: string; outline?: ReturnOutline | null }>({ action: "return-preview" });
 export const startReturn = () => call<{ ok: boolean; message?: string }>({ action: "return" });
+export interface MoveLine { hours: number; keys: number }
+export interface MovePreview { label: string; now: [MoveLine, MoveLine]; then: [MoveLine, MoveLine]; firstHard?: { date: string; name: string }; cautions: string[]; declare: string; stamp: string }
+export interface MoveRequest { choice: string; hours: number; weeks: number }
+export const previewMove = (m: MoveRequest) => call<{ ok: boolean; message?: string; preview?: MovePreview }>({ action: "move-preview", ...m });
+export const confirmMove = (m: MoveRequest & { stamp: string; declared: boolean }) => call<{ ok: boolean; message?: string; changed?: boolean; label?: string }>({ action: "move", ...m });
+export const undoMove = () => call<{ ok: boolean; message?: string }>({ action: "move-undo" });
 export type WeeklyReview = import("@coach/core").WeeklyReview;
 export const weeklyReview = () => call<{ review: WeeklyReview | null }>({ action: "review" });
 export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });

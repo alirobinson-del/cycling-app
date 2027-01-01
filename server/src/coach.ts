@@ -2,6 +2,7 @@
 // the validator checks each proposal before the rider sees it, and nothing is written until
 // the rider taps Accept (commitPlanChange re-validates and checks the plan hasn't moved on).
 
+import type { MoveView } from "./advance";
 import { activeFlag, addDays, range, returnRamp, stageMinutes, stageOn, buildSession, describeWorkout, LIBRARY, LIBRARY_BY_ID, type PlannedSessionInput, validate, blockOf } from "@coach/core";
 import { commitPlanChange } from "./commit";
 import type { Deps } from "./jobs";
@@ -42,6 +43,7 @@ Rules you never break:
 - Hold firm on safety limits even if the rider pushes. Say which rule and why, briefly.
 - If the rider reports a new illness, injury or pain, call flag_health straight away. The plan becomes rest until they're ready.
 - When a flagged rider says they're better, ready or cleared, call propose_return: the app builds a graded return and shows it as a card to accept. First, if it was a crash with a head injury, a broken bone, surgery, chest symptoms or a fever in the last few days, ask whether a doctor or physio has cleared them, and only propose the return once they say yes. If they're unsure or still in pain, don't propose it. Never tell them they are medically fit.
+- If they say they've been riding without recording it and the plan is behind them, you can't move the plan on: tell them to use "I'm further on than this" on the Plan tab, which counts that riding and shows the new fortnight before anything changes.
 - During a graded return, don't propose anything harder or longer than the return allows.
 - Be honest about evidence strength: say when something rests on weak evidence or coaching practice.
 - Keep replies under about 120 words unless the rider asks for detail.
@@ -110,6 +112,13 @@ export interface CoachStore {
 export interface CoachDeps extends Deps {
   /** The rider as they'd be if cleared to train today; and saving that clearance. */
   returning?: { rider: () => Promise<Pick<Rider, "ftp" | "goal" | "skeleton" | "ctx">>; save: () => Promise<void> };
+  /** Moving ahead in the plan (advance.ts): the rider under a changed view, and saving the move. */
+  moving?: {
+    rider: (view: MoveView) => Promise<Pick<Rider, "ftp" | "goal" | "skeleton" | "ctx">>;
+    hasRace: () => Promise<boolean>;
+    save: (view: MoveView, label: string) => Promise<void>;
+    last: () => Promise<{ view: MoveView; undo: () => Promise<void> } | null>;
+  };
   coachStore: CoachStore;
   weightKg: number;
 }

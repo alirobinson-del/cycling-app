@@ -238,8 +238,8 @@ export type HealthKind = HealthFlag["kind"];
 export async function loadHealthFlags(): Promise<HealthFlag[]> {
   if (!supabase) return [];
   const since = new Date(Date.now() - 35 * 86_400_000).toISOString().slice(0, 10);
-  const { data } = await supabase.from("health_flags").select("kind, started_at, cleared_at").or(`cleared_at.is.null,cleared_at.gte.${since}`);
-  return (data ?? []).map((f) => ({ kind: f.kind as HealthKind, startedAt: f.started_at as string, ...(f.cleared_at ? { clearedAt: f.cleared_at as string } : {}) }));
+  const { data } = await supabase.from("health_flags").select("kind, started_at, cleared_at, ramp_from").or(`cleared_at.is.null,cleared_at.gte.${since}`);
+  return (data ?? []).map((f) => ({ kind: f.kind as HealthKind, startedAt: f.started_at as string, ...(f.cleared_at ? { clearedAt: f.cleared_at as string } : {}), ...(f.ramp_from ? { rampFrom: f.ramp_from as string } : {}) }));
 }
 
 export async function flagHealth(kind: HealthKind, date: string): Promise<string | null> {
@@ -248,6 +248,14 @@ export async function flagHealth(kind: HealthKind, date: string): Promise<string
   if (!u.user) return "Not signed in";
   const { error } = await supabase.from("health_flags").insert({ user_id: u.user.id, kind, started_at: date });
   return error ? error.message : null;
+}
+
+/** The latest move ahead that can still be undone (the server checks again). */
+export async function latestMove(): Promise<{ label: string; madeOn: string } | null> {
+  if (!supabase) return null;
+  const since = new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10);
+  const { data } = await supabase.from("plan_moves").select("label, made_on").is("undone_at", null).gte("made_on", since).order("id", { ascending: false }).limit(1);
+  return data?.[0] ? { label: data[0].label as string, madeOn: data[0].made_on as string } : null;
 }
 
 /** The latest automatic plan change in the last two days (rebalance after a swap, missed session...). */

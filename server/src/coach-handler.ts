@@ -12,6 +12,7 @@ import { type Deps, type RebalancePayload, rebalanceAfterSwap, REPORTED_REASON, 
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider, returnStart } from "./rider";
+import { confirmMove, moveStore, planMove, undoMove } from "./advance";
 import type { RiderDb } from "./rider-db";
 import { claudeKey, openRider, spentThisMonth } from "./riders";
 import { londonNow } from "./time";
@@ -114,7 +115,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const { data: prof } = await db.from("profile").select("weight_kg, ftp_w").maybeSingle();
   if (!prof) return json({ error: "Finish setting up first." }, 409);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync" | "return-preview" | "return" | "review"; design?: boolean; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync" | "return-preview" | "return" | "review" | "move-preview" | "move" | "move-undo"; choice?: string; hours?: number; weeks?: number; stamp?: string; declared?: boolean; design?: boolean; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey });
@@ -161,6 +162,17 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       },
     },
   };
+
+  deps.moving = moveStore(db, today, (view) => loadRider(db, intervals, today(), { move: view }), () => { rider = null; });
+
+  // "I'm further on than this" on Plan: see the new fortnight, then confirm it. No AI call.
+  const move = { choice: String(body.choice ?? ""), hours: Number(body.hours ?? 0), weeks: Number(body.weeks ?? 0) };
+  if (body.action === "move-preview") {
+    const p = await planMove(deps, move);
+    return json(p.ok ? { ok: true, preview: p.preview } : p);
+  }
+  if (body.action === "move") return json(await confirmMove(deps, { ...move, ...(body.stamp ? { stamp: body.stamp } : {}), declared: body.declared === true }));
+  if (body.action === "move-undo") return json(await undoMove(deps));
 
   // "I'm ready to ride" on Today or in Settings: the outline first, then the return itself. No AI call.
   if (body.action === "return-preview") {

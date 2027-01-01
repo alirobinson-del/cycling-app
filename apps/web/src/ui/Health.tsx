@@ -43,6 +43,7 @@ export function HealthCard({ app, onMessage }: { app: App; onMessage: (m: string
         {ramp.stages.map((x, i) => <span key={i} className={i < stage ? "past" : i === stage ? "now" : ""} style={{ height: `${x.share * 100}%` }} />)}
       </div>
       <span className="small">{WORK[s.keys]}, up to {hours(stageMinutes(ramp, stage, skeleton))} by {weekday(addDays(ramp.from, stage * 7 + 6))}. If anything hurts, {app.hasAi ? "tell the coach" : "say so in Settings"}.</span>
+      <a className="link-btn" href="#plan" style={{ alignSelf: "flex-start", textDecoration: "none" }}>Further on than this? Move ahead in Plan</a>
     </section>
   );
 }

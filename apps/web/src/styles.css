@@ -279,6 +279,22 @@ html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 .return-weeks li { display: grid; grid-template-columns: 72px 1fr; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
 .return-weeks li:last-child { border-bottom: 0; }
 
+/* Moving ahead: the fortnight now against the fortnight after. */
+.move-part { display: flex; flex-direction: column; gap: 10px; }
+.move-part h3 { margin: 0; }
+.move-table { width: 100%; border-collapse: collapse; }
+.move-table th { text-align: left; font-weight: 600; font-size: 14px; }
+.move-table thead th { color: var(--muted); font-size: 13px; padding-bottom: 6px; }
+.move-table tbody th, .move-table td { padding: 12px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.move-table td { width: 30%; }
+.move-table td > span { display: block; }
+.move-table .mono { font-size: 17px; font-weight: 700; color: var(--muted); }
+.move-table .after .mono { color: var(--text); }
+.move-cautions { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 14px; background: var(--inset); border: 1px solid var(--warn); font-size: 14px; color: var(--text-2); }
+.move-cautions p { margin: 0; }
+.tick-box { width: 24px; height: 24px; border-radius: 8px; border: 2px solid var(--line-2); flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
+.option[aria-checked="true"] .tick-box { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
 /* Coach prompts: one row that scrolls sideways, so the conversation keeps the height. */
 .chip-row { display: flex; gap: 8px; padding: 8px 16px 4px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none; }
 .chip-row::-webkit-scrollbar { display: none; }
@@ -296,3 +312,5 @@ html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 .checks li { display: flex; gap: 12px; align-items: flex-start; }
 .check-ico { width: 26px; height: 26px; flex: none; border-radius: 8px; display: grid; place-items: center; font-weight: 700; color: var(--ok-soft); background: color-mix(in srgb, var(--ok) 16%, transparent); }
 .checks .todo .check-ico { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

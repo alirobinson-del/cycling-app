@@ -1,5 +1,6 @@
 import { activeFlag, returnRamp, addDays, blockOf, EMPHASIS_NAMES, EMPHASIS_WHY, taperWindows, windowOn, GOAL_PROFILES, KIND_NAMES, LEG_LOAD_NAMES, type LegLoad, type TrainingPattern, buildSession, buildSkeleton, describeWorkout, type GoalType, recommendHours, summarise, type TrainingEvent, weekStart } from "@coach/core";
 import { EditDay } from "../ui/EditDay";
+import { MoveAhead } from "../ui/MoveAhead";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
 import { DifficultyGauge, difficultyFor } from "../ui/Difficulty";
 import { Wave } from "../ui/Wave";
@@ -39,7 +40,7 @@ const hrs = (m: number) => `${Math.round(m / 6) / 10} h`;
 
 /** The whole block at a glance (like TrainerRoad's plan calendar): each week's phase, target
  * hours and long ride, with the hours planned so far for the weeks in the 14-day plan. */
-function BlockOutlook({ app }: { app: App }) {
+function BlockOutlook({ app, onMessage }: { app: App; onMessage: (m: string) => void }) {
   const { derived } = app;
   const [open, setOpen] = useState(false);
   const block = blockOf(derived.skeleton, derived.today);
@@ -98,6 +99,7 @@ function BlockOutlook({ app }: { app: App }) {
       {ahead.length > 3 && (
         <button className="btn press" style={{ minHeight: 40 }} onClick={() => { cue("tick"); setOpen(!open); }}>{open ? "Show less" : `Show all ${ahead.length} weeks`}</button>
       )}
+      <MoveAhead app={app} onMessage={onMessage} />
     </div>
   );
 }
@@ -160,7 +162,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           {msg ?? <><span style={{ color: "var(--info)", fontWeight: 600 }}>{auto!.rule === "rebalance after swap" ? "Rebalanced after your change" : `Adjusted: ${auto!.rule}`}</span> · {auto!.reason}</>}
         </div>
       )}
-      {activeFlag(derived.ctx.healthFlags) ? <div className="banner">Your plan is resting. When you're ready, tap "I'm ready to ride" on Today{app.hasAi ? " or tell the coach" : ""}, and the fortnight fills with a gradual return.</div> : <BlockOutlook app={app} />}
+      {activeFlag(derived.ctx.healthFlags) ? <div className="banner">Your plan is resting. When you're ready, tap "I'm ready to ride" on Today{app.hasAi ? " or tell the coach" : ""}, and the fortnight fills with a gradual return.</div> : <BlockOutlook app={app} onMessage={setMsg} />}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {!activeFlag(derived.ctx.healthFlags) && derived.horizon.map((d, i) => {
           const s = d.sessions[0];

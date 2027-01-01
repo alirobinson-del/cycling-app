@@ -91,3 +91,11 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - The owner can't see a guest's training in the app, but controls the database, and the app says so.
 - Garmin and Wahoo differ only in wording and in which Intervals.icu switches are checked. Intervals.icu does the sending, about a week ahead.
 - A guest can use their own Claude key (Settings, 1 Jan 2027). It is checked with a free call, kept encrypted in Vault, and comes before any allowance from the owner. It never falls back to the owner's key: at the guest's limit (£1 to £15 a month) or if it stops working, the plan carries on by rule. Spend on it is logged apart (`llm_usage.own_key`).
+
+## Moving ahead in the plan (1 Jan 2027)
+
+- A rider can say they're further on than the plan thinks ("I'm further on than this" on Plan) and choose a later week of their return, or a later week of the block (`packages/core/src/advance.ts`, `server/src/advance.ts`). It is their override, so the app warns and doesn't forbid, beyond the usual training rules.
+- Two steps. Step 1: hours a week ridden but never recorded, and the week to be in. Step 2: the new fortnight against the present one, the first hard session, cautions, and a statement to tick. The server only confirms with the tick and the stamp of the exact preview shown.
+- Unrecorded riding fills empty days at 45 TSS an hour and adds to fitness. A day with a real file is never estimated, so a late upload replaces its estimate.
+- Today's ride and rides the rider chose stay. A block that counts back from a race keeps its weeks; only the return can be shortened. Nothing moves while ill or injured.
+- Each move is kept in `plan_moves` and can be undone for 14 days. Undo restores the week and plans the fortnight afresh. The coach can't move the plan; it points to the button.

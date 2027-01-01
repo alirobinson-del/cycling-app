@@ -241,6 +241,28 @@ describe.skipIf(!REST || !PG)("two riders", () => {
     expect(Number(sql(`select count(*) from planned_sessions where reason='x'`))).toBe(0);
   });
 
+  it("moves a rider ahead in their own plan, in two steps, and back again", async () => {
+    const before = everything(A);
+    const start = () => sql(`select start_date from blocks where user_id='${B}'`);
+    const from = start();
+    const move = { choice: "week:2", hours: 5, weeks: 3 };
+    const p = await coach({ action: "move-preview", ...move }, B);
+    expect(p, JSON.stringify(p)).toMatchObject({ ok: true });
+    expect(start()).toBe(from);
+    expect(await coach({ action: "move", ...move, stamp: p.preview.stamp }, B)).toMatchObject({ ok: false });
+    expect(await coach({ action: "move", ...move, stamp: p.preview.stamp, declared: true }, B)).toMatchObject({ ok: true });
+    expect(start()).toBe(addDays(from, -14));
+    expect(sql(`select weeks||','||unrecorded_hours from plan_moves where user_id='${B}'`)).toBe("2,5.0");
+    // Seen by its own rider only, and written only by the server.
+    expect(await (await asUser(B, "plan_moves?select=label")).json()).toHaveLength(1);
+    expect(await (await asUser(A, "plan_moves?select=label")).json()).toEqual([]);
+    expect((await asUser(B, "plan_moves", { method: "POST", body: JSON.stringify({ user_id: B, made_on: today, label: "x" }) })).status).toBe(403);
+    expect(await coach({ action: "move-undo" }, B)).toMatchObject({ ok: true });
+    expect(start()).toBe(from);
+    expect(await coach({ action: "move-undo" }, B)).toMatchObject({ ok: false });
+    expect(everything(A)).toBe(before);
+  }, 30_000);
+
   it("keeps the owner's run going when the guest's Intervals.icu fails", async () => {
     icu["guest-key-000"]!.down = true;
     for (const id of [A, B]) sql(`insert into jobs(user_id,kind,dedupe_key) values('${id}','poll-activities','fail-test')`);

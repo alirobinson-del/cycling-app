@@ -1,6 +1,7 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { activeFlag, addDays, daysBetween, assessReadiness, type HealthFlag, returnRamp, shiftedStart, stepFitness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { activeFlag, shiftCadence, unrecordedDays, unrecordedFitness, withRampFrom, addDays, daysBetween, assessReadiness, type HealthFlag, returnRamp, shiftedStart, stepFitness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import { type Fitness, expandPatterns, kindOfSport, syncedLegLoad, type TrainingPattern, type WellnessDay } from "@coach/core";
+import type { MoveView } from "./advance";
 import type { RiderDb } from "./rider-db";
 import type { IntervalsClient } from "./intervals";
 
@@ -18,8 +19,8 @@ export interface Rider {
 
 /** `returning`: load the rider as they'd be if they were cleared to train today (flag cleared, block
  * moved on by the time lost), to plan a return before anything is saved. */
-export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: string, opts: { returning?: boolean } = {}): Promise<Rider> {
-  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins, fitnessNow, indoor] = await Promise.all([
+export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: string, opts: { returning?: boolean; move?: MoveView } = {}): Promise<Rider> {
+  const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins, fitnessNow, indoor, moves] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),
     db.from("gym_days").select("*"),
@@ -37,6 +38,7 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
     db.from("wellness_checkins").select("*").gte("date", addDays(today, -35)),
     db.from("app_state").select("value").eq("key", "cursor:fitness").maybeSingle(),
     db.from("indoor_days").select("date").gte("date", today),
+    db.from("plan_moves").select("id, unrecorded_from, unrecorded_to, unrecorded_hours").is("undone_at", null).gte("unrecorded_to", addDays(today, -42)),
   ]);
   const keyDates = new Set((keys.data ?? []).map((k) => k.date as string));
   if (profile.error || !profile.data) throw new Error(`No profile: ${profile.error?.message}`);
@@ -46,7 +48,9 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
   // how the last key sessions went. It sets the recovery cadence (green extends the run a week,
   // red brings the unload forward) and turns a key session easy on an amber day.
   const EXPECTED_RPE: Record<string, number> = { threshold: 7, vo2: 8, anaerobic: 9, sprint: 9 };
-  const healthFlags: HealthFlag[] = (flags.data ?? []).map((f) => ({ kind: f.kind, startedAt: f.started_at, ...(f.cleared_at ? { clearedAt: f.cleared_at } : opts.returning ? { clearedAt: today } : {}) }));
+  let healthFlags: HealthFlag[] = (flags.data ?? []).map((f) => ({ kind: f.kind, startedAt: f.started_at, ...(f.cleared_at ? { clearedAt: f.cleared_at } : opts.returning ? { clearedAt: today } : {}), ...(f.ramp_from ? { rampFrom: f.ramp_from } : {}) }));
+  const move = opts.move;
+  if (move?.rampFrom || move?.rampBack !== undefined) healthFlags = withRampFrom(healthFlags, move.rampFrom ?? move.rampBack ?? null);
   const recovering = Boolean(activeFlag(healthFlags) || returnRamp(healthFlags, today));
   const measured = assessReadiness({
     today,
@@ -71,15 +75,17 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
   } catch {
     prior = null;
   }
+  if (prior && move) prior = shiftCadence(prior, move.weeks);
+  const blockStart = (block?.start_date as string | undefined) ?? weekStart(today);
   const planned = plannedSkeleton({
     goal,
-    start: opts.returning && block ? returnStart(block, (flags.data ?? []) as FlagRow[], today) : (block?.start_date ?? weekStart(today)),
+    start: opts.returning && block ? returnStart(block, (flags.data ?? []) as FlagRow[], today) : block && move ? addDays(blockStart, -7 * move.weeks) : blockStart,
     hours: Number(block?.hours ?? 11),
     loadingRun,
     ...(block?.goals?.target_date ? { eventDate: block.goals.target_date } : {}),
   }, addDays(today, 28), today, cadenceState, prior);
   const planSkeleton = planned.skeleton;
-  if (!opts.returning) void db.from("app_state").upsert({ key: "cursor:readiness", value: JSON.stringify({ at: today, ...readiness, loadingRun, ...(planned.cadence ? { cadence: planned.cadence } : {}) }), updated_at: new Date().toISOString() }).then(() => undefined, () => undefined);
+  if (!opts.returning && !move) void db.from("app_state").upsert({ key: "cursor:readiness", value: JSON.stringify({ at: today, ...readiness, loadingRun, ...(planned.cadence ? { cadence: planned.cadence } : {}) }), updated_at: new Date().toISOString() }).then(() => undefined, () => undefined);
 
   const week: number[] = [75, 90, 90, 90, 60, 240, 180];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
@@ -156,6 +162,20 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
   const floor = untrackedHours > 0 && (!profile.data.untracked_until || profile.data.untracked_until >= addDays(today, -28))
     ? untrackedFloor(untrackedHours, first, today, (d) => (estimatedDays.has(d) && !marks.data?.some((m) => m.date === d) ? 0 : (byDay.get(d)?.tss ?? 0)))
     : { ctl: 0, atl: 0 };
+  // Riding the rider says went unrecorded when they moved ahead (advance.ts): it fills empty days and
+  // adds to fitness, until a real file for the day replaces it.
+  const restDay = week.indexOf(Math.min(...week));
+  const unrecorded = unrecordedDays(
+    [...(moves.data ?? []).filter((m) => m.id !== move?.without && Number(m.unrecorded_hours) > 0).map((m) => ({ from: m.unrecorded_from as string, to: m.unrecorded_to as string, hoursAWeek: Number(m.unrecorded_hours) })), ...(move?.unrecorded ? [move.unrecorded] : [])],
+    today,
+    (d) => dow(d) !== restDay && week[dow(d)]! > 0,
+    (d) => byDay.has(d) || Boolean(untrackedHours > 0 && first && d < first),
+  );
+  for (const [d, x] of unrecorded) {
+    byDay.set(d, x);
+    estimatedDays.add(d);
+  }
+  const extra = unrecordedFitness(unrecorded, today);
   const hadKey = (d: string) => {
     const x = byDay.get(d);
     return Boolean(x && x.minutes >= 20 && (keyDates.has(d) || x.tss / (x.minutes / 60) >= 75));
@@ -180,8 +200,8 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
       healthFlags,
       history,
       indoorDays: (indoor.data ?? []).map((r) => String(r.date)),
-      ctl: Math.max(w?.ctl ?? 0, floor.ctl),
-      atl: Math.max(w?.atl ?? 0, floor.atl),
+      ctl: Math.max(w?.ctl ?? 0, floor.ctl) + extra.ctl,
+      atl: Math.max(w?.atl ?? 0, floor.atl) + extra.atl,
       // Amber only changes today and tomorrow, so it applies when planning from today.
       ...(t === today ? { readiness } : {}),
     }),

@@ -18,7 +18,7 @@ export interface ReturnStage {
 }
 
 export interface ReturnRamp {
-  /** First day back (the day the flag was cleared). */
+  /** First day of the return: the day the flag was cleared, or earlier if the rider moved ahead. */
   from: string;
   /** Last day of the ramp. */
   until: string;
@@ -40,11 +40,12 @@ export const activeFlag = (flags: HealthFlag[]): HealthFlag | undefined => flags
 export function returnRamp(flags: HealthFlag[], today: string): ReturnRamp | null {
   if (activeFlag(flags)) return null;
   const cleared = flags.filter((f) => f.clearedAt && f.clearedAt <= today);
-  const from = cleared.map((f) => f.clearedAt!).sort().at(-1);
-  if (!from) return null;
+  const back = cleared.map((f) => f.clearedAt!).sort().at(-1);
+  if (!back) return null;
   // Flags cleared together (ill, then in pain) count as one spell from the earliest.
-  const spell = cleared.filter((f) => f.clearedAt === from).sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0]!;
-  const daysOff = daysBetween(spell.startedAt, from);
+  const spell = cleared.filter((f) => f.clearedAt === back).sort((a, b) => a.startedAt.localeCompare(b.startedAt))[0]!;
+  const daysOff = daysBetween(spell.startedAt, back);
+  const from = spell.rampFrom ?? back;
   const stages = STAGES.find((s) => daysOff >= s.minDaysOff)?.stages;
   if (!stages) return null;
   const until = addDays(from, stages.length * 7 - 1);
