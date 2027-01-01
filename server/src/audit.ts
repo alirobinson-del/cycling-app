@@ -1,6 +1,7 @@
 // Bolt audit (nightly): what Intervals.icu holds for the committed days must be exactly what
 // the plan says, or the rider gets the wrong workout on the road (as on 28 Nov 2026).
 import { buildSession, compile, durationS, sessionTitle } from "@coach/core";
+import { eventName } from "./commit";
 import type { IntervalsEvent } from "./intervals";
 import type { StoredSession } from "./store";
 
@@ -28,8 +29,7 @@ export function auditBolt(sessions: StoredSession[], events: AuditEvent[], from:
       continue;
     }
     const w = buildSession(s.libraryId, s.params);
-    const want = s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params);
-    if (ev.name !== want) issues.push(`${label}: named "${ev.name}"`);
+    if (ev.name !== eventName(s)) issues.push(`${label}: named "${ev.name}"`);
     if (ev.moving_time !== durationS(w)) issues.push(`${label}: ${Math.round((ev.moving_time ?? 0) / 60)} min instead of ${Math.round(durationS(w) / 60)}`);
     if (!(ev.description ?? "").includes(compile(w).trim())) issues.push(`${label}: steps differ from the plan`);
     if (ev.workout_doc && ev.workout_doc.duration !== undefined && ev.workout_doc.duration !== durationS(w)) issues.push(`${label}: Intervals.icu read it as ${Math.round(ev.workout_doc.duration / 60)} min`);

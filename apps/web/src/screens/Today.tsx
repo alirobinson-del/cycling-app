@@ -30,12 +30,19 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   const heroRef = useRef<HTMLDivElement>(null);
   useEffect(() => setPicked(null), [today]); // a new day (or week) starts back on today
   const [last, setLast] = useState<RideRow | null>(null);
+  // Minutes ridden on each day of this week, so a past day shows what was done, not "Rest".
+  const [ridden, setRidden] = useState<Record<string, number>>({});
   const [ftpSug, setFtpSug] = useState<FtpSuggestion | null>(null);
   const [bolt, setBolt] = useState<{ ok: boolean | null; issues?: string[]; checkedAt?: string } | null>(null);
   useEffect(() => {
     if (app.auth !== "signed_in") return;
     void boltStatus().then(setBolt).catch(() => setBolt(null));
-    void loadRides(1).then((r) => setLast(r[0] ?? null));
+    void loadRides(20).then((rs) => {
+      setLast(rs[0] ?? null);
+      const by: Record<string, number> = {};
+      for (const r of rs) by[r.date] = (by[r.date] ?? 0) + r.minutes;
+      setRidden(by);
+    });
     void pendingFtp().then(setFtpSug);
   }, [app.auth]);
   const answerFtp = async (accept: boolean) => {
@@ -60,7 +67,8 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
 
   const weekDays = range(weekStart(today), 7);
   const planned = weekDays.map((d) => horizon.find((h) => h.date === d)?.sessions[0]);
-  const weekMinutes = planned.reduce((t, x) => t + (x ? summarise(buildSession(x.libraryId, x.params)).minutes : 0), 0);
+  const weekMinutes = planned.reduce((t, x, i) => t + (x && !ridden[weekDays[i]!] ? summarise(buildSession(x.libraryId, x.params)).minutes : 0), 0);
+  const riddenMinutes = weekDays.reduce((t, d) => t + (ridden[d] ?? 0), 0);
 
   const tomorrow = addDays(today, 1);
   const todayRide = last && last.date === today && !last.isCommute ? last : null;
@@ -184,7 +192,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       )}
       {pickedDay && (
         <div ref={heroRef} key={pickedDay} className="arrive" style={{ scrollMarginTop: 12 }}>
-          <SessionHero app={app} date={pickedDay} label={longDay(pickedDay)} {...(pickedDay >= today ? { onEdit: () => setEditing(pickedDay) } : {})} onBack={() => { cue("tick"); setPicked(null); }} />
+          <SessionHero app={app} date={pickedDay} label={longDay(pickedDay)} {...(ridden[pickedDay] ? { rode: ridden[pickedDay]! } : {})} {...(pickedDay >= today ? { onEdit: () => setEditing(pickedDay) } : {})} onBack={() => { cue("tick"); setPicked(null); }} />
         </div>
       )}
       {editing && <EditDay app={app} date={editing} onClose={() => setEditing(null)} onDone={setMsg} />}
@@ -196,7 +204,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       {!activeFlag(derived.ctx.healthFlags) && <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div className="section-head">
           <span className="section-title">This week</span>
-          <span className="small">{(weekMinutes / 60).toFixed(1)} h planned. Tap a day to see it.</span>
+          <span className="small">{riddenMinutes ? `${(riddenMinutes / 60).toFixed(1)} h ridden, ${(weekMinutes / 60).toFixed(1)} h to go` : `${(weekMinutes / 60).toFixed(1)} h planned. Tap a day to see it.`}</span>
         </div>
         <div className="week">
           {weekDays.map((d, i) => {
@@ -204,10 +212,10 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
             const e = x ? LIBRARY_BY_ID[x.libraryId] : undefined;
             const m = x ? summarise(buildSession(x.libraryId, x.params)).minutes : 0;
             return (
-              <button key={d} className={`day press${d === today ? " today" : ""}`} style={{ opacity: d < today && d !== pickedDay ? 0.55 : 1 }} aria-pressed={pickedDay ? d === pickedDay : d === heroDate} aria-label={`${longDay(d)}: ${settings.done[d] ? "done" : x ? `${sessionName(x)}, ${fmtMin(m)}` : "rest"}`} onClick={() => pick(d)}>
+              <button key={d} className={`day press${d === today ? " today" : ""}`} style={{ opacity: d < today && d !== pickedDay ? 0.55 : 1 }} aria-pressed={pickedDay ? d === pickedDay : d === heroDate} aria-label={`${longDay(d)}: ${ridden[d] ? `rode ${fmtMin(ridden[d])}` : settings.done[d] ? "done" : x ? `${sessionName(x)}, ${fmtMin(m)}` : "rest"}`} onClick={() => pick(d)}>
                 <span className="small" style={{ fontSize: 12 }}>{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i]}</span>
                 <div className="dot" style={{ background: e ? DOT[e.energySystem] : "var(--line)" }} />
-                <span className="mono" style={{ fontSize: 12, color: settings.done[d] ? "var(--ok)" : undefined }}>{settings.done[d] ? "Done" : x ? fmtMin(m) : "Rest"}</span>
+                <span className="mono" style={{ fontSize: 12, color: ridden[d] || settings.done[d] ? "var(--ok)" : undefined }}>{ridden[d] ? fmtMin(ridden[d]) : settings.done[d] ? "Done" : x ? fmtMin(m) : "Rest"}</span>
               </button>
             );
           })}
@@ -278,7 +286,7 @@ function RpeSheet({ initial, name, onClose, onSave, onReport }: { initial: numbe
 }
 
 /** The ride for one day. Tap "Workout details" for the full breakdown; Today gets "Done it". */
-function SessionHero({ app, date, label, onEdit, onDone, onBack, bolt }: { app: App; date: string; label: string | null; onEdit?: () => void; onDone?: () => void; onBack?: () => void; bolt?: { ok: boolean | null; issues?: string[]; checkedAt?: string } | null }) {
+function SessionHero({ app, date, label, rode, onEdit, onDone, onBack, bolt }: { rode?: number; app: App; date: string; label: string | null; onEdit?: () => void; onDone?: () => void; onBack?: () => void; bolt?: { ok: boolean | null; issues?: string[]; checkedAt?: string } | null }) {
   const { derived, settings } = app;
   const [open, setOpen] = useState(false);
   const [resending, setResending] = useState(false);
@@ -291,7 +299,7 @@ function SessionHero({ app, date, label, onEdit, onDone, onBack, bolt }: { app: 
   const weekType = derived.skeleton.find((w) => w.start === weekStart(date))?.type ?? "base";
   const editBtn = onEdit ? <button className="btn press" onClick={() => { cue("tick"); onEdit(); }}>Edit day</button> : null;
   const back = onBack ? <button className="link-btn" style={{ padding: "4px 0", marginLeft: "auto" }} onClick={onBack}>Back to today</button> : null;
-  const done = settings.done[date];
+  const done = Boolean(settings.done[date] || rode);
   if (ev) {
     return (
       <article className="card hero">
@@ -309,7 +317,7 @@ function SessionHero({ app, date, label, onEdit, onDone, onBack, bolt }: { app: 
       <article className="card hero">
         <div className="row" style={{ gap: 8 }}><span className="tag draft">{label ?? "Rest day"}</span>{back}</div>
         <h2 className="h2">{done ? "Rode" : "Rest"}</h2>
-        <p style={{ margin: 0, color: "var(--text-2)" }}>{done ? "Nothing was planned, but you logged a ride." : onEdit ? "Recovery is where the adaptation happens. Want to ride? Edit the day and tell it how long you've got." : "A rest day."}</p>
+        <p style={{ margin: 0, color: "var(--text-2)" }}>{rode ? `You rode ${fmtMin(rode)}.` : done ? "Nothing was planned, but you logged a ride." : onEdit ? "Recovery is where the adaptation happens. Want to ride? Edit the day and tell it how long you've got." : "A rest day."}</p>
         {editBtn}
       </article>
     );

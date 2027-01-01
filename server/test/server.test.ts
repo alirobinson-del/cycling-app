@@ -508,6 +508,15 @@ describe("nightly Bolt audit", () => {
     expect(issues.length).toBeGreaterThanOrEqual(3);
     expect(issues.join(" ")).toMatch(/named "Recovery spin"/);
   });
+  it("expects the name a resting day is sent with, so time off never looks like a fault", async () => {
+    const { store, events } = await setup();
+    const w = new FakeWriter();
+    await commitPlanChange(store, w, { plan: [], from: TODAY, to: addDays(TODAY, 13), ctx: { ...ctx(), healthFlags: [{ kind: "ill", startedAt: TODAY }] }, reason: "x", approvedBy: "planner", ftp: 390 });
+    const sent = new Map(events.map((e) => [e.external_id, e]));
+    for (const e of w.upserts.flat() as AuditEvent[]) sent.set(e.external_id, e);
+    expect([...sent.values()].some((e) => e.name === "Rest: nothing to ride")).toBe(true);
+    expect(auditBolt(await store.sessionsBetween(TODAY, addDays(TODAY, 6)), [...sent.values()], TODAY, addDays(TODAY, 6))).toEqual([]);
+  });
   it("catches leftover and duplicate workouts", async () => {
     const { store, events } = await setup();
     const extra = [...events, { ...events[0]!, id: 999, external_id: `coach-${addDays(TODAY, 1)}-evening` }];

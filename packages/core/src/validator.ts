@@ -255,6 +255,12 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     const keys = all.reduce((t, d) => t + keysOn(d), 0);
     const plannedKey = sd.filter((d) => (days.get(d)?.sessions ?? []).some((s) => LIBRARY_BY_ID[s.libraryId]?.isKey));
     if (plannedKey.length && keys > stage.keys) fail(17, stage.keys === 0 ? "Easy riding only in the first days back" : `${keys} key sessions in week ${i + 1} of your return (max ${stage.keys})`, plannedKey.at(-1)!);
+    // The stage limit holds over any seven days, so sessions don't bunch where two stages meet.
+    for (const d of sd) {
+      if (!plannedKey.includes(d)) continue;
+      const near = range(addDays(d, -6), 7).filter((x) => x >= ramp.from).reduce((t, x) => t + keysOn(x), 0);
+      if (stage.keys > 0 && near > stage.keys) fail(17, `${near} key sessions in seven days of your return (max ${stage.keys})`, d);
+    }
     for (const d of sd) for (const s of days.get(d)?.sessions ?? []) if (["vo2", "anaerobic", "sprint"].includes(LIBRARY_BY_ID[s.libraryId]?.energySystem ?? "") && stage.keys < 2) fail(17, "No sprints or VO2 work this early in your return", d);
     for (const d of sd) if ((days.get(d)?.sessions.length ?? 0) > 0 && days.get(d)!.load.minutes > stage.longest + 1) fail(17, `${Math.round(days.get(d)!.load.minutes)} min is long for week ${i + 1} of your return (max ${stage.longest})`, d);
     const planned = sd.reduce((t, d) => t + (days.get(d)?.sessions.length ? days.get(d)!.load.minutes : 0), 0);

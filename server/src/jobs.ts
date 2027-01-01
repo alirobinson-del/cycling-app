@@ -81,6 +81,7 @@ export const handlers: Record<string, Handler> = {
     // saveActivity skips ones already seen.
     const acts = await d.intervals.activities(addDays(today, -14), today);
     for (const a of acts) {
+      if (!a.type) continue; // Strava-only activities arrive as empty stubs
       if (!/Ride/.test(a.type)) {
         // Gym, runs, swims: kept so the plan knows what the legs did (other.ts), not analysed.
         if (kindOfSport(a.type)) {

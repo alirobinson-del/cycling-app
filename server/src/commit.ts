@@ -65,6 +65,12 @@ export function startLocal(date: string, nowMs: number = Date.now()): string {
   return `${date}T06:00:00`;
 }
 
+/** The workout's name on Intervals.icu. The audit (audit.ts) expects exactly this. */
+export function eventName(s: Pick<StoredSession, "reason" | "status" | "libraryId" | "params">): string {
+  // A day that became rest is named as such, so it's never mistaken for a planned session.
+  return s.reason === RESTING ? "Rest: nothing to ride" : s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params);
+}
+
 function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): IntervalsEvent {
   const w = buildSession(s.libraryId, s.params);
   const text = compileChecked(w); // throws if the round trip fails; nothing is written
@@ -76,8 +82,7 @@ function toEvent(s: StoredSession, ftp: number | undefined, ftpNote = ""): Inter
     // An indoor day goes as a virtual ride, so Wahoo sends it to the trainer to ride in ERG.
     type: s.indoor ? "VirtualRide" : "Ride",
     start_date_local: startLocal(s.date),
-    // A day that became rest is named as such, so it's never mistaken for a planned session.
-    name: s.reason === RESTING ? "Rest: nothing to ride" : s.status === "swapped" ? "Rest day (optional easy spin)" : sessionTitle(s.libraryId, s.params),
+    name: eventName(s),
     description: s.reason === RESTING ? `${text}\n${RESTING}`.trim() : `${s.indoor ? "Indoors on the trainer: ride it in ERG.\n\n" : ""}${brief}${text}\n${s.reason}${ftpNote}`.trim(),
     external_id: s.externalId,
     moving_time: durationS(w),

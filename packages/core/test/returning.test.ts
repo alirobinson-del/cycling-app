@@ -39,6 +39,19 @@ describe("return to training", () => {
     expect(hours(0)).toBeLessThan(hours(1));
   });
 
+  it("never bunches hard sessions where two stages of the return meet", () => {
+    for (let wd = 0; wd < 7; wd++) {
+      const today = addDays(TODAY, wd);
+      const c = ctx({ today, healthFlags: [{ kind: "injured", startedAt: addDays(today, -20), clearedAt: today }], ctl: 40, atl: 20 });
+      const r = planHorizon({ today, days: 21, goal: "ftp", skeleton: c.skeleton, ctx: c });
+      const keys = r.days.flatMap((d) => d.sessions).filter(isKey).map((s) => s.date);
+      expect(r.result.findings.filter((f) => f.rule === 17 && f.severity === "fail")).toEqual([]);
+      // Week 2 allows one hard session: none within seven days of it until week 3, which allows two.
+      for (const d of keys.filter((k) => k < addDays(today, 14))) expect(keys.filter((k) => k > addDays(d, -7) && k <= d)).toHaveLength(1);
+      for (const d of keys) expect(keys.filter((k) => k > addDays(d, -7) && k <= d).length).toBeLessThanOrEqual(2);
+    }
+  });
+
   it("rule 17 stops anyone, coach included, adding a hard session in the first week", () => {
     const f = validate([{ date: addDays(TODAY, 2), slot: "morning", libraryId: "vo2-5x4", params: {} }], ctx({ healthFlags: back(20) })).findings;
     expect(f.some((x) => x.rule === 17 && x.severity === "fail")).toBe(true);

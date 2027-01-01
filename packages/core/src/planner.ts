@@ -270,14 +270,16 @@ export function returnSessions(ramp: ReturnRamp, ctx: ValidationContext, dates: 
     const past = ctx.history.filter((h) => all.includes(h.date) && h.date < ctx.today);
     let left = stageMinutes(ramp, i, ctx.skeleton) - past.reduce((t, h) => t + h.minutes, 0) - fixed.reduce((t, s) => t + minutesOf(s.libraryId, s.params), 0);
     const free = all.filter((d) => dates.includes(d) && d >= ctx.today && !events.has(d) && !fixed.some((s) => s.date === d) && (ctx.availability[d] ?? 0) >= 30);
-    const keyDates = new Set([...past.filter((h) => h.hadKey).map((h) => h.date), ...[...fixed, ...out].filter((s) => isKeyId(s.libraryId)).map((s) => s.date)]);
+    const keyDates = new Set([...ctx.history.filter((h) => h.hadKey && h.date >= ramp.from && h.date < ctx.today).map((h) => h.date), ...[...taken, ...out].filter((s) => isKeyId(s.libraryId)).map((s) => s.date)]);
     // Key sessions: threshold first, held two levels below where the rider was.
     const wanted: { id: string; reason: string }[] = [
       { id: "threshold-4x8", reason: "Your first hard session back: controlled threshold, set below where you were. Stop if anything hurts or feels wrong." },
       { id: "threshold-3x12", reason: "A second controlled session now the first weeks back are done." },
     ].slice(0, Math.max(0, stage.keys - [...keyDates].filter((d) => all.includes(d)).length));
+    // No more hard sessions in any seven days than the stage allows (the one before counts too).
+    const roomFor = (x: string) => range(x, 7).every((end) => range(addDays(end, -6), 7).filter((y) => keyDates.has(y)).length < stage.keys);
     for (const k of wanted) {
-      const d = free.filter((x) => (i > 0 || x > addDays(ramp.from, 3)) && !out.some((s) => s.date === x) && !keyDates.has(addDays(x, -1)) && !keyDates.has(addDays(x, 1)) && !keyDates.has(x) && !blockedForKey(x, ctx.gymDays)).sort((a, b) => keyPreference(a, "A", ctx.gymDays, (y) => ctx.availability[y] ?? 0) - keyPreference(b, "A", ctx.gymDays, (y) => ctx.availability[y] ?? 0))[0];
+      const d = free.filter((x) => roomFor(x) && (i > 0 || x > addDays(ramp.from, 3)) && !out.some((s) => s.date === x) && !keyDates.has(addDays(x, -1)) && !keyDates.has(addDays(x, 1)) && !keyDates.has(x) && !blockedForKey(x, ctx.gymDays)).sort((a, b) => keyPreference(a, "A", ctx.gymDays, (y) => ctx.availability[y] ?? 0) - keyPreference(b, "A", ctx.gymDays, (y) => ctx.availability[y] ?? 0))[0];
       const params = d ? paramsForLevel(k.id, Math.max(1, levels.threshold - (last ? 1 : 2)), Math.min(ctx.availability[d] ?? 0, stage.longest, left)) : null;
       if (!d || !params) continue;
       out.push({ date: d, slot: "morning", libraryId: k.id, params, reason: k.reason });

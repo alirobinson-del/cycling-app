@@ -100,7 +100,7 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
           <span style={{ flex: 1, fontWeight: 600 }}>Sounds</span>
           <button className="chip press" aria-pressed={settings.sound} onClick={() => update((s) => ({ ...s, sound: !s.sound }))}>{settings.sound ? "On" : "Off"}</button>
         </div>
-        {signedIn && <button className="btn press" onClick={async () => { await signOut(); }}>Sign out</button>}
+        {signedIn && <button className="btn press" onClick={async () => { await disablePush().catch(() => undefined); await signOut(); }}>Sign out</button>}
       </section>
       {msg && <div className="banner arrive" role="status">{msg}</div>}
     </main>

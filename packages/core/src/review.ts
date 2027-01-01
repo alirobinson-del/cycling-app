@@ -64,8 +64,11 @@ export function weeklyReview(r: ReviewInput): WeeklyReview {
   const ramp = returnRamp(r.ctx.healthFlags, r.today);
   const stage = stageOn(ramp, r.today);
   if (ramp && stage !== null) {
+    // Stages run from the day the rider came back, so say when the next one starts.
     const next = ramp.stages[stage + 1];
-    return { ...base, headline: `Week ${stage + 1} of ${ramp.stages.length} back done`, detail: `You rode ${h1(rideMin)} hours. ${next ? (next.keys === 0 ? "Next week is still easy, with a little more riding." : `Next week brings ${next.keys === 1 ? "one controlled hard session" : "two hard sessions"} and a little more riding.`) : "Normal training starts again next."} If anything hurt or you felt unusually tired, tell the coach before it steps up.` };
+    const from = new Date(`${addDays(ramp.from, (stage + 1) * 7)}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+    const ahead = !next ? "normal training starts again" : next.keys === 0 ? "it's still easy, with a little more riding" : `you can add ${next.keys === 1 ? "one controlled hard session" : "a second hard session"} and a little more riding`;
+    return { ...base, headline: `Easing back, week ${stage + 1} of ${ramp.stages.length}`, detail: `You rode ${h1(rideMin)} hours. From ${from}, ${ahead}. If anything hurts or you feel unusually tired, hold off and keep it easy.` };
   }
 
   // Easy rides ridden too hard: planned easy, ridden at well over the load an easy hour costs.

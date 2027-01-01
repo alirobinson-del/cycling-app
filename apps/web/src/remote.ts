@@ -70,6 +70,9 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     supabase.from("ride_marks").select("date, rpe, marked_at").gte("date", new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10)),
     supabase.from("indoor_days").select("date").gte("date", since),
   ]);
+  // A failed read must never look like a new account: that would save this device's settings over the rider's own.
+  const failed = [profile, avail, gym, events, blocks, overrides, marks, indoor].find((r) => r.error);
+  if (failed?.error) throw new Error(failed.error.message);
   if (!profile.data) return null;
   const week = [...base.week];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
@@ -123,7 +126,9 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
     const rows = Object.entries(s.done).map(([date, m]) => ({ user_id: uid, date, rpe: m.rpe || null, marked_at: m.at }));
     if (rows.length) err = fail((await supabase.from("ride_marks").upsert(rows, { onConflict: "user_id,date", ignoreDuplicates: false })).error);
     if (err) return err;
-    const gone = Object.keys(prev?.done ?? {}).filter((d) => !(d in s.done));
+    // Only marks the rider undid: older ones drop off this device's list but stay on the account.
+    const recent = new Date(Date.now() - 13 * 86_400_000).toISOString().slice(0, 10);
+    const gone = Object.keys(prev?.done ?? {}).filter((d) => d >= recent && !(d in s.done));
     if (gone.length) err = fail((await supabase.from("ride_marks").delete().in("date", gone)).error);
     if (err) return err;
   }

@@ -188,6 +188,7 @@ export function useApp() {
   useEffect(() => {
     if (!supabase) return;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const start = async () => {
       const session = await currentSession();
       if (cancelled) return;
@@ -204,19 +205,42 @@ export function useApp() {
           saved.current = load();
         }
         loaded.current = true;
+        setSyncError(null);
         setAuth("signed_in");
       } catch (e) {
+        if (cancelled) return;
+        // Nothing is saved until the account has loaded, so keep trying rather than drop changes.
         setSyncError(e instanceof Error ? e.message : "Couldn't reach the server");
         setAuth("signed_in");
+        clearTimeout(retry);
+        retry = setTimeout(() => void start(), 10_000);
       }
     };
     void start();
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_IN" && !loaded.current) void start();
-      if (event === "SIGNED_OUT") setAuth("signed_out");
+      if (event === "SIGNED_OUT") {
+        // Leave nothing of this account behind for whoever signs in next.
+        clearTimeout(retry);
+        loaded.current = false;
+        saved.current = null;
+        setSettings(defaults());
+        setServer([]);
+        setFlags([]);
+        setReadiness(null);
+        setLevels(DEFAULT_LEVELS);
+        setLevelsReady(false);
+        try {
+          for (const k of ["coach.review.seen", "coach.email"]) localStorage.removeItem(k);
+        } catch {
+          // ignore
+        }
+        setAuth("signed_out");
+      }
     });
     return () => {
       cancelled = true;
+      clearTimeout(retry);
       data.subscription.unsubscribe();
     };
   }, []);
@@ -340,7 +364,8 @@ export function useApp() {
   /** Edit day: save the day's time, then set its workout (the rest of the week rebalances). */
   const editDay = useCallback(
     async (date: string, minutes: number | null, libraryId: string | null, params: Record<string, number>, indoor?: boolean): Promise<{ error: string | null; note?: string }> => {
-      const err = await setDayMinutes(date, minutes);
+      const signedIn = auth === "signed_in"; // on this device only, there's no account to save to
+      const err = signedIn ? await setDayMinutes(date, minutes) : null;
       if (err) return { error: err };
       // The time is saved: show it now, whatever happens to the indoor setting next.
       update((s) => {
@@ -352,7 +377,7 @@ export function useApp() {
       const wasIndoor = (settings.indoorDays ?? []).includes(date);
       const movedIndoors = indoor !== undefined && indoor !== wasIndoor;
       if (movedIndoors) {
-        const e = await setIndoorDay(date, indoor);
+        const e = signedIn ? await setIndoorDay(date, indoor) : null;
         if (e) return { error: e };
         update((s) => {
           const rest = (s.indoorDays ?? []).filter((d) => d !== date);
@@ -400,7 +425,7 @@ export function useApp() {
       update((s) => ({ ...s, swaps: { ...s.swaps, [date]: { date, slot: cur?.slot ?? "morning", libraryId: libraryId ?? "rest", params } } }));
       return { error: null };
     },
-    [derived, update, refreshPlan, watchPlan, settings],
+    [derived, update, refreshPlan, watchPlan, settings, auth],
   );
 
   /** "I did something else": record what was ridden; the server rebalances the next days. */
