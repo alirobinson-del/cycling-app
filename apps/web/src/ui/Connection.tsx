@@ -4,6 +4,7 @@ import { accountCall, type Connection } from "../account";
 import { cue } from "../cue";
 import { signOut } from "../remote";
 import type { App } from "../state";
+import { ClaudeKey } from "./ClaudeKey";
 import { IconTick } from "./Icons";
 
 const SETTINGS_URL = "https://intervals.icu/settings";
@@ -104,6 +105,7 @@ export function ConnectionSection({ app }: { app: App }) {
         )}
         {msg && <span className="small" role="status">{msg}</span>}
       </section>
+      <ClaudeKey app={app} />
       <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <span className="section-title">Your data</span>
         <span className="small">Your training is kept apart from other riders'. The person who runs this app can't see it in the app, but they control the database it's stored in, so they could look it up there.</span>

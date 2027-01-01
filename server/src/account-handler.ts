@@ -2,16 +2,17 @@
 // list. Joining needs a one-time invite from the owner; public sign-up stays off in Supabase.
 import { addDays, type Device } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { checkClaudeKey } from "./anthropic";
 import { kickWorker } from "./coach-handler";
 import { type AthleteSummary, IntervalsClient, IntervalsError, readAthlete } from "./intervals";
-import { type RiderAccount, accountOf, openRider } from "./riders";
+import { type RiderAccount, accountOf, openRider, spentThisMonth } from "./riders";
 import { londonNow } from "./time";
 import type { Env } from "./worker";
 
 export const INVITE_DAYS = 14;
 const DUPLICATE = "23505";
 
-type Body = { action: "check" | "join" | "status" | "connect" | "device" | "ready" | "delete" | "invite" | "riders" | "ai" | "password-link"; code?: string; email?: string; password?: string; key?: string; device?: Device; name?: string; userId?: string; capGbp?: number };
+type Body = { action: "check" | "join" | "status" | "connect" | "device" | "ready" | "delete" | "invite" | "riders" | "ai" | "password-link" | "claude" | "claude-key" | "claude-cap" | "claude-remove"; code?: string; email?: string; password?: string; key?: string; device?: Device; name?: string; userId?: string; capGbp?: number };
 
 const hash = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const newCode = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
@@ -136,6 +137,29 @@ export async function handleAccount(req: Request, env: Env, opts: { fetch?: type
     return r.error ? no("Couldn't save that. Try again.") : json({ ok: true });
   }
 
+  // A guest's own Claude key: checked, stored encrypted, billed to them, and never sent back.
+  if (body.action === "claude" || body.action === "claude-key" || body.action === "claude-cap" || body.action === "claude-remove") {
+    if (me.isOwner) return no("Your Claude key is already set on the server.");
+    const failed = () => no("Couldn't save that. Try again.");
+    if (body.action === "claude-remove") return (await admin.rpc("set_claude_key", { p_user: userId, p_key: null })).error ? failed() : json({ ok: true });
+    if (body.action === "claude") {
+      open.store.ownKey = true;
+      return json({ ok: true, ownClaude: me.ownClaude, capGbp: me.claudeCapGbp, spentGbp: Math.round((await spentThisMonth(open.store, today)) * 100) / 100 });
+    }
+    const cap = Math.round(Number(body.capGbp));
+    if (!(cap >= 1 && cap <= 15)) return no("Choose a monthly limit from £1 to £15.");
+    const key = String(body.key ?? "").trim();
+    if (body.action === "claude-key") {
+      if (!/^sk-ant-[\w-]{20,300}$/.test(key)) return no("That doesn't look like a Claude API key. It starts with sk-ant-.");
+      const state = await checkClaudeKey(key);
+      if (state !== "ok") return no(state === "rejected" ? "Claude didn't accept that key. Copy it again, or make a new one." : "Couldn't reach Claude to check the key. Try again in a minute.");
+    }
+    // The limit first, so a key is never live without it.
+    if ((await admin.from("riders").update({ claude_cap_gbp: cap }).eq("user_id", userId)).error) return failed();
+    if (body.action === "claude-key" && (await admin.rpc("set_claude_key", { p_user: userId, p_key: key })).error) return failed();
+    return json({ ok: true });
+  }
+
   // Setup finished: read six weeks of rides, work out fitness, then build the first plan.
   if (body.action === "ready") {
     if (!open.apiKey) return no("Connect Intervals.icu first.");
@@ -164,7 +188,7 @@ export async function handleAccount(req: Request, env: Env, opts: { fetch?: type
     return r.error ? no("Couldn't make the invite. Try again.") : json({ ok: true, code, expires });
   }
   const guests = async () => ((await admin.from("riders").select("*").eq("is_owner", false).order("created_at")).data ?? []).map(accountOf);
-  if (body.action === "riders") return json({ ok: true, riders: (await guests()).map((g) => ({ userId: g.userId, name: g.name, connected: g.connected, aiCapGbp: g.aiCapGbp })) });
+  if (body.action === "riders") return json({ ok: true, riders: (await guests()).map((g) => ({ userId: g.userId, name: g.name, connected: g.connected, aiCapGbp: g.aiCapGbp, ownClaude: g.ownClaude })) });
   const guest = (await guests()).find((g) => g.userId === body.userId);
   if (body.action === "ai" && guest) {
     const cap = Math.max(0, Math.min(10, Number(body.capGbp) || 0));

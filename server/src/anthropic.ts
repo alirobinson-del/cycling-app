@@ -18,6 +18,9 @@ export function costGbp(model: string, u: LlmReply["usage"]): number {
   return ((u.input * p.input + u.output * p.output + u.cacheRead * p.cacheRead + u.cacheWrite * p.cacheWrite) / 1e6) * USD_TO_GBP;
 }
 
+/** A client for one key. The address is fixed, so a key only ever goes to Anthropic. */
+const claudeClient = (apiKey: string, opts: { maxRetries?: number; timeout?: number } = {}) => new Anthropic({ apiKey, baseURL: "https://api.anthropic.com", ...opts });
+
 export const DEBRIEF_MODEL = "claude-haiku-5-5";
 
 export class AnthropicPlannerLlm implements PlannerLlm {
@@ -28,7 +31,7 @@ export class AnthropicPlannerLlm implements PlannerLlm {
     /** Haiku has no server-side refusal fallback; refusals there fall back to rules in code. */
     private readonly serverFallback = model !== DEBRIEF_MODEL,
   ) {
-    this.client = opts.client ?? new Anthropic(opts.apiKey ? { apiKey: opts.apiKey } : {});
+    this.client = opts.client ?? (opts.apiKey ? claudeClient(opts.apiKey) : new Anthropic());
   }
 
   async send(system: string, turns: LlmTurn[], opts: { effort: "low" | "medium" | "high"; schema: object }): Promise<LlmReply> {
@@ -63,7 +66,7 @@ export class AnthropicChatLlm implements ChatLlm {
     opts: { apiKey?: string; client?: Anthropic } = {},
     private readonly model = COACH_MODEL,
   ) {
-    this.client = opts.client ?? new Anthropic(opts.apiKey ? { apiKey: opts.apiKey } : {});
+    this.client = opts.client ?? (opts.apiKey ? claudeClient(opts.apiKey) : new Anthropic());
   }
 
   async send(system: { stable: string; context: string }, messages: ChatMessage[], tools: ToolDef[]): Promise<ChatReply> {
@@ -88,5 +91,24 @@ export class AnthropicChatLlm implements ChatLlm {
       model: res.model,
       usage: { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 },
     };
+  }
+}
+
+/** What a rider can do about an error from their own Claude key; null if the key isn't the cause. */
+export function ownKeyProblem(e: unknown): string | null {
+  const { status, message = "" } = (e ?? {}) as { status?: number; message?: string };
+  if (status === 402 || /credit balance/i.test(message)) return "Your Claude account is out of credit. Add some in Claude Console, then try again. Your plan works as normal.";
+  if (status === 401 || status === 403) return "Claude no longer accepts your key. Put a new one in Settings. Your plan works as normal.";
+  if (status === 404) return "Your Claude key can't use the model the coach needs. Check the key's workspace in Claude Console.";
+  return null;
+}
+
+/** Is this key accepted? Listing models is free, so checking costs the rider nothing. */
+export async function checkClaudeKey(apiKey: string): Promise<"ok" | "rejected" | "unreachable"> {
+  try {
+    await claudeClient(apiKey, { maxRetries: 1, timeout: 15_000 }).models.list({ limit: 1 });
+    return "ok";
+  } catch (e) {
+    return [401, 403].includes((e as { status?: number }).status ?? 0) ? "rejected" : "unreachable";
   }
 }

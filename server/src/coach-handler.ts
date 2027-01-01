@@ -3,7 +3,7 @@
 
 import { addDays, buildSession, calibrate, DEVICE_WORDS, cleanOutcome, type Difficulty, type System, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart } from "@coach/core";
 import { createClient } from "@supabase/supabase-js";
-import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
+import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp, ownKeyProblem } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, planReturn, type Proposal, startReturn } from "./coach";
 import { IntervalsClient } from "./intervals";
@@ -13,7 +13,7 @@ import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider, returnStart } from "./rider";
 import type { RiderDb } from "./rider-db";
-import { aiAllowed, openRider } from "./riders";
+import { claudeKey, openRider, spentThisMonth } from "./riders";
 import { londonNow } from "./time";
 import type { Env } from "./worker";
 
@@ -118,6 +118,8 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey });
+  const claude = () => claudeKey(admin, account, store, env.ANTHROPIC_API_KEY, today());
+  const planner = async () => { const key = await claude(); return key ? new AnthropicPlannerLlm({ apiKey: key }) : null; };
 
   // Latest thread, or a new one.
   let thread = (await db.from("chat_threads").select("id").order("id", { ascending: false }).limit(1).maybeSingle()).data?.id as number | undefined;
@@ -306,7 +308,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     }
     for (const r of await store.dayRides(body.date)) await store.enqueue("analyse", { activityId: r.id, date: body.date }, { dedupeKey: `analyse:${r.id}:report:${Date.now()}` });
     const payload: RebalancePayload = { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: rep, note: `The rider reported riding ${label.toLowerCase()} for ${Math.round(body.minutes)} min${rpe ? ` at RPE ${rpe}` : ""} instead of the plan; adjust the next days for the fatigue that leaves (a hard day means an easier day next).` };
-    const jobDeps: Deps = { device: account.device, store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY && (await aiAllowed(account, store, today())) ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+    const jobDeps: Deps = { device: account.device, store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: await planner() };
     try {
       const done = await Promise.race([rebalanceAfterSwap(jobDeps, payload, { notify: false }), new Promise<null>((res) => setTimeout(() => res(null), 75_000))]);
       if (done) return json({ ok: true, rebalanced: done.moved, summary: done.summary });
@@ -395,7 +397,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     return json({ ok: true, minutes, groups: rideMenu({ date: body.date, minutes, plan, ctx, ftp: rider.ftp, levels: await store.levels(t), weekType }) });
   }
   if (body.action === "swap" && body.date) {
-    const jobDeps: Deps = { device: account.device, store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY && (await aiAllowed(account, store, today())) ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+    const jobDeps: Deps = { device: account.device, store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: await planner() };
     const r = await riderSwap(jobDeps, { date: body.date, ...(body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : {}) });
     if (r.ok) {
       // Rebalance the following days now, while the rider waits, so the plan updates instantly.
@@ -419,11 +421,17 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   }
   if (body.action !== "message" || !body.text?.trim()) return json({ error: "bad request" }, 400);
 
-  // A guest rider's AI is off unless the owner gives them a monthly limit.
-  if (!(await aiAllowed(account, store, today()))) return json({ text: account.aiCapGbp > 0 ? "The coach has reached this month's limit. Your plan carries on as normal." : "Coach chat isn't switched on for your account. Use Edit day to change your plan.", proposals: [], unmatched: [] });
+  // A guest rider's AI is off unless they use their own key or the owner gives them a monthly limit.
+  const say = (text: string) => json({ text, proposals: [], unmatched: [] });
+  const key = await claude();
+  if (!key) {
+    if (account.isOwner) return say("Coach chat needs a Claude key on the server.");
+    if (account.ownClaude) return say("You've reached the monthly Claude limit you set. Raise it in Settings to carry on. Your plan works as normal.");
+    return say(account.aiCapGbp > 0 ? "The coach has reached this month's limit. Your plan carries on as normal." : "Coach chat isn't switched on for your account. Use Edit day to change your plan.");
+  }
 
   // Spend cap.
-  const spent = (await store.usageSince(`${today().slice(0, 7)}-01`)).reduce((t, u) => t + u.costGbp, 0);
+  const spent = await spentThisMonth(store, today());
   if (spent >= CHAT_STOP_GBP) return json({ text: `Chat is paused until next month: this month's Claude spend has reached £${CHAT_STOP_GBP}. Planning and debriefs carry on.`, proposals: [], unmatched: [] });
   if (spent >= CHAT_LIMIT_GBP) {
     const { count } = await db.from("chat_messages").select("id", { count: "exact", head: true }).eq("role", "user").gte("created_at", `${today()}T00:00:00Z`);
@@ -438,16 +446,24 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const memory = (await db.from("coach_memory").select("text").eq("active", true)).data ?? [];
   const context = `Today is ${today()} (Europe/London). Rider: FTP ${r0.ftp} W, weight ${deps.weightKg} kg, goal ${r0.goal}. Fitness ${Math.round(ctx.ctl)}, fatigue ${Math.round(ctx.atl)}, form ${Math.round(ctx.ctl - ctx.atl)}. Rider notes: ${memory.map((m) => m.text).join("; ") || "none"}.${account.device === "garmin" ? " They ride with a Garmin, not a Bolt: say Garmin and Garmin Connect." : ""}`;
 
-  const llm = llmOverride ?? new AnthropicChatLlm({ apiKey: env.ANTHROPIC_API_KEY });
-  const turn = await coachTurn(llm, deps, history, body.text.trim(), context);
+  const llm = llmOverride ?? new AnthropicChatLlm({ apiKey: key });
+  let turn: Awaited<ReturnType<typeof coachTurn>>;
+  try {
+    turn = await coachTurn(llm, deps, history, body.text.trim(), context);
+  } catch (e) {
+    const problem = account.ownClaude ? ownKeyProblem(e) : null;
+    if (problem) return say(problem);
+    throw e;
+  }
   for (const u of turn.usage) await store.logUsage({ route: "coach-chat", ...u, costGbp: costGbp(u.model, u), at: new Date().toISOString() });
 
   // Store the turn verbatim: user text, then each assistant message and tool-result message.
-  const toStore: { role: "user" | "assistant"; content: unknown; unmatched_numbers?: string[] }[] = [{ role: "user", content: body.text.trim() }];
+  // Every row names every column: rows saved together with one missing get null, not the default.
+  const toStore: { role: "user" | "assistant"; content: unknown; unmatched_numbers: string[] }[] = [{ role: "user", content: body.text.trim(), unmatched_numbers: [] }];
   turn.assistantContent.forEach((c, i) => {
-    toStore.push({ role: "assistant", content: c, ...(i === turn.assistantContent.length - 1 ? { unmatched_numbers: turn.unmatched } : {}) });
+    toStore.push({ role: "assistant", content: c, unmatched_numbers: i === turn.assistantContent.length - 1 ? turn.unmatched : [] });
     const results = turn.toolMessages[i];
-    if (results) toStore.push({ role: "user", content: results });
+    if (results) toStore.push({ role: "user", content: results, unmatched_numbers: [] });
   });
   // If the history can't be saved, still show the reply, but say so: the next turn won't remember it.
   const saved = await db.from("chat_messages").insert(toStore.map((m) => ({ ...m, thread_id: thread })));

@@ -56,10 +56,12 @@ export function Riders() {
       {guests.map((g) => (
         <div key={g.userId} className="card" style={{ gap: 10 }}>
           <div className="section-head"><span style={{ fontWeight: 600 }}>{g.name}</span><span className="small">{g.connected ? "Connected" : "Joined, not connected yet"}</span></div>
+          {g.ownClaude ? <span className="small">Uses their own Claude key, so their AI costs you nothing.</span> : (
           <div className="row" style={{ justifyContent: "space-between" }}>
             <span className="small">Coach chat and AI ride comments{g.aiCapGbp > 0 ? `, up to £${g.aiCapGbp} a month on your account` : ""}</span>
             <button className="chip press" aria-pressed={g.aiCapGbp > 0} aria-label={`AI for ${g.name}`} onClick={() => ai(g)}>{g.aiCapGbp > 0 ? "On" : "Off"}</button>
           </div>
+          )}
           <button className="btn press" style={{ minHeight: 44 }} onClick={() => passwordLink(g)}>Forgotten password link</button>
         </div>
       ))}

@@ -6,7 +6,7 @@ export function Stepper({ label, value, unit, step, min, max, onChange }: { labe
     <div className="list-row" style={{ cursor: "default" }}>
       <span style={{ flex: 1, fontWeight: 600 }}>{label}</span>
       <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label={`Lower ${label}`} onClick={() => set(value - step)}>−</button>
-      <span className="mono" aria-live="polite" style={{ width: 72, textAlign: "center" }}>{value} {unit}</span>
+      <span className="mono" aria-live="polite" style={{ width: 72, textAlign: "center" }}>{unit === "£" ? `£${value}` : `${value} ${unit}`}</span>
       <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label={`Raise ${label}`} onClick={() => set(value + step)}>+</button>
     </div>
   );

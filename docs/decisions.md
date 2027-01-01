@@ -90,3 +90,4 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - A guest can delete their account, which deletes every row and their key. Workouts already on their calendar stay.
 - The owner can't see a guest's training in the app, but controls the database, and the app says so.
 - Garmin and Wahoo differ only in wording and in which Intervals.icu switches are checked. Intervals.icu does the sending, about a week ahead.
+- A guest can use their own Claude key (Settings, 1 Jan 2027). It is checked with a free call, kept encrypted in Vault, and comes before any allowance from the owner. It never falls back to the owner's key: at the guest's limit (£1 to £15 a month) or if it stops working, the plan carries on by rule. Spend on it is logged apart (`llm_usage.own_key`).

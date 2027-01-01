@@ -35,7 +35,13 @@ describe.skipIf(!REST || !PG)("two riders", () => {
     "owner-key-000": { athlete: { id: "i1", icu_weight: 90, sportSettings: [{ id: 1, types: ["Ride"], ftp: 370, max_hr: 175 }], wahoo_upload_workouts: true, wahoo_sync_activities: true }, activities: [ride("a1", 2, 60), ride("a2", 5, 70)], events: new Map(), writes: 0 },
     "guest-key-000": { athlete: { id: "i2", icu_weight: 72, sportSettings: [{ id: 2, types: ["Ride"], ftp: 250, max_hr: 190 }], icu_garmin_upload_workouts: true, icu_garmin_sync_activities: true }, activities: [ride("b1", 1, 50), ride("b2", 30, 80), { id: "b3", start_date_local: `${addDays(today, -3)}T09:00:00` }], events: new Map(), writes: 0 },
   };
-  const env = { SUPABASE_URL: "http://sb.test", SUPABASE_SERVICE_ROLE_KEY: jwt({ role: "service_role" }), INTERVALS_API_KEY: "owner-key-000", CRON_SECRET: "s" };
+  const OWN = "sk-ant-guest-0123456789abcdefghij";
+  const BAD = "sk-ant-wrong-0123456789abcdefghij";
+  /** Every call to Claude: whose key, and what for. */
+  const claude: string[] = [];
+  let broke = false;
+  let lastAsked = "";
+  const env = { ANTHROPIC_API_KEY: "sk-ant-owner-0123456789abcdefghij", SUPABASE_URL: "http://sb.test", SUPABASE_SERVICE_ROLE_KEY: jwt({ role: "service_role" }), INTERVALS_API_KEY: "owner-key-000", CRON_SECRET: "s" };
 
   const route = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -56,6 +62,15 @@ describe.skipIf(!REST || !PG)("two riders", () => {
       if (admin && m === "GET") return Response.json({ id: admin[1], email: sql(`select email from auth.users where id='${admin[1]}'`) });
       if (admin && m === "DELETE") return sql(`delete from auth.users where id='${admin[1]}'`), Response.json({});
       if (url.pathname === "/functions/v1/job-worker") return Response.json({}); // the kick; the test runs workers itself
+    }
+    if (url.hostname === "api.anthropic.com") {
+      const key = headers.get("Authorization")!.replace("Bearer ", "");
+      claude.push(`${key.slice(7, 12)} ${url.pathname}`);
+      if (init.body) lastAsked = String(init.body);
+      if (key === BAD) return Response.json({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }, { status: 401 });
+      if (url.pathname === "/v1/models") return Response.json({ data: [], has_more: false, first_id: null, last_id: null });
+      if (broke) return Response.json({ type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API." } }, { status: 400 });
+      return Response.json({ id: "m", type: "message", role: "assistant", model: "claude-sonnet-5-5", stop_reason: "end_turn", content: [{ type: "text", text: "Hello." }], usage: { input_tokens: 400_000, output_tokens: 0 } });
     }
     if (url.hostname === "intervals.icu") {
       const key = Buffer.from(headers.get("Authorization")!.slice(6), "base64").toString().slice(8);
@@ -163,7 +178,45 @@ describe.skipIf(!REST || !PG)("two riders", () => {
     expect(r.text).toMatch(/isn't switched on/);
     for (const body of [{ action: "riders" }, { action: "invite", name: "X" }, { action: "ai", userId: B, capGbp: 5 }, { action: "password-link", userId: A }]) expect(await account(body, B)).toMatchObject({ error: expect.stringMatching(/owner/) });
     const list = await account({ action: "riders" }, A);
-    expect(list.riders).toEqual([{ userId: B, name: "Sam", connected: true, aiCapGbp: 0 }]);
+    expect(list.riders).toEqual([{ userId: B, name: "Sam", connected: true, aiCapGbp: 0, ownClaude: false }]);
+  });
+
+  it("uses a guest's own Claude key up to their limit, and never the owner's", async () => {
+    claude.length = 0;
+    expect(await account({ action: "claude-key", key: "hello", capGbp: 1 }, B)).toMatchObject({ ok: false });
+    expect(await account({ action: "claude-key", key: BAD, capGbp: 1 }, B)).toMatchObject({ ok: false, message: expect.stringMatching(/didn't accept/) });
+    expect(await account({ action: "claude-key", key: OWN, capGbp: 99 }, B)).toMatchObject({ ok: false });
+    expect(await account({ action: "claude-key", key: OWN, capGbp: 1 }, A)).toMatchObject({ ok: false });
+    expect(await account({ action: "claude" }, B)).toMatchObject({ ownClaude: false });
+    // Even with the owner's allowance on, the guest's own key is the one used.
+    expect(await account({ action: "ai", userId: B, capGbp: 2 }, A)).toEqual({ ok: true });
+    expect(await account({ action: "claude-key", key: OWN, capGbp: 1 }, B)).toEqual({ ok: true });
+    for (const who of [A, B]) expect((await asUser(who, "rpc/get_claude_key", { method: "POST", body: JSON.stringify({ p_user: B }) })).status).toBeGreaterThanOrEqual(400);
+
+    broke = true;
+    expect((await coach({ action: "message", text: "Hi" }, B)).text).toMatch(/out of credit/);
+    broke = false;
+    expect((await coach({ action: "message", text: "Hi" }, B)).text).toBe("Hello."); // about 63p
+    const s = await account({ action: "claude" }, B);
+    expect(s).toMatchObject({ ok: true, ownClaude: true, capGbp: 1 });
+    expect(s.spentGbp).toBeCloseTo(0.63, 1);
+    expect(JSON.stringify(s)).not.toContain("sk-ant");
+    const again = await coach({ action: "message", text: "And Sunday?" }, B);
+    expect(again.warning).toBeUndefined();
+    expect(lastAsked).toContain("Hello."); // the coach remembers its last reply
+    const calls = claude.length;
+    expect((await coach({ action: "message", text: "Hi" }, B)).text).toMatch(/limit you set/);
+    expect(claude.length).toBe(calls);
+    expect(claude.filter((c) => c.startsWith("owner"))).toEqual([]);
+    expect(sql(`select count(*) from llm_usage where user_id='${A}' and own_key`)).toBe("0");
+
+    // Without their key, the owner's allowance applies again, and the guest's own spend doesn't use it up.
+    expect(await account({ action: "claude-remove" }, B)).toEqual({ ok: true });
+    expect(sql("select count(*) from vault.secrets where name like 'claude%'")).toBe("0");
+    expect((await coach({ action: "message", text: "Hi" }, B)).text).toBe("Hello.");
+    expect(claude.at(-1)).toMatch(/^owner/);
+    await account({ action: "ai", userId: B, capGbp: 0 }, A);
+    await account({ action: "claude-key", key: OWN, capGbp: 15 }, B); // left on, so deleting the account must remove it
   });
 
   it("shows each signed-in rider only their own rows, and lets them change only what they edit", async () => {
@@ -200,7 +253,7 @@ describe.skipIf(!REST || !PG)("two riders", () => {
   it("deletes a guest's whole account and nothing else", async () => {
     expect(await account({ action: "delete" }, A)).toMatchObject({ ok: false });
     const before = everything(A);
-    expect(sql(`select count(*) from vault.secrets`)).toBe("1");
+    expect(sql(`select count(*) from vault.secrets`)).toBe("2");
     expect(await account({ action: "delete" }, B)).toEqual({ ok: true });
     for (const t of tables) expect(sql(`select count(*) from ${t} where user_id='${B}'`), t).toBe("0");
     expect(sql(`select count(*) from vault.secrets`)).toBe("0");

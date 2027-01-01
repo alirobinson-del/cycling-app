@@ -354,8 +354,8 @@ export function useApp() {
     return null;
   }, []);
   const words = DEVICE_WORDS[account?.device ?? "wahoo"];
-  /** Coach chat and AI-written ride comments: always the owner's; a guest's only if switched on. */
-  const hasAi = !account || account.isOwner || account.aiCapGbp > 0;
+  /** Coach chat and AI-written ride comments: always the owner's; a guest's with their own key, or if the owner switches it on. */
+  const hasAi = !account || account.isOwner || account.ownClaude || account.aiCapGbp > 0;
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
   /** Swap a day's ride (or make it rest). Validated locally first; on the live plan it goes through the server's commit path. */

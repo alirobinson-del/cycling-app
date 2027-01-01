@@ -7,6 +7,8 @@ export interface Account {
   name: string;
   device: Device;
   aiCapGbp: number;
+  /** They use their own Claude key. */
+  ownClaude: boolean;
 }
 
 /** What Intervals.icu shares with each bike computer, and the rides the app can read. */
@@ -24,13 +26,14 @@ export interface Guest {
   name: string;
   connected: boolean;
   aiCapGbp: number;
+  ownClaude: boolean;
 }
 
 export async function loadAccount(): Promise<Account | null> {
   if (!supabase) return null;
-  const { data, error } = await supabase.from("riders").select("is_owner, name, device, ai_cap_gbp").maybeSingle();
+  const { data, error } = await supabase.from("riders").select("is_owner, name, device, ai_cap_gbp, claude_secret").maybeSingle();
   if (error) throw new Error(error.message);
-  return data ? { isOwner: data.is_owner, name: data.name, device: data.device, aiCapGbp: Number(data.ai_cap_gbp) } : null;
+  return data ? { isOwner: data.is_owner, name: data.name, device: data.device, aiCapGbp: Number(data.ai_cap_gbp), ownClaude: Boolean(data.claude_secret) } : null;
 }
 
 type Reply<T> = ({ ok: true } & T) | ({ ok: false; message?: string } & Partial<T>);
