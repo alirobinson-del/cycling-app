@@ -1,7 +1,7 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
 import { activeFlag, addDays, daysBetween, assessReadiness, type HealthFlag, returnRamp, shiftedStart, stepFitness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import { type Fitness, expandPatterns, kindOfSport, syncedLegLoad, type TrainingPattern, type WellnessDay } from "@coach/core";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { RiderDb } from "./rider-db";
 import type { IntervalsClient } from "./intervals";
 
 export interface Rider {
@@ -18,7 +18,7 @@ export interface Rider {
 
 /** `returning`: load the rider as they'd be if they were cleared to train today (flag cleared, block
  * moved on by the time lost), to plan a return before anything is saved. */
-export async function loadRider(db: SupabaseClient, intervals: IntervalsClient, today: string, opts: { returning?: boolean } = {}): Promise<Rider> {
+export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: string, opts: { returning?: boolean } = {}): Promise<Rider> {
   const [profile, avail, gym, events, blocks, acts, flags, overrides, keys, marks, outcomes, wellnessLog, lastReadiness, cross, checkins, fitnessNow, indoor] = await Promise.all([
     db.from("profile").select("*").limit(1).single(),
     db.from("availability_template").select("*"),

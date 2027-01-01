@@ -1,6 +1,6 @@
 // Phone notifications (spec 4.10) via Web Push. Only two kinds by design, plus the FTP result:
 // "Debrief ready" and "Plan changed" (when an automatic rule changes days on the Bolt).
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { RiderDb } from "./rider-db";
 import webpush from "web-push";
 
 export interface Note {
@@ -16,8 +16,8 @@ export interface Notifier {
 
 export const silentNotifier: Notifier = { send: async () => undefined };
 
-/** Sends to every saved subscription; drops ones the push service says are gone. Never throws. */
-export function webPushNotifier(db: SupabaseClient, keys: { publicKey?: string; privateKey?: string }): Notifier {
+/** Sends to each of the rider's own phones; drops ones the push service says are gone. Never throws. */
+export function webPushNotifier(db: RiderDb, keys: { publicKey?: string; privateKey?: string }): Notifier {
   if (!keys.publicKey || !keys.privateKey) return silentNotifier;
   webpush.setVapidDetails("https://cycling-app-lac.vercel.app", keys.publicKey, keys.privateKey);
   return {

@@ -5,6 +5,7 @@ import {
   addDays,
   type GoalType,
   DEFAULT_LEVELS,
+  DEVICE_WORDS,
   expandPatterns,
   type TrainingPattern,
   type Levels,
@@ -26,6 +27,7 @@ import {
 } from "@coach/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CheckinField, planStatus, readinessStatus, type ReadinessStatus, submitCheckin, reportRideApi, requestReplan, syncFtp, swapRide } from "./coachApi";
+import { type Account, accountCall, loadAccount } from "./account";
 import { loadHealthFlags, currentSession, loadLevels, loadPlanned, loadSettings, saveSettings, setDayMinutes, setIndoorDay, supabase } from "./remote";
 
 export interface PlanSettings {
@@ -175,6 +177,9 @@ export function useApp() {
   const saved = useRef<Settings | null>(null);
   const refreshPlanRef = useRef<() => void>(() => undefined);
   const loaded = useRef(false);
+  const [account, setAccount] = useState<Account | null>(null);
+  // Signed in, but not set up yet: the app shows the welcome steps and saves nothing until they're done.
+  const [needsSetup, setNeedsSetup] = useState(false);
 
   useEffect(() => {
     try {
@@ -194,16 +199,17 @@ export function useApp() {
       if (cancelled) return;
       if (!session) return setAuth("signed_out");
       try {
-        const remote = await loadSettings(load());
+        const [remote, who] = await Promise.all([loadSettings(load()), loadAccount()]);
         if (cancelled) return;
-        if (remote) {
-          setSettings(remote);
-          saved.current = remote;
-        } else {
-          const err = await saveSettings(load(), null); // first sign-in: seed from this device
-          if (err) setSyncError(err);
-          saved.current = load();
+        setAccount(who);
+        if (!remote) {
+          setSyncError(null);
+          setSettings(defaults());
+          setNeedsSetup(true);
+          return setAuth("signed_in");
         }
+        setSettings(remote);
+        saved.current = remote;
         loaded.current = true;
         setSyncError(null);
         setAuth("signed_in");
@@ -224,6 +230,8 @@ export function useApp() {
         clearTimeout(retry);
         loaded.current = false;
         saved.current = null;
+        setAccount(null);
+        setNeedsSetup(false);
         setSettings(defaults());
         setServer([]);
         setFlags([]);
@@ -285,12 +293,12 @@ export function useApp() {
   // Whether `levels` are the rider's own yet (not the placeholder defaults): difficulty calls wait for them.
   const [levelsReady, setLevelsReady] = useState(false);
   const refreshPlan = useCallback(() => {
-    if (auth !== "signed_in") return;
+    if (auth !== "signed_in" || needsSetup) return;
     void loadPlanned(todayLocal(), addDays(todayLocal(), 13)).then((p) => p && setServer(p));
     void loadLevels().then((l) => { if (l) { setLevels(l); setLevelsReady(true); } });
     void readinessStatus().then(setReadiness).catch(() => undefined);
     void loadHealthFlags().then(setFlags).catch(() => undefined);
-  }, [auth]);
+  }, [auth, needsSetup]);
   refreshPlanRef.current = refreshPlan;
   /** Everything again from the server, settings included (a return to training moves the block). */
   const reload = useCallback(async () => {
@@ -333,6 +341,21 @@ export function useApp() {
     return () => window.removeEventListener("focus", refreshPlan);
   }, [auth, refreshPlan]);
   const derived = useMemo(() => ({ ...derive(settings, server, readiness, flags), readiness }), [settings, server, readiness, flags]);
+  /** The welcome steps are done: save the rider's settings and have the server build the first plan. */
+  const finishSetup = useCallback(async (s: Settings): Promise<string | null> => {
+    const err = await saveSettings(s, null);
+    if (err) return err;
+    const r = await accountCall({ action: "ready" }).catch((e: Error) => ({ ok: false as const, message: e.message }));
+    if (!r.ok) return r.message ?? "Couldn't start your plan. Try again.";
+    saved.current = s;
+    loaded.current = true;
+    setSettings(s);
+    setAccount(await loadAccount().catch(() => null));
+    return null;
+  }, []);
+  const words = DEVICE_WORDS[account?.device ?? "wahoo"];
+  /** Coach chat and AI-written ride comments: always the owner's; a guest's only if switched on. */
+  const hasAi = !account || account.isOwner || account.aiCapGbp > 0;
   const update = useCallback((f: (s: Settings) => Settings) => setSettings((s) => f(s)), []);
 
   /** Swap a day's ride (or make it rest). Validated locally first; on the live plan it goes through the server's commit path. */
@@ -394,7 +417,7 @@ export function useApp() {
           try {
             await requestReplan([date]);
             watchPlan();
-            const what = movedIndoors && before === after ? (indoor ? "Moving this day indoors: the workout is re-checked and sent to the trainer as a virtual ride" : "Back outdoors: the workout is re-checked and sent to the Bolt") : "Re-planning this day and the rest of the week to the new time";
+            const what = movedIndoors && before === after ? (indoor ? "Moving this day indoors: the workout is re-checked and sent to the trainer as a virtual ride" : "Back outdoors: the workout is re-checked and sent to the " + words.unit) : "Re-planning this day and the rest of the week to the new time";
             return { error: null, note: `${what}; it'll appear here shortly.` };
           } catch (e) {
             return { error: e instanceof Error ? e.message : "Couldn't reach the server." };
@@ -425,7 +448,7 @@ export function useApp() {
       update((s) => ({ ...s, swaps: { ...s.swaps, [date]: { date, slot: cur?.slot ?? "morning", libraryId: libraryId ?? "rest", params } } }));
       return { error: null };
     },
-    [derived, update, refreshPlan, watchPlan, settings, auth],
+    [derived, update, refreshPlan, watchPlan, settings, auth, words],
   );
 
   /** "I did something else": record what was ridden; the server rebalances the next days. */
@@ -456,7 +479,7 @@ export function useApp() {
       return e instanceof Error ? e.message : "Couldn't reach the server.";
     }
   }, [watchPlan]);
-  return { settings, update, derived, trySwap, editDay, reportRide, levels, levelsReady, auth, setAuth, syncError, refreshPlan, reload, replanning, watchPlan, checkIn };
+  return { account, setAccount, words, hasAi, needsSetup, setNeedsSetup, finishSetup, settings, update, derived, trySwap, editDay, reportRide, levels, levelsReady, auth, setAuth, syncError, refreshPlan, reload, replanning, watchPlan, checkIn };
 }
 
 export type App = ReturnType<typeof useApp>;

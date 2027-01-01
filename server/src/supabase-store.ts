@@ -1,24 +1,18 @@
-// Store backed by Supabase Postgres (service role, server only). Single rider: rows belong
-// to the one user in `profile`.
+// Store backed by Supabase Postgres (service role, server only), for one rider: RiderDb limits
+// every statement to their rows.
 
 import type { Difficulty, Fitness } from "@coach/core";
 import type { RideFacts } from "@coach/core";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { RiderDb } from "./rider-db";
 import { clampParams, decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
 import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, CrossTrainingActivity, LoggedProjection, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
 
 export class SupabaseStore implements Store {
-  constructor(
-    private readonly db: SupabaseClient,
-    private readonly userId: string,
-  ) {}
-
-  static async forSingleRider(db: SupabaseClient): Promise<SupabaseStore> {
-    const { data, error } = await db.from("profile").select("user_id").limit(1).single();
-    if (error || !data) throw new Error(`No rider profile yet: ${error?.message ?? "empty"}`);
-    return new SupabaseStore(db, data.user_id as string);
+  private readonly userId: string;
+  constructor(private readonly db: RiderDb) {
+    this.userId = db.userId;
   }
 
   private check<T>(r: { data: T; error: { message: string } | null }): T {

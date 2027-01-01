@@ -109,7 +109,7 @@ export function Coach({ app }: { app: App }) {
                 <button className="btn press" style={{ flex: 1 }} onClick={() => decide(c, false)}>{c.kind === "return" ? "Not yet" : "Keep original"}</button>
               </div>
             )}
-            {c.status === "accepted" && <div className="row small arrive" role="status" style={{ color: "var(--ok-soft)" }}><IconTick /> {c.kind === "return" ? "Your return has started." : "Change accepted."} Open the Wahoo app to sync it to your Bolt.</div>}
+            {c.status === "accepted" && <div className="row small arrive" role="status" style={{ color: "var(--ok-soft)" }}><IconTick /> {c.kind === "return" ? "Your return has started." : "Change accepted."} {app.words.sync} to send it to your {app.words.unit}.</div>}
             {c.status === "kept" && <div className="small" role="status">{c.kind === "return" ? "Nothing changed. Tell me when you're ready." : "Original kept."}</div>}
             {c.status === "stale" && <div className="small" role="status" style={{ color: "var(--warn)" }}>The plan changed since this was proposed. Ask the coach again.</div>}
           </div>

@@ -1,11 +1,13 @@
 // Intervals.icu API client (spec 4.1). Runtime-agnostic: give it a fetch and a key.
 // Read methods are public. Write methods live on IntervalsWriter, which only commit.ts
 // may construct (spec 4.6; enforced by lint on the import path).
+import type { Device } from "@coach/core";
 
 export interface IntervalsActivity {
   id: string;
   start_date_local: string;
-  type: string;
+  /** Missing on rides that only came through Strava, which its terms keep out of the API. */
+  type?: string;
   source?: string;
   moving_time?: number;
   icu_training_load?: number | null;
@@ -147,4 +149,29 @@ export class IntervalsClient {
   events(oldest: string, newest: string) {
     return this.request<IntervalsEvent[]>("GET", `/athlete/0/events?oldest=${oldest}&newest=${newest}`);
   }
+}
+
+export interface AthleteSummary {
+  id: string;
+  ftp: number | null;
+  weightKg: number | null;
+  maxHr: number | null;
+  /** What Intervals.icu exchanges with each service: rides in, planned workouts out. */
+  links: Record<Device, { rides: boolean; workouts: boolean }>;
+}
+
+/** The parts of an Intervals.icu athlete the app uses. */
+export function readAthlete(a: Record<string, unknown>): AthleteSummary {
+  const ride = (a.sportSettings as { ftp?: number | null; max_hr?: number | null; types?: string[] }[] | undefined)?.find((s) => s.types?.includes("Ride"));
+  const num = (v: unknown) => (typeof v === "number" && v > 0 ? v : null);
+  return {
+    id: String(a.id ?? ""),
+    ftp: num(ride?.ftp),
+    weightKg: num(a.icu_weight) ?? num(a.weight),
+    maxHr: num(ride?.max_hr),
+    links: {
+      garmin: { rides: a.icu_garmin_sync_activities === true, workouts: a.icu_garmin_upload_workouts === true },
+      wahoo: { rides: a.wahoo_sync_activities === true, workouts: a.wahoo_upload_workouts === true },
+    },
+  };
 }

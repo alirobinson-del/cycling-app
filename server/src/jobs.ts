@@ -2,10 +2,12 @@
 // poll-activities -> analyse (one per ride) ; plan-horizon (nightly) -> commitPlanChange.
 
 import { activeFlag, placeKey, softenForReadiness, type PlanSession, FTP_CHECK, FTP_CHECK_GAP, placeFtpCheck, rebalance, repairPlan, returnRamp, stageOn, weeklyReview, addDays, blockOf, durabilityOf, estimateFitness, predictDifficulty, projectBlock, readinessFor, type Fitness, kindOfSport, sameParams, analyseRide, buildSession, durationS, joinRides, LIBRARY_BY_ID, nextLevel, paramsForLevel, type RideFacts, sessionLevel, sessionTitle, type System, SYSTEM_NAMES, systemOf, targetLevel, weekStart, daysBetween, type GoalType, range, type SkeletonWeek, type ValidationContext, validate, withRide,
+  type Device,
+  DEVICE_WORDS,
 } from "@coach/core";
 import { costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
-import { type AuditEvent, auditBolt, auditWahoo } from "./audit";
+import { type AuditEvent, auditBolt, auditDelivery } from "./audit";
 import { writeVerdict } from "./debrief";
 import { EVENING_HOUR, londonNow } from "./time";
 import type { Notifier } from "./notify";
@@ -23,6 +25,8 @@ export interface Deps {
   today: () => string; // Europe/London date
   now?: () => number;
   /** Claude planner; when absent the default weeks are used (spec 4.5 fallback). */
+  /** The rider's bike computer (wording and the delivery check). */
+  device?: Device;
   llm?: PlannerLlm | null;
   /** Haiku for debrief verdicts; when absent a rules-based verdict is written. */
   debriefLlm?: PlannerLlm | null;
@@ -37,6 +41,7 @@ export const PLAN_SPEND_STOP_GBP = 18;
 export const RIDER_SWAP_REASON = "You swapped this in from the alternatives.";
 /** Reason prefix on a day the rider reported doing something other than the plan. */
 export const REPORTED_REASON = "You did this instead";
+const words = (d: Pick<Deps, "device">) => DEVICE_WORDS[d.device ?? "wahoo"];
 const shortDay = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "short" });
 
 export type Handler = (job: Job, d: Deps) => Promise<void>;
@@ -75,11 +80,13 @@ export const handlers: Record<string, Handler> = {
     await rebalanceAfterSwap(d, r.payload, { notify: true });
   },
   /** Spec 4.2: the guaranteed path. List rides since the cursor and queue an analysis for each new one. */
-  async "poll-activities"(_job, d) {
+  async "poll-activities"(job, d) {
     const today = d.today();
+    // A new rider's first run reads six weeks, so the plan starts from their real riding.
+    const days = Number((job.payload as { days?: number }).days ?? 14);
     // Always a rolling 14-day window: rides can reach Intervals.icu days late (Wahoo backlog), and
     // saveActivity skips ones already seen.
-    const acts = await d.intervals.activities(addDays(today, -14), today);
+    const acts = await d.intervals.activities(addDays(today, -days), today);
     for (const a of acts) {
       if (!a.type) continue; // Strava-only activities arrive as empty stubs
       if (!/Ride/.test(a.type)) {
@@ -98,9 +105,16 @@ export const handlers: Record<string, Handler> = {
         hasPower: Boolean(a.icu_weighted_avg_watts),
         startLocal: a.start_date_local.slice(0, 19),
       });
+      if (isNew && a.start_date_local.slice(0, 10) < addDays(today, -14)) continue; // old history: counted, not analysed
       if (isNew) await d.store.enqueue("analyse", { activityId: a.id, date: a.start_date_local.slice(0, 10) }, { dedupeKey: `analyse:${a.id}` });
       // Marked (or unmarked) as a commute in Intervals.icu after we first saw it: re-analyse the day.
       else if (await d.store.setCommute(a.id, Boolean(a.commute))) await d.store.enqueue("analyse", { activityId: a.id, date: a.start_date_local.slice(0, 10) }, { dedupeKey: `analyse:${a.id}:commute:${Boolean(a.commute)}` });
+    }
+    // A new rider: fitness and the first plan follow once their rides are in, never before.
+    if ((job.payload as { welcome?: boolean }).welcome) {
+      const at = (d.now ?? Date.now)();
+      await d.store.enqueue("fitness", {}, { dedupeKey: "welcome:fitness", runAfter: at - 2000 });
+      await d.store.enqueue("plan-horizon", { full: true }, { dedupeKey: `welcome:plan:${job.id}`, runAfter: at - 1000 });
     }
     // Sync check: a ride marked done in the app with no file 24 hours later means the Wahoo
     // didn't upload. Say so once, so the plan isn't quietly built on missing rides.
@@ -109,7 +123,7 @@ export const handlers: Record<string, Handler> = {
       if (m.alerted || now - Date.parse(m.markedAt) < 24 * 3600_000) continue;
       if ((await d.store.dayRides(m.date)).length > 0) continue;
       await d.store.markAlerted(m.date);
-      await safeNotify(d, { title: "Ride hasn't synced", body: `Your ride on ${new Date(`${m.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })} hasn't reached Intervals.icu. Open the Wahoo app to sync it, or check the Intervals.icu connection.`, url: "/#today", tag: `sync-${m.date}` });
+      await safeNotify(d, { title: "Ride hasn't synced", body: `Your ride on ${new Date(`${m.date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })} hasn't reached Intervals.icu. ${words(d).sync} it, or check the Intervals.icu connection.`, url: "/#today", tag: `sync-${m.date}` });
     }
     await applyLateRpe(d);
     await remindRpe(d, today, now);
@@ -324,7 +338,7 @@ export const handlers: Record<string, Handler> = {
     const sessions = await d.store.sessionsBetween(today, to);
     const events = (await d.intervals.events(today, to)) as AuditEvent[];
     const athlete = (await d.intervals.athlete?.().catch(() => null)) ?? null;
-    const issues = [...auditBolt(sessions, events, today, to), ...(athlete ? auditWahoo(athlete, events, today, to) : [])];
+    const issues = [...auditBolt(sessions, events, today, to), ...(athlete ? auditDelivery(athlete, events, today, to, d.device) : [])];
     const second = Boolean((job.payload as { second?: boolean }).second);
     const at = new Date((d.now ?? Date.now)()).toISOString();
     await d.store.setCursor("bolt_status", JSON.stringify({ ok: issues.length === 0, issues, checkedAt: at, days: sessions.filter((s) => s.horizonState === "committed").length }));
@@ -338,7 +352,7 @@ export const handlers: Record<string, Handler> = {
     const key = `${today}:${issues.join("|")}`;
     if ((await d.store.getCursor("bolt_alerted")) !== key) {
       await d.store.setCursor("bolt_alerted", key);
-      await safeNotify(d, { title: "Bolt check failed", body: `${issues.slice(0, 2).join("; ")}${issues.length > 2 ? ` (+${issues.length - 2} more)` : ""}. Check the workout before you ride.`, url: "/#today", tag: "audit" });
+      await safeNotify(d, { title: `${words(d).unit} check failed`, body: `${issues.slice(0, 2).join("; ")}${issues.length > 2 ? ` (+${issues.length - 2} more)` : ""}. Check the workout before you ride.`, url: "/#today", tag: "audit" });
     }
     throw new Error(`Bolt audit: ${issues.join("; ")}`);
   },
@@ -594,12 +608,12 @@ export async function runOne(d: Deps, hs: Record<string, Handler> = handlers): P
     await d.store.finishJob(job.id, false, msg, retry);
     // A planning job that has failed for good is never silent: the plan or the Bolt may be stale.
     if (retry === undefined && ["plan-horizon", "rebalance", "refresh-bolt"].includes(job.kind)) {
-      await safeNotify(d, { title: "Planning didn't run", body: `${job.kind === "plan-horizon" ? "Tonight's plan update" : job.kind === "rebalance" ? "Rebalancing after your swap" : "Re-sending the week to your Bolt"} failed: ${msg.slice(0, 140)}. Your existing plan is unchanged.`, url: "/#plan", tag: `fail-${job.kind}` });
+      await safeNotify(d, { title: "Planning didn't run", body: `${job.kind === "plan-horizon" ? "Tonight's plan update" : job.kind === "rebalance" ? "Rebalancing after your swap" : `Re-sending the week to your ${words(d).unit}`} failed: ${msg.slice(0, 140)}. Your existing plan is unchanged.`, url: "/#plan", tag: `fail-${job.kind}` });
     }
     // The daily Bolt check failing for good (rather than finding a mismatch, which alerts itself)
     // usually means Intervals.icu can't be reached: rides won't sync and the Bolt won't update.
     if (retry === undefined && job.kind === "audit" && !msg.startsWith("Bolt audit")) {
-      await safeNotify(d, { title: "Can't reach Intervals.icu", body: `The daily check couldn't connect (${msg.slice(0, 100)}). Rides won't sync and your Bolt won't update until it's fixed; check the Intervals.icu connection.`, url: "/#today", tag: "intervals-down" });
+      await safeNotify(d, { title: "Can't reach Intervals.icu", body: `The daily check couldn't connect (${msg.slice(0, 100)}). Rides won't sync and your ${words(d).unit} won't update until it's fixed; check the Intervals.icu connection.`, url: "/#today", tag: "intervals-down" });
     }
   }
   return job;

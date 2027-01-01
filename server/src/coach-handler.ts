@@ -1,8 +1,8 @@
 // coach-chat Edge Function logic: authenticates the rider, runs a chat turn or accepts/keeps a
 // proposal, and stores the conversation. Chat history is kept verbatim (tool turns included).
 
-import { addDays, buildSession, calibrate, cleanOutcome, type Difficulty, type System, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart } from "@coach/core";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { addDays, buildSession, calibrate, DEVICE_WORDS, cleanOutcome, type Difficulty, type System, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart } from "@coach/core";
+import { createClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp } from "./anthropic";
 import { commitPlanChange } from "./commit";
 import { acceptProposal, type ChatLlm, type ChatMessage, type CoachDeps, type CoachStore, coachTurn, planReturn, type Proposal, startReturn } from "./coach";
@@ -12,7 +12,8 @@ import { type Deps, type RebalancePayload, rebalanceAfterSwap, REPORTED_REASON, 
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider, returnStart } from "./rider";
-import { SupabaseStore } from "./supabase-store";
+import type { RiderDb } from "./rider-db";
+import { aiAllowed, openRider } from "./riders";
 import { londonNow } from "./time";
 import type { Env } from "./worker";
 
@@ -23,12 +24,11 @@ const HISTORY_MESSAGES = 30;
 
 export class SupabaseCoachStore implements CoachStore {
   constructor(
-    private readonly db: SupabaseClient,
-    private readonly userId: string,
+    private readonly db: RiderDb,
     private readonly threadId: number | null,
   ) {}
   async saveProposal(p: Proposal) {
-    const r = await this.db.from("proposals").insert({ user_id: this.userId, thread_id: this.threadId, summary: p.summary, plan: p.plan, changed_dates: p.changedDates, expected_before: p.expectedBefore, status: p.status, kind: p.kind ?? "change" }).select("id").single();
+    const r = await this.db.from("proposals").insert({ thread_id: this.threadId, summary: p.summary, plan: p.plan, changed_dates: p.changedDates, expected_before: p.expectedBefore, status: p.status, kind: p.kind ?? "change" }).select("id").single();
     if (r.error) throw new Error(r.error.message);
     return r.data.id as number;
   }
@@ -41,7 +41,7 @@ export class SupabaseCoachStore implements CoachStore {
     await this.db.from("proposals").update({ status, decided_at: new Date().toISOString() }).eq("id", id);
   }
   async addHealthFlag(kind: string, note: string, date: string) {
-    const r = await this.db.from("health_flags").insert({ user_id: this.userId, kind, note, started_at: date });
+    const r = await this.db.from("health_flags").insert({ kind, note, started_at: date });
     if (r.error) throw new Error(r.error.message);
   }
   async recentRides(days: number) {
@@ -100,25 +100,29 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type" };
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers: cors });
-  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY || !env.INTERVALS_API_KEY) return json({ error: "missing configuration" }, 500);
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return json({ error: "missing configuration" }, 500);
 
-  const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+  const admin = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
   const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer /, "");
-  const { data: who } = await db.auth.getUser(jwt);
-  const store = await SupabaseStore.forSingleRider(db);
+  const { data: who } = await admin.auth.getUser(jwt);
   const userId = who.user?.id;
-  const { data: prof } = await db.from("profile").select("user_id, weight_kg, ftp_w").limit(1).single();
-  if (!userId || userId !== prof?.user_id) return json({ error: "not signed in" }, 401);
+  const open = userId ? await openRider(admin, env.INTERVALS_API_KEY, userId) : null;
+  if (!userId || !open) return json({ error: "not signed in" }, 401);
+  if (!open.apiKey) return json({ error: "Connect Intervals.icu first." }, 409);
+  const { account, db, store, apiKey } = open;
+  const words = DEVICE_WORDS[account.device];
+  const { data: prof } = await db.from("profile").select("weight_kg, ftp_w").maybeSingle();
+  if (!prof) return json({ error: "Finish setting up first." }, 409);
 
   const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync" | "return-preview" | "return" | "review"; design?: boolean; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
-  const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
+  const intervals = new IntervalsClient({ apiKey });
 
   // Latest thread, or a new one.
   let thread = (await db.from("chat_threads").select("id").order("id", { ascending: false }).limit(1).maybeSingle()).data?.id as number | undefined;
   if (!thread) {
-    const t = await db.from("chat_threads").insert({ user_id: userId }).select("id").single();
+    const t = await db.from("chat_threads").insert({}).select("id").single();
     if (t.error || !t.data) return json({ error: `Couldn't start a chat: ${t.error?.message ?? "no row"}` }, 500);
     thread = t.data.id as number;
   }
@@ -127,11 +131,11 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const deps: CoachDeps = {
     store,
     intervals,
-    writer: new IntervalsWriter({ apiKey: env.INTERVALS_API_KEY }),
+    writer: new IntervalsWriter({ apiKey }),
     today,
     now,
     rider: async () => (rider ??= await loadRider(db, intervals, today())),
-    coachStore: new SupabaseCoachStore(db, userId, thread),
+    coachStore: new SupabaseCoachStore(db, thread),
     weightKg: Number(prof?.weight_kg ?? 90),
     returning: {
       rider: () => loadRider(db, intervals, today(), { returning: true }),
@@ -218,7 +222,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       }
     }
     await store.enqueue("refresh-bolt", {}, { dedupeKey: `refresh:ftp:${ftp}:${Math.floor(Date.now() / 60_000)}` });
-    kickWorker(env);
+    kickWorker(env, userId);
     return json({ ok: true, ...(message ? { message } : {}) });
   }
   if (body.action === "replan") {
@@ -252,7 +256,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       const merged = [...new Set([...(prevPayload?.timeChanged ?? []), ...changed])];
       await db.from("jobs").update({ run_after: new Date(after).toISOString(), ...(merged.length || body.design ? { payload: { ...prevPayload, full: true, ...(body.design ? { design: true } : {}), ...(merged.length ? { timeChanged: merged } : {}) } } : {}) }).eq("id", id).eq("status", "queued");
     }
-    kickWorker(env);
+    kickWorker(env, userId);
     return json({ ok: true, ...(message ? { message } : {}) });
   }
 
@@ -265,8 +269,8 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
       await db.from("ftp_suggestions").update({ status: "dismissed", decided_at: now }).eq("id", sug.id);
       return json({ ok: true });
     }
-    await db.from("profile").update({ ftp_w: sug.ftp_w, ftp_source: sug.source, updated_at: now }).eq("user_id", userId);
-    await db.from("ftp_history").insert({ user_id: userId, ftp_w: sug.ftp_w, source: sug.source === "test" ? "test" : "eftp_accepted", evidence: sug.evidence, effective_from: today() });
+    await db.from("profile").update({ ftp_w: sug.ftp_w, ftp_source: sug.source, updated_at: now });
+    await db.from("ftp_history").insert({ ftp_w: sug.ftp_w, source: sug.source === "test" ? "test" : "eftp_accepted", evidence: sug.evidence, effective_from: today() });
     await db.from("ftp_suggestions").update({ status: "accepted", decided_at: now }).eq("id", sug.id);
     let intervalsNote = "";
     try {
@@ -287,8 +291,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const label = REPORTED_KINDS.find((k) => k.kind === body.kind)?.label ?? body.kind;
     const rep = reportedSession(body.kind, body.minutes);
     const rpe = body.rpe && body.rpe >= 1 && body.rpe <= 10 ? Math.round(body.rpe) : null;
-    const { data: u } = await db.from("profile").select("user_id").limit(1).single();
-    await db.from("ride_marks").upsert({ user_id: u!.user_id, date: body.date, rpe, kind: body.kind, minutes: Math.round(body.minutes), marked_at: new Date().toISOString() }, { onConflict: "user_id,date" });
+    await db.from("ride_marks").upsert({ date: body.date, rpe, kind: body.kind, minutes: Math.round(body.minutes), marked_at: new Date().toISOString() }, { onConflict: "user_id,date" });
     await store.undoLevels(body.date); // any level change from scoring against the wrong session
     const rider = await deps.rider();
     const to = addDays(t, 13);
@@ -303,7 +306,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     }
     for (const r of await store.dayRides(body.date)) await store.enqueue("analyse", { activityId: r.id, date: body.date }, { dedupeKey: `analyse:${r.id}:report:${Date.now()}` });
     const payload: RebalancePayload = { date: body.date, from: was ? { libraryId: was.libraryId, params: was.params } : null, to: rep, note: `The rider reported riding ${label.toLowerCase()} for ${Math.round(body.minutes)} min${rpe ? ` at RPE ${rpe}` : ""} instead of the plan; adjust the next days for the fatigue that leaves (a hard day means an easier day next).` };
-    const jobDeps: Deps = { store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+    const jobDeps: Deps = { device: account.device, store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY && (await aiAllowed(account, store, today())) ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
     try {
       const done = await Promise.race([rebalanceAfterSwap(jobDeps, payload, { notify: false }), new Promise<null>((res) => setTimeout(() => res(null), 75_000))]);
       if (done) return json({ ok: true, rebalanced: done.moved, summary: done.summary });
@@ -322,7 +325,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const to = addDays(t, 13);
     const rider = await deps.rider();
     const plan = (await store.sessionsBetween(t, to)).filter((x) => x.status === "planned").map((x) => ({ date: x.date, slot: x.slot, libraryId: x.libraryId, params: x.params, reason: x.reason }));
-    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: "Re-sent to the Bolt", approvedBy: "rider", ftp: rider.ftp, forceWrite: true });
+    const r = await commitPlanChange(store, deps.writer, { plan, from: t, to, ctx: rider.ctx(t), reason: `Re-sent to the ${words.unit}`, approvedBy: "rider", ftp: rider.ftp, forceWrite: true });
     if (!r.ok) return json({ ok: false, message: "Couldn't re-send the week." });
     await store.enqueue("audit", {}, { dedupeKey: `audit:resend:${Date.now()}`, runAfter: Date.now() + 60_000 });
     return json({ ok: true, written: r.written });
@@ -357,7 +360,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     const v = (x: unknown) => (typeof x === "number" && x >= 1 && x <= 4 ? Math.round(x) : null);
     const c = body.checkin;
     const was = (JSON.parse((await store.getCursor("readiness")) ?? "null") as { state?: string } | null)?.state ?? null;
-    const up = await db.from("wellness_checkins").upsert({ user_id: userId, date: t, sleep: v(c.sleep), soreness: v(c.soreness), fatigue: v(c.fatigue), stress: v(c.stress), motivation: v(c.motivation) }, { onConflict: "user_id,date" });
+    const up = await db.from("wellness_checkins").upsert({ date: t, sleep: v(c.sleep), soreness: v(c.soreness), fatigue: v(c.fatigue), stress: v(c.stress), motivation: v(c.motivation) }, { onConflict: "user_id,date" });
     if (up.error) return json({ error: up.error.message }, 500);
     const r = (await loadRider(db, intervals, t)).readiness;
     let replanning = false;
@@ -392,7 +395,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     return json({ ok: true, minutes, groups: rideMenu({ date: body.date, minutes, plan, ctx, ftp: rider.ftp, levels: await store.levels(t), weekType }) });
   }
   if (body.action === "swap" && body.date) {
-    const jobDeps: Deps = { store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
+    const jobDeps: Deps = { device: account.device, store, intervals, writer: deps.writer as Deps["writer"], rider: deps.rider, today, now, llm: env.ANTHROPIC_API_KEY && (await aiAllowed(account, store, today())) ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null };
     const r = await riderSwap(jobDeps, { date: body.date, ...(body.libraryId ? { libraryId: body.libraryId, params: body.params ?? {} } : {}) });
     if (r.ok) {
       // Rebalance the following days now, while the rider waits, so the plan updates instantly.
@@ -416,6 +419,9 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   }
   if (body.action !== "message" || !body.text?.trim()) return json({ error: "bad request" }, 400);
 
+  // A guest rider's AI is off unless the owner gives them a monthly limit.
+  if (!(await aiAllowed(account, store, today()))) return json({ text: account.aiCapGbp > 0 ? "The coach has reached this month's limit. Your plan carries on as normal." : "Coach chat isn't switched on for your account. Use Edit day to change your plan.", proposals: [], unmatched: [] });
+
   // Spend cap.
   const spent = (await store.usageSince(`${today().slice(0, 7)}-01`)).reduce((t, u) => t + u.costGbp, 0);
   if (spent >= CHAT_STOP_GBP) return json({ text: `Chat is paused until next month: this month's Claude spend has reached £${CHAT_STOP_GBP}. Planning and debriefs carry on.`, proposals: [], unmatched: [] });
@@ -430,7 +436,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const r0 = await deps.rider();
   const ctx = r0.ctx(today());
   const memory = (await db.from("coach_memory").select("text").eq("active", true)).data ?? [];
-  const context = `Today is ${today()} (Europe/London). Rider: FTP ${r0.ftp} W, weight ${deps.weightKg} kg, goal ${r0.goal}. Fitness ${Math.round(ctx.ctl)}, fatigue ${Math.round(ctx.atl)}, form ${Math.round(ctx.ctl - ctx.atl)}. Rider notes: ${memory.map((m) => m.text).join("; ") || "none"}.`;
+  const context = `Today is ${today()} (Europe/London). Rider: FTP ${r0.ftp} W, weight ${deps.weightKg} kg, goal ${r0.goal}. Fitness ${Math.round(ctx.ctl)}, fatigue ${Math.round(ctx.atl)}, form ${Math.round(ctx.ctl - ctx.atl)}. Rider notes: ${memory.map((m) => m.text).join("; ") || "none"}.${account.device === "garmin" ? " They ride with a Garmin, not a Bolt: say Garmin and Garmin Connect." : ""}`;
 
   const llm = llmOverride ?? new AnthropicChatLlm({ apiKey: env.ANTHROPIC_API_KEY });
   const turn = await coachTurn(llm, deps, history, body.text.trim(), context);
@@ -444,7 +450,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
     if (results) toStore.push({ role: "user", content: results });
   });
   // If the history can't be saved, still show the reply, but say so: the next turn won't remember it.
-  const saved = await db.from("chat_messages").insert(toStore.map((m) => ({ ...m, thread_id: thread, user_id: userId })));
+  const saved = await db.from("chat_messages").insert(toStore.map((m) => ({ ...m, thread_id: thread })));
   if (saved.error) console.error("chat_messages insert failed", saved.error.message);
 
   const cards = [];
@@ -456,8 +462,8 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
 }
 
 /** Start the job worker now instead of waiting for the next minute's cron tick. */
-function kickWorker(env: Env) {
+export function kickWorker(env: Env, rider: string) {
   if (!env.SUPABASE_URL || !env.CRON_SECRET) return;
-  const p = fetch(`${env.SUPABASE_URL}/functions/v1/job-worker`, { method: "POST", headers: { "x-cron-secret": env.CRON_SECRET } }).catch(() => undefined);
+  const p = fetch(`${env.SUPABASE_URL}/functions/v1/job-worker`, { method: "POST", headers: { "x-cron-secret": env.CRON_SECRET, "Content-Type": "application/json" }, body: JSON.stringify({ rider }) }).catch(() => undefined);
   (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime?.waitUntil?.(p);
 }

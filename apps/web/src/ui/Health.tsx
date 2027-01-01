@@ -42,7 +42,7 @@ export function HealthCard({ app, onMessage }: { app: App; onMessage: (m: string
       <div className="return-steps" aria-hidden="true">
         {ramp.stages.map((x, i) => <span key={i} className={i < stage ? "past" : i === stage ? "now" : ""} style={{ height: `${x.share * 100}%` }} />)}
       </div>
-      <span className="small">{WORK[s.keys]}, up to {hours(stageMinutes(ramp, stage, skeleton))} by {weekday(addDays(ramp.from, stage * 7 + 6))}. If anything hurts, tell the coach.</span>
+      <span className="small">{WORK[s.keys]}, up to {hours(stageMinutes(ramp, stage, skeleton))} by {weekday(addDays(ramp.from, stage * 7 + 6))}. If anything hurts, {app.hasAi ? "tell the coach" : "say so in Settings"}.</span>
     </section>
   );
 }
@@ -64,7 +64,7 @@ function ReturnSheet({ app, onClose, onDone }: { app: App; onClose: () => void; 
       if (!r.ok) { setError(r.message ?? "The return couldn't be started."); return; }
       cue("win");
       await app.reload();
-      onDone("Your return has started. Open the Wahoo app to send the first rides to your Bolt.");
+      onDone(`Your return has started. ${app.words.sync} to send the first rides to your ${app.words.unit}.`);
     } catch {
       setError("Couldn't reach the server. Try again in a minute.");
     } finally {

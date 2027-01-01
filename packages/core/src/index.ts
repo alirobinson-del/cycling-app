@@ -20,3 +20,4 @@ export * from "./taper";
 export * from "./returning";
 export * from "./repair";
 export * from "./review";
+export * from "./device";

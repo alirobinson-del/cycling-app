@@ -7,7 +7,8 @@ import { IntervalsWriter } from "./intervals-write";
 import { type Deps, runOne } from "./jobs";
 import { webPushNotifier } from "./notify";
 import { loadRider } from "./rider";
-import { SupabaseStore } from "./supabase-store";
+import { aiAllowed, openRider } from "./riders";
+import type { SupabaseStore } from "./supabase-store";
 import { londonNow } from "./time";
 
 export { londonNow };
@@ -41,22 +42,28 @@ export async function enqueueScheduled(store: Pick<SupabaseStore, "enqueue">, ms
 
 export async function handleWorker(req: Request, env: Env, now = () => Date.now()): Promise<Response> {
   if (!env.CRON_SECRET || req.headers.get("x-cron-secret") !== env.CRON_SECRET) return new Response("forbidden", { status: 403 });
-  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY || !env.INTERVALS_API_KEY) return new Response("missing configuration", { status: 500 });
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) return new Response("missing configuration", { status: 500 });
 
-  const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
-  const store = await SupabaseStore.forSingleRider(db);
-  const intervals = new IntervalsClient({ apiKey: env.INTERVALS_API_KEY });
-  const writer = new IntervalsWriter({ apiKey: env.INTERVALS_API_KEY });
+  // One rider per run (the schedule starts one for each), so nobody's run can touch another's.
+  const body = (await req.json().catch(() => null)) as { rider?: string } | null;
+  const admin = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+  const open = await openRider(admin, env.INTERVALS_API_KEY, body?.rider);
+  if (!open?.apiKey) return Response.json({ ran: [], skipped: "not connected" });
+  const { account, db, store, apiKey } = open;
+  const intervals = new IntervalsClient({ apiKey });
+  const writer = new IntervalsWriter({ apiKey });
   const today = () => londonNow(now()).date;
   let rider: Awaited<ReturnType<typeof loadRider>> | null = null;
+  const ai = Boolean(env.ANTHROPIC_API_KEY) && (await aiAllowed(account, store, today()));
   const deps: Deps = {
+    device: account.device,
     store,
     intervals,
     writer,
     today,
     now,
-    llm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null,
-    debriefLlm: env.ANTHROPIC_API_KEY ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }, DEBRIEF_MODEL) : null,
+    llm: ai ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }) : null,
+    debriefLlm: ai ? new AnthropicPlannerLlm({ apiKey: env.ANTHROPIC_API_KEY }, DEBRIEF_MODEL) : null,
     rider: async () => (rider ??= await loadRider(db, intervals, today())),
     notify: webPushNotifier(db, { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY }),
   };

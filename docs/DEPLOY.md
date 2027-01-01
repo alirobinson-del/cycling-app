@@ -37,11 +37,12 @@ npm ci
 supabase login
 npm run deploy:functions
 ```
-This builds and deploys two functions:
+This builds and deploys three functions:
 - `job-worker`, which pg_cron calls with `CRON_SECRET`;
-- `coach-chat`, which the app calls. It checks your sign-in itself.
+- `coach-chat`, which the app calls. It checks your sign-in itself;
+- `account`, for invites, connecting Intervals.icu and the rider list.
 
-Both have Supabase's JWT gate off, because each does its own check.
+All have Supabase's JWT gate off, because each does its own check.
 
 Check it: Dashboard → Edge Functions → job-worker → Logs. Within a minute or two you should see runs, and `planned_sessions` should fill with 14 days after the first planning run (from 03:00 UK time, or straight away if it's later in the day).
 
@@ -56,3 +57,8 @@ Check it: Dashboard → Edge Functions → job-worker → Logs. Within a minute 
 
 ## 6. On your iPhone
 Open the Vercel URL in Safari → sign in with the emailed link → Share → **Add to Home Screen**.
+
+## Separate riders (1 Jan 2027, done)
+Order matters when redoing this: `20270101000000_separate_riders.sql`, then deploy `job-worker`, `coach-chat` and `account`, then `20270101000001_drop_rider_defaults.sql`. A copy of every table from just before is in the database schema `backup_20270101` (not reachable through the app); drop it once it's no longer wanted.
+
+`server/test/two-riders.test.ts` proves riders are kept apart. It needs a throwaway Postgres with the migrations applied and PostgREST in front of it: set `COACH_TEST_PG`, `COACH_TEST_REST` and `COACH_TEST_JWT_SECRET`. Without them it is skipped. Never point it at the live database: it deletes every user.

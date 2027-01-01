@@ -10,7 +10,7 @@ import { type App, dayLabel, sessionName, todayLocal } from "../state";
 import { IconBack, IconChevron } from "../ui/Icons";
 import { goalName } from "./Today";
 
-const GOALS: { goal: GoalType; blurb: string; emph: number[] }[] = [
+export const GOALS: { goal: GoalType; blurb: string; emph: number[] }[] = [
   { goal: "ftp", blurb: "Raise sustainable power. Your winter W/kg block.", emph: [1, 1, 3, 5, 5] },
   { goal: "tt10", blurb: "About 20 minutes just above FTP: VO2 and threshold, 10-day taper.", emph: [1, 2, 4, 5, 3] },
   { goal: "tt25", blurb: "About 50 minutes at 97–100% FTP: threshold durability, 12-day taper.", emph: [1, 1, 3, 5, 4] },
@@ -160,7 +160,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
           {msg ?? <><span style={{ color: "var(--info)", fontWeight: 600 }}>{auto!.rule === "rebalance after swap" ? "Rebalanced after your change" : `Adjusted: ${auto!.rule}`}</span> · {auto!.reason}</>}
         </div>
       )}
-      {activeFlag(derived.ctx.healthFlags) ? <div className="banner">Your plan is resting. When you're ready, tap "I'm ready to ride" on Today or tell the coach, and the fortnight fills with a gradual return.</div> : <BlockOutlook app={app} />}
+      {activeFlag(derived.ctx.healthFlags) ? <div className="banner">Your plan is resting. When you're ready, tap "I'm ready to ride" on Today{app.hasAi ? " or tell the coach" : ""}, and the fortnight fills with a gradual return.</div> : <BlockOutlook app={app} />}
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {!activeFlag(derived.ctx.healthFlags) && derived.horizon.map((d, i) => {
           const s = d.sessions[0];

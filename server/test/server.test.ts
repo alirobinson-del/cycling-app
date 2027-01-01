@@ -1,6 +1,6 @@
 import { addDays, blockOf, buildSession, buildSkeleton, reportedSession, decayLevels, DEFAULT_LEVELS, withRollingBlocks, LIBRARY_BY_ID, planHorizon, range, sessionLevel, validate, type ValidationContext } from "@coach/core";
 import { describe, expect, it } from "vitest";
-import { type AuditEvent, auditBolt, auditWahoo } from "../src/audit";
+import { type AuditEvent, auditBolt, auditDelivery } from "../src/audit";
 import { commitPlanChange, externalId, startLocal } from "../src/commit";
 import { IntervalsClient, IntervalsError, type IntervalsEvent } from "../src/intervals";
 import { type Deps, handlers, RIDER_SWAP_REASON, runOne } from "../src/jobs";
@@ -732,9 +732,9 @@ describe("regression 28 Nov: rode the old plan, app had swapped in a ladder", ()
 
   it("the Bolt check catches Wahoo upload switched off and failed uploads", () => {
     const ev = { start_date_local: `${TODAY}T00:00:00`, name: "Endurance", category: "WORKOUT" as const, external_id: `coach-${TODAY}-morning` };
-    expect(auditWahoo({ wahoo_upload_workouts: true }, [ev], TODAY, TODAY)).toEqual([]);
-    expect(auditWahoo({ wahoo_upload_workouts: false }, [ev], TODAY, TODAY)[0]).toMatch(/isn't set to send/);
-    expect(auditWahoo({ wahoo_upload_workouts: true }, [{ ...ev, push_errors: [{ msg: "token expired" }] }], TODAY, TODAY)[0]).toMatch(/Wahoo upload failed/);
+    expect(auditDelivery({ wahoo_upload_workouts: true }, [ev], TODAY, TODAY)).toEqual([]);
+    expect(auditDelivery({ wahoo_upload_workouts: false }, [ev], TODAY, TODAY)[0]).toMatch(/isn't set to send/);
+    expect(auditDelivery({ wahoo_upload_workouts: true }, [{ ...ev, push_errors: [{ msg: "token expired" }] }], TODAY, TODAY)[0]).toMatch(/Wahoo upload failed/);
   });
 });
 

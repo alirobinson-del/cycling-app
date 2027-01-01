@@ -1,19 +1,22 @@
 // Bolt audit (nightly): what Intervals.icu holds for the committed days must be exactly what
 // the plan says, or the rider gets the wrong workout on the road (as on 28 Nov 2026).
 import { buildSession, compile, durationS, sessionTitle } from "@coach/core";
+import { type Device, DEVICE_WORDS } from "@coach/core";
 import { eventName } from "./commit";
-import type { IntervalsEvent } from "./intervals";
+import { type IntervalsEvent, readAthlete } from "./intervals";
 import type { StoredSession } from "./store";
 
 export type AuditEvent = IntervalsEvent & { workout_doc?: { duration?: number } | null };
 
-/** Intervals.icu's link to Wahoo: planned workouts must be set to upload, and none may have failed. */
-export function auditWahoo(athlete: Record<string, unknown>, events: AuditEvent[], from: string, to: string): string[] {
+/** Intervals.icu's link to the rider's bike computer: planned workouts must be set to upload, and
+ * none may have failed. */
+export function auditDelivery(athlete: Record<string, unknown>, events: AuditEvent[], from: string, to: string, device: Device = "wahoo"): string[] {
   const issues: string[] = [];
-  if (athlete.wahoo_upload_workouts !== true) issues.push("Intervals.icu isn't set to send planned workouts to Wahoo (Settings, Wahoo, upload planned workouts)");
+  const { service } = DEVICE_WORDS[device];
+  if (!readAthlete(athlete).links[device].workouts) issues.push(`Intervals.icu isn't set to send planned workouts to ${service} (Settings, ${service}, upload planned workouts)`);
   for (const e of events.filter((x) => x.external_id?.startsWith("coach-") && x.start_date_local.slice(0, 10) >= from && x.start_date_local.slice(0, 10) <= to)) {
     const errs = e.push_errors;
-    if (errs && (!Array.isArray(errs) || errs.length > 0)) issues.push(`${e.start_date_local.slice(0, 10)} ${e.name}: Wahoo upload failed (${JSON.stringify(errs).slice(0, 80)})`);
+    if (errs && (!Array.isArray(errs) || errs.length > 0)) issues.push(`${e.start_date_local.slice(0, 10)} ${e.name}: ${service} upload failed (${JSON.stringify(errs).slice(0, 80)})`);
   }
   return issues;
 }

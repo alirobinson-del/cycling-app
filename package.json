@@ -14,7 +14,7 @@
     "check": "npm run typecheck && npm run lint && npm run test",
     "build": "npm run build -w @coach/web",
     "build:functions": "node scripts/build-functions.mjs",
-    "deploy:functions": "npm run build:functions && supabase functions deploy job-worker --project-ref tqveswsbssbcwyvtqymn && supabase functions deploy coach-chat --project-ref tqveswsbssbcwyvtqymn"
+    "deploy:functions": "npm run build:functions && supabase functions deploy job-worker --project-ref tqveswsbssbcwyvtqymn && supabase functions deploy coach-chat --project-ref tqveswsbssbcwyvtqymn && supabase functions deploy account --project-ref tqveswsbssbcwyvtqymn"
   },
   "devDependencies": {
     "@eslint/js": "9.17.0",

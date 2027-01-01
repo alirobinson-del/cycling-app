@@ -65,7 +65,7 @@ export function Login({ onOffline }: { onOffline: () => void }) {
       {linkSent ? (
         <div className="card arrive" role="status">
           <span className="section-title">Check your email</span>
-          <span className="small" style={{ fontSize: 14 }}>The link opens Safari, where you set your password. Then come back to the Coach app on your Home Screen and sign in with it.</span>
+          <span className="small" style={{ fontSize: 14 }}>The link opens Safari, where you set your password. Then come back to the Coach app on your Home Screen and sign in with it. Nothing arrived? If someone invited you, ask them for a password link.</span>
         </div>
       ) : (
         <button className="btn press" style={{ background: "none", border: 0, color: "var(--info)" }} onClick={setup} disabled={busy}>First time, or forgot it? Email me a link to set a password</button>

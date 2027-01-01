@@ -85,7 +85,7 @@ export function EditDay({ app, date, onClose, onDone }: { app: App; date: string
       return;
     }
     cue("confirm");
-    const soon = date <= addDays(derived.today, 1) && derived.fromServer ? " Open the Wahoo app and sync so the Bolt gets the change." : "";
+    const soon = date <= addDays(derived.today, 1) && derived.fromServer ? ` ${app.words.sync} so the ${app.words.unit} gets the change.` : "";
     onDone(`${dayLabel(date, derived.today)}: ${fit.libraryId ? sessionTitle(fit.libraryId, fit.params) : "rest"}.${r.note ? ` ${r.note}` : ""}${soon}`);
     onClose();
   };

@@ -3,7 +3,7 @@
 Decisions agreed so far, in order. Evidence lives in `reports/Cycling training app evidence review.md`.
 
 ## Product
-- Single user (Ali). Installable phone web app (PWA).
+- Built for one rider, now open to invited riders (see "Separate riders"). Installable phone web app (PWA).
 - Hosting: Supabase (data, scheduled jobs) + Vercel (web app).
 - Claude API budget: £5–20/month. Top model for block planning and weekly review, cheaper model for chat and debriefs, prompt caching.
 
@@ -79,3 +79,14 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 
 - A short or missed endurance or tempo ride costs half a level. A failed key session costs at most one. Extra easy time is penalised less than riding harder. Easy rides carry a power cap in the workout notes.
 - Sunday evening's review (`packages/core/src/review.ts`) is worked out by rule: what happened, what it means, and at most one change, which goes through the normal swap when accepted.
+
+## Separate riders (1 Jan 2027)
+
+- Each rider has their own login, plan, rides, Intervals.icu key and worker run. One is the owner; the rest join with a one-time link the owner makes in Settings (14 days, one open at a time, only its hash is stored). Public sign-up stays off.
+- Server code can't touch the database except through `RiderDb`, which filters every read and stamps every write with the rider. Row-level security does the same for the app, and the app can only write what a rider edits.
+- Intervals.icu keys sit encrypted in Vault, readable by the server role only, and are never sent back to the app. The owner's stays in the function secrets. One Intervals.icu account per rider.
+- The worker runs once a minute per rider, so one rider's bad key or slow night doesn't hold up another.
+- Guests get no AI by default: no coach chat or written ride comments. Plans, scoring, repair and the weekly review are rules, so they work the same. The owner can allow up to a monthly cap, counted apart from their own.
+- A guest can delete their account, which deletes every row and their key. Workouts already on their calendar stay.
+- The owner can't see a guest's training in the app, but controls the database, and the app says so.
+- Garmin and Wahoo differ only in wording and in which Intervals.icu switches are checked. Intervals.icu does the sending, about a week ahead.

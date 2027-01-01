@@ -1,6 +1,6 @@
 # Cycling coach
 
-A personal, phone-first training app: rolling 14-day plans built from research-backed sessions, sent to a Wahoo Bolt 2 via Intervals.icu, with post-ride debriefs and a blunt AI coach.
+A personal, phone-first training app: rolling 14-day plans built from research-backed sessions, sent to a Wahoo or Garmin via Intervals.icu, with post-ride debriefs and a blunt AI coach.
 
 - Spec: `docs/superpowers/specs/2026-11-18-cycling-coach-design.md`
 - Build plan: `docs/superpowers/plans/2026-11-18-cycling-coach-build-plan.md`

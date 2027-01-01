@@ -7,19 +7,10 @@ import { todayLocal } from "../state";
 import { flagHealth, type HealthKind, signOut } from "../remote";
 import type { App } from "../state";
 import { disablePush, enablePush, pushEnabled, pushSupported } from "../push";
+import { ConnectionSection } from "../ui/Connection";
 import { IconBack } from "../ui/Icons";
-
-function Stepper({ label, value, unit, step, min, max, onChange }: { label: string; value: number; unit: string; step: number; min: number; max: number; onChange: (v: number) => void }) {
-  const set = (v: number) => { if (v >= min && v <= max) { cue("tick"); onChange(Math.round(v * 10) / 10); } };
-  return (
-    <div className="list-row" style={{ cursor: "default" }}>
-      <span style={{ flex: 1, fontWeight: 600 }}>{label}</span>
-      <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label={`Lower ${label}`} onClick={() => set(value - step)}>−</button>
-      <span className="mono" aria-live="polite" style={{ width: 72, textAlign: "center" }}>{value} {unit}</span>
-      <button className="btn press" style={{ width: 44, minHeight: 44, padding: 0 }} aria-label={`Raise ${label}`} onClick={() => set(value + step)}>+</button>
-    </div>
-  );
-}
+import { Riders } from "../ui/Riders";
+import { Stepper } from "../ui/Stepper";
 
 export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
   const { settings, update } = app;
@@ -57,8 +48,8 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
 
       <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <span className="section-title">You</span>
-        <Stepper label="FTP" value={settings.ftp} unit="W" step={1} min={150} max={550} onChange={(v) => update((s) => ({ ...s, ftp: v }))} />
-        <Stepper label="Weight" value={settings.weightKg} unit="kg" step={0.5} min={45} max={140} onChange={(v) => update((s) => ({ ...s, weightKg: v, weightConfirmed: true }))} />
+        <Stepper label="FTP" value={settings.ftp} unit="W" step={1} min={100} max={550} onChange={(v) => update((s) => ({ ...s, ftp: v }))} />
+        <Stepper label="Weight" value={settings.weightKg} unit="kg" step={0.5} min={40} max={150} onChange={(v) => update((s) => ({ ...s, weightKg: v, weightConfirmed: true }))} />
         <Stepper label="Max heart rate" value={settings.maxHr} unit="bpm" step={1} min={140} max={220} onChange={(v) => update((s) => ({ ...s, maxHr: v }))} />
         <Stepper label={settings.birthYear ? "Year of birth" : "Year of birth (not set)"} value={settings.birthYear ?? 1985} unit="" step={1} min={1930} max={2012} onChange={(v) => update((s) => ({ ...s, birthYear: v }))} />
         <span className="small">FTP normally updates itself from tests and hard efforts, with your OK. Change it here only to correct it.</span>
@@ -102,6 +93,7 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
         </div>
         {signedIn && <button className="btn press" onClick={async () => { await disablePush().catch(() => undefined); await signOut(); }}>Sign out</button>}
       </section>
+      {signedIn && app.account && (app.account.isOwner ? <Riders /> : <ConnectionSection app={app} />)}
       {msg && <div className="banner arrive" role="status">{msg}</div>}
     </main>
   );

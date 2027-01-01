@@ -20,7 +20,7 @@ export const BANNER = [
   "globalThis.process ??= __process;",
 ].join("\n");
 
-for (const fn of ["job-worker", "coach-chat"]) {
+for (const fn of ["job-worker", "coach-chat", "account"]) {
   await build({
     entryPoints: [`server/deploy/${fn}.entry.js`],
     outfile: `supabase/functions/${fn}/index.js`,

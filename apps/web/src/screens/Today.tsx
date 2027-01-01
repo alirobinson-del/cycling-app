@@ -99,7 +99,7 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
       const err = await saveRpe(todayRide.id, value);
       if (!err) setLast({ ...todayRide, rpe: value });
     }
-    setMsg(todayRide ? "Logged. Your debrief uses it." : "Logged. It'll match up with the ride when it syncs from your Bolt.");
+    setMsg(todayRide ? "Logged. Your debrief uses it." : `Logged. It'll match up with the ride when it syncs from your ${app.words.unit}.`);
   };
 
   // Picking the day the hero already shows (today, or tomorrow once today is done) is the same as going back.
@@ -354,15 +354,15 @@ function SessionHero({ app, date, label, rode, onEdit, onDone, onBack, bolt }: {
             {bolt.ok ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M12 7v6M12 17h.01" /></svg>}
           </span>
           <span role="status" style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
-            <span style={{ fontWeight: 600, fontSize: 15 }}>{bolt.ok ? "On your Bolt" : "Not on your Bolt yet"}</span>
-            <span className="small">{bolt.ok ? `${bolt.checkedAt ? `Checked ${new Date(bolt.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}. ` : ""}Sync Wahoo before riding.` : `${bolt.issues?.[0] ?? "The check failed"}. Re-send, then sync the Wahoo app.`}</span>
+            <span style={{ fontWeight: 600, fontSize: 15 }}>{bolt.ok ? `On your ${app.words.unit}` : `Not on your ${app.words.unit} yet`}</span>
+            <span className="small">{bolt.ok ? `${bolt.checkedAt ? `Checked ${new Date(bolt.checkedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}. ` : ""}${app.words.before}` : `${bolt.issues?.[0] ?? "The check failed"}. Re-send, then sync the Wahoo app.`}</span>
           </span>
-          <button className="chip press" disabled={resending} aria-label="Re-send the workout to your Bolt" onClick={async () => {
+          <button className="chip press" disabled={resending} aria-label={`Re-send the workout to your ${app.words.unit}`} onClick={async () => {
             cue("tick");
             setResending(true);
             try {
               const r = await resendToBolt();
-              setResent(r.ok ? "Re-sent. Open the Wahoo app and sync; the Bolt picks it up from there." : (r.message ?? "Couldn't re-send."));
+              setResent(r.ok ? `Re-sent. ${app.words.sync}; the ${app.words.unit} picks it up from there.` : (r.message ?? "Couldn't re-send."));
             } catch (e) {
               setResent(e instanceof Error ? e.message : "Couldn't reach the server.");
             }

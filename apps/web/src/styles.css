@@ -282,3 +282,17 @@ html.ios-short .app, html.ios-short .sheet-wrap { position: absolute; }
 /* Coach prompts: one row that scrolls sideways, so the conversation keeps the height. */
 .chip-row { display: flex; gap: 8px; padding: 8px 16px 4px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none; }
 .chip-row::-webkit-scrollbar { display: none; }
+
+/* Setting up: real sequences are numbered, and each Intervals.icu switch shows its state. */
+.screen.no-tabs { padding-bottom: calc(var(--tab-gap) + 24px); }
+.app:has(.no-tabs)::after { display: none; }
+.field { min-height: 50px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--inset); padding: 0 14px; font-size: 16px; width: 100%; }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; counter-reset: step; }
+.steps > li { counter-increment: step; position: relative; padding: 3px 0 0 40px; min-height: 28px; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font: 700 13px var(--mono); background: var(--surface-2); border: 1px solid var(--line-2); color: var(--accent); }
+.steps > li > .btn, .steps > li > form { margin-top: 10px; }
+.steps > li > .btn { width: 100%; }
+.checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.checks li { display: flex; gap: 12px; align-items: flex-start; }
+.check-ico { width: 26px; height: 26px; flex: none; border-radius: 8px; display: grid; place-items: center; font-weight: 700; color: var(--ok-soft); background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.checks .todo .check-ico { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }

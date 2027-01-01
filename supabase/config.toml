@@ -9,3 +9,8 @@ entrypoint = "./functions/job-worker/index.js"
 # The function checks the rider's JWT itself and also handles CORS preflight.
 verify_jwt = false
 entrypoint = "./functions/coach-chat/index.js"
+
+[functions.account]
+# Invites are opened before signing in; everything else checks the rider's JWT itself.
+verify_jwt = false
+entrypoint = "./functions/account/index.js"
