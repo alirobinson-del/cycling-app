@@ -68,6 +68,12 @@ export interface SkeletonWeek {
   /** The plan's own recommendation for the week (the block's hours by phase), kept for display
    * when the week is fitted to the rider's available time (fitToAvailability). */
   recommendedHours?: number;
+  /** Every hour the rider has time for, when their type sets lower hours (ridertype.ts). */
+  fullHours?: number;
+  /** Most hard sessions the rider's type allows in a week. */
+  keyMax?: number;
+  /** Hard sessions are controlled threshold work only (new riders; a regular rider's base). */
+  thresholdOnly?: boolean;
   /** A recovery week that keeps the rider's hours but takes the load out: all easy riding and
    * one light key session (a planned unload taken while readiness is green). */
   easyVolume?: boolean;

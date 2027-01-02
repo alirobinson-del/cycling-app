@@ -99,3 +99,12 @@ Decisions agreed so far, in order. Evidence lives in `reports/Cycling training a
 - Unrecorded riding fills empty days at 45 TSS an hour and adds to fitness. A day with a real file is never estimated, so a late upload replaces its estimate.
 - Today's ride and rides the rider chose stay. A block that counts back from a race keeps its weeks; only the return can be shortened. Nothing moves while ill or injured.
 - Each move is kept in `plan_moves` and can be undone for 14 days. Undo restores the week and plans the fortnight afresh. The coach can't move the plan; it points to the button.
+
+## Rider types, hours that build, and a return that's earned (2 Jan 2027)
+
+- Riders choose a type (new to training, regular, committed, racer) and how fast to build (gentle, balanced, push). The app suggests a type from a typical good week of the last 16, so time off doesn't make a trained rider a beginner, and offers to move them up after six weeks if their riding has outgrown it. It asks as the app opens until answered. Until then the plan is as it was.
+- The type sets hard sessions a week, the kind (new riders do controlled threshold work only), the starting levels and how fast fitness may climb (`packages/core/src/ridertype.ts`). The numbers are coaching judgement, with TrainingPeaks' ramp-rate bands as a guide.
+- Free time is now the ceiling, not the target. Hours start from what the rider has really been riding and build by 5 to 10% a loading week, up to the time they have. Easier weeks are about 65% of the last loading week. The server works the hours out and the app reads them, so both show the same weeks; this week's figure is settled once.
+- Riders' own changes keep the old limits: the type guides what's planned, and only the number of hard sessions is refused above it.
+- Hard days don't bunch, for every rider: a ride with 20 minutes or more at tempo or harder moves to another day, or becomes easy, when it would sit beside another hard day.
+- For three days after each week of a return the app asks how it went. Easy or about right: carry on. Tough: the week repeats. Something hurt: back a week. No answer carries on. A repeated light week also delays the block a week, unless there's a race. By rule, no AI.

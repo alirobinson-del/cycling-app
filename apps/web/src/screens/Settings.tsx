@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { HealthCard } from "../ui/Health";
 import { requestReplan, testPush } from "../coachApi";
-import { activeFlag, addDays } from "@coach/core";
+import { activeFlag, addDays, APPROACH_TEXT, RIDER_TYPE_TEXT } from "@coach/core";
 import { cue } from "../cue";
 import { todayLocal } from "../state";
 import { flagHealth, type HealthKind, signOut } from "../remote";
@@ -10,12 +10,14 @@ import { disablePush, enablePush, pushEnabled, pushSupported } from "../push";
 import { ConnectionSection } from "../ui/Connection";
 import { IconBack } from "../ui/Icons";
 import { Riders } from "../ui/Riders";
+import { RiderTypeSheet } from "../ui/RiderType";
 import { Stepper } from "../ui/Stepper";
 
 export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
   const { settings, update } = app;
   const [msg, setMsg] = useState<string | null>(null);
   const signedIn = app.auth === "signed_in";
+  const [typeOpen, setTypeOpen] = useState(false);
   const [push, setPush] = useState(false);
   useEffect(() => {
     void pushEnabled().then(setPush);
@@ -54,6 +56,20 @@ export function Settings({ app, onBack }: { app: App; onBack: () => void }) {
         <Stepper label={settings.birthYear ? "Year of birth" : "Year of birth (not set)"} value={settings.birthYear ?? 1985} unit="" step={1} min={1930} max={2012} onChange={(v) => update((s) => ({ ...s, birthYear: v }))} />
         <span className="small">FTP normally updates itself from tests and hard efforts, with your OK. Change it here only to correct it.</span>
       </section>
+
+      {signedIn && (
+        <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <span className="section-title">How your plan builds</span>
+          <div className="list-row" style={{ cursor: "default" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 600 }}>{settings.rider ? `${RIDER_TYPE_TEXT[settings.rider.type].name}, ${APPROACH_TEXT[settings.rider.approach].name.toLowerCase()} build` : "Kind of rider not chosen"}</div>
+              <div className="small">{settings.rider ? RIDER_TYPE_TEXT[settings.rider.type].plan : "Your plan fills all the time you have until you choose"}</div>
+            </div>
+            <button className="chip press" onClick={() => { cue("tick"); setTypeOpen(true); }}>{settings.rider ? "Change" : "Choose"}</button>
+          </div>
+          {typeOpen && <RiderTypeSheet app={app} onClose={() => setTypeOpen(false)} onDone={(m) => { setTypeOpen(false); setMsg(m); }} />}
+        </section>
+      )}
 
       <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <span className="section-title">Riding not on Intervals.icu</span>

@@ -3,6 +3,7 @@
 // session fits; otherwise it becomes the right easy ride). Every option is checked against the
 // training rules with the rest of the plan.
 
+import type { SkeletonWeek } from "./skeleton";
 import { range, weekStart } from "./dates";
 import { buildSession, LIBRARY, LIBRARY_BY_ID } from "./library";
 import { summarise } from "./metrics";
@@ -178,6 +179,16 @@ export function fitRamp<T extends PlannedSessionInput>(plan: T[], ctx: Validatio
   return out;
 }
 
+/** How much easy riding may follow a hard session when the week's hours are built from recent riding
+ * (ridertype.ts): the hard day never becomes the week's longest ride by more than a 90-minute day,
+ * so a small week isn't half spent on one day. No limit when the plan fills all the rider's time. */
+export function keyRoom(key: PlannedSessionInput, plan: PlannedSessionInput[], week: SkeletonWeek): number {
+  if (week.fullHours === undefined) return Infinity;
+  const mins = (s: PlannedSessionInput) => summarise(buildSession(s.libraryId, s.params)).minutes;
+  const longest = Math.max(0, ...plan.filter((s) => weekStart(s.date) === week.start && !LIBRARY_BY_ID[s.libraryId]?.isKey).map(mins));
+  return Math.max(0, Math.max(90, longest) - mins(key));
+}
+
 /** Use spare time on key days (JOIN-style): in loading weeks below their hours target, a key
  * session with spare time that day gets easy endurance after its main set, up to the spare time,
  * the week's shortfall and two hours. The intervals don't change. Days in `only` (if given) are
@@ -206,7 +217,7 @@ export function extendKeyDays<T extends PlannedSessionInput>(plan: T[], ctx: Val
       .map((s) => ({ s, spare: (ctx.availability[s.date] ?? 0) - minutes(s) }))
       .sort((a, b) => b.spare - a.spare);
     for (const { s, spare } of keys) {
-      const add = Math.floor(Math.min(spare, deficit, 120) / 15) * 15;
+      const add = Math.floor(Math.min(spare, deficit, 120, keyRoom(s, out, wk)) / 15) * 15;
       if (add < 20) continue;
       s.params.extend_min = add;
       deficit -= add;

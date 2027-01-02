@@ -1,16 +1,17 @@
-import { addDays, type Device, type GoalType, recommendHours, weekStart } from "@coach/core";
+import { addDays, type Device, type GoalType, recommendHours, suggestRiderType, weekStart } from "@coach/core";
 import { useEffect, useState } from "react";
 import { accountCall, type Connection } from "../account";
 import { cue } from "../cue";
 import { isInstalledApp, loadPlanned, signOut } from "../remote";
 import { type App, type Settings, todayLocal } from "../state";
 import { DeviceChips, KeyForm, LinkChecks, linksReady, SettingsLink } from "../ui/Connection";
+import { RiderChoice } from "../ui/RiderType";
 import { Stepper } from "../ui/Stepper";
 import { GOALS } from "./Plan";
 import { goalName } from "./Today";
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const STEPS = ["Connect", "Your numbers", "Goal and week"];
+const STEPS = ["Connect", "Your numbers", "Kind of rider", "Goal and week"];
 
 /** First sign-in: connect Intervals.icu, check the numbers it holds, pick a goal and a week. */
 export function Welcome({ app }: { app: App }) {
@@ -75,14 +76,17 @@ export function Welcome({ app }: { app: App }) {
 
   if (phase !== "setup") return <AllSet app={app} ready={phase === "ready"} />;
   if (!c) return <main className="screen" aria-busy="true" />;
+  const ridden = Math.max(c.hours ?? 0, s.untrackedHours);
+  const suggested = suggestRiderType(ridden, s.ftp / s.weightKg);
+  const rider = s.rider ?? { type: suggested, approach: "balanced" as const, setOn: todayLocal() };
   const few = c.connected && (c.rides ?? 0) < 4;
   return (
     <main className="screen no-tabs">
       <header style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <div className="row" role="img" aria-label={`Step ${step + 1} of 3: ${STEPS[step]}`} style={{ gap: 6 }}>
+        <div className="row" role="img" aria-label={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`} style={{ gap: 6 }}>
           {STEPS.map((x, i) => <span key={x} style={{ flex: 1, height: 5, borderRadius: 3, background: i <= step ? "var(--accent)" : "var(--line-2)" }} />)}
         </div>
-        <h1 className="title">{["Connect your rides", "Check your numbers", "Your goal and week"][step]}</h1>
+        <h1 className="title">{["Connect your rides", "Check your numbers", "What kind of rider are you?", "Your goal and week"][step]}</h1>
       </header>
 
       {step === 0 && !c.connected && (
@@ -134,6 +138,15 @@ export function Welcome({ app }: { app: App }) {
 
       {step === 2 && (
         <>
+          <p style={{ margin: 0, color: "var(--text-2)" }}>This sets how much your plan asks for. Hours build from what you really ride, up to the time you have.</p>
+          <RiderChoice type={rider.type} approach={rider.approach} suggested={suggested} onType={(type) => setS({ ...s, rider: { ...rider, type } })} onApproach={(approach) => setS({ ...s, rider: { ...rider, approach } })} />
+          <span className="small">Not sure? Pick the lower one. The app says when you've outgrown it.</span>
+          <Nav back={() => go(1)} next={() => { setS({ ...s, rider }); go(3); }} />
+        </>
+      )}
+
+      {step === 3 && (
+        <>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <span className="section-title">What are you training for?</span>
             <div className="row" style={{ flexWrap: "wrap" }}>
@@ -146,7 +159,7 @@ export function Welcome({ app }: { app: App }) {
             {DAYS.map((d, i) => <Stepper key={d} label={d} value={s.week[i]!} unit="min" step={15} min={0} max={360} onChange={(v) => setS({ ...s, week: s.week.map((m, j) => (j === i ? v : m)) })} />)}
             <span className="small">The most you'd have on a normal week, not a promise. Any day can be changed later. Add gym days and races in Plan setup.</span>
           </div>
-          <Nav back={() => go(1)} next={build} label={building ? "Building your plan…" : "Build my plan"} busy={building || weekly < 2} />
+          <Nav back={() => go(2)} next={build} label={building ? "Building your plan…" : "Build my plan"} busy={building || weekly < 2} />
           {weekly < 2 && <span className="warn-text">Give it at least 2 hours a week to work with.</span>}
           {building && <span className="small" role="status">Reading your recent rides, then planning the next two weeks. This can take a minute.</span>}
         </>

@@ -1,7 +1,7 @@
 // Supabase connection: sign-in and saving the rider's settings (spec 5). RLS limits every
 // query to the signed-in rider. Planned sessions are read-only here: the server writes them.
 
-import { type HealthFlag, clampParams } from "@coach/core";
+import { type HealthFlag, clampParams, isApproach, isRiderType } from "@coach/core";
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import type { Settings } from "./state";
 
@@ -77,8 +77,10 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
   const week = [...base.week];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
   const block = blocks.data?.[0];
+  const device = { ...base };
+  delete device.rider; // only the account says which type was chosen
   return {
-    ...base,
+    ...device,
     ftp: profile.data.ftp_w,
     weightKg: Number(profile.data.weight_kg),
     maxHr: profile.data.max_hr ?? base.maxHr,
@@ -86,6 +88,7 @@ export async function loadSettings(base: Settings): Promise<Settings | null> {
     sound: profile.data.sound_on,
     untrackedHours: Number(profile.data.untracked_hours ?? 0),
     ...(profile.data.untracked_until ? { untrackedUntil: profile.data.untracked_until } : {}),
+    ...(isRiderType(profile.data.rider_type) ? { rider: { type: profile.data.rider_type, approach: isApproach(profile.data.approach) ? profile.data.approach : "balanced", setOn: String(profile.data.rider_type_set_on ?? "") } } : {}),
     week,
     dayMinutes: Object.fromEntries((overrides.data ?? []).map((o) => [o.date, o.max_minutes])),
     indoorDays: (indoor.data ?? []).map((r) => String(r.date)),
@@ -116,7 +119,7 @@ export async function saveSettings(s: Settings, prev: Settings | null): Promise<
   const uid = u.user?.id;
   if (!uid) return "Not signed in";
   const fail = (e: { message: string } | null) => (e ? e.message : null);
-  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, birth_year: s.birthYear ?? null, sound_on: s.sound, untracked_hours: s.untrackedHours || null, untracked_until: s.untrackedHours ? (s.untrackedUntil ?? null) : null, ...(s.weightConfirmed ? { weight_confirmed_at: new Date().toISOString() } : {}), updated_at: new Date().toISOString() })).error);
+  let err = fail((await supabase.from("profile").upsert({ user_id: uid, ftp_w: s.ftp, weight_kg: s.weightKg, max_hr: s.maxHr, birth_year: s.birthYear ?? null, sound_on: s.sound, untracked_hours: s.untrackedHours || null, untracked_until: s.untrackedHours ? (s.untrackedUntil ?? null) : null, ...(s.rider ? { rider_type: s.rider.type, approach: s.rider.approach, rider_type_set_on: s.rider.setOn || null } : {}), ...(s.weightConfirmed ? { weight_confirmed_at: new Date().toISOString() } : {}), updated_at: new Date().toISOString() })).error);
   if (err) return err;
   if (!prev || JSON.stringify(prev.week) !== JSON.stringify(s.week)) {
     err = fail((await supabase.from("availability_template").upsert(s.week.map((m, weekday) => ({ user_id: uid, weekday, max_minutes: m })))).error);
@@ -270,8 +273,9 @@ export async function latestAutoChange(): Promise<{ reason: string; rule: string
 export async function loadLevels(): Promise<import("@coach/core").Levels | null> {
   if (!supabase) return null;
   const [{ data }, log] = await Promise.all([supabase.from("progression").select("levels").maybeSingle(), supabase.from("progression_log").select("system, date").order("date", { ascending: false }).limit(200)]);
-  const { DEFAULT_LEVELS, decayLevels } = await import("@coach/core");
-  const levels = { ...DEFAULT_LEVELS, ...((data?.levels as Partial<import("@coach/core").Levels>) ?? {}) };
+  const { decayLevels, startLevels } = await import("@coach/core");
+  const type = data ? null : (await supabase.from("profile").select("rider_type").maybeSingle()).data?.rider_type;
+  const levels = { ...startLevels(isRiderType(type) ? type : null), ...((data?.levels as Partial<import("@coach/core").Levels>) ?? {}) };
   const last: Record<string, string> = {};
   for (const x of log.data ?? []) last[x.system as string] ??= x.date as string;
   const d = new Date();

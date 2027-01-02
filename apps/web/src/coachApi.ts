@@ -1,5 +1,5 @@
 // Calls to the coach-chat Edge Function and reads of the stored conversation.
-import type { MenuItem } from "@coach/core";
+import type { MenuItem, ReturnAnswer, RiderType } from "@coach/core";
 import { supabase } from "./remote";
 
 export interface ProposalCard {
@@ -78,6 +78,9 @@ export const resendToBolt = () => call<{ ok: boolean; message?: string; written?
 export const planStatus = () => call<{ busy: boolean }>({ action: "plan-status" });
 export interface ReadinessStatus {
   state: "green" | "amber" | "red" | null;
+  /** The rider type and approach the plan was last built for, and each week's hours under it (by Monday). */
+  style?: string;
+  hours?: Record<string, number>;
   reasons?: string[];
   hrvBaseline?: boolean;
   /** Mornings with HRV in the last 14 days, and the latest. */
@@ -107,6 +110,13 @@ export interface MoveRequest { choice: string; hours: number; weeks: number }
 export const previewMove = (m: MoveRequest) => call<{ ok: boolean; message?: string; preview?: MovePreview }>({ action: "move-preview", ...m });
 export const confirmMove = (m: MoveRequest & { stamp: string; declared: boolean }) => call<{ ok: boolean; message?: string; changed?: boolean; label?: string }>({ action: "move", ...m });
 export const undoMove = () => call<{ ok: boolean; message?: string }>({ action: "move-undo" });
+/** What the rider's own riding says about their type. */
+export interface RidingProfile { hours: number | null; suggested: RiderType | null; outgrown?: RiderType }
+export const ridingProfile = () => call<RidingProfile>({ action: "rider-type" });
+/** The week back the rider hasn't been asked about yet, and their answer. */
+export interface ReturnCheck { week: number; weeks: number; end: string }
+export const returnCheck = () => call<{ due: ReturnCheck | null }>({ action: "return-check" });
+export const answerReturnCheck = (answer: ReturnAnswer, end: string) => call<{ ok: boolean; message?: string; changed?: boolean }>({ action: "return-check", answer, end });
 export type WeeklyReview = import("@coach/core").WeeklyReview;
 export const weeklyReview = () => call<{ review: WeeklyReview | null }>({ action: "review" });
 export const syncFtp = () => call<{ ok: boolean; message?: string }>({ action: "ftp-sync" });

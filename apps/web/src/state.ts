@@ -15,6 +15,8 @@ import {
   type HealthFlag,
   type PlannedSessionInput,
   range,
+  type RiderStyle,
+  shapeWeeks,
   sameParams,
   sessionTitle,
   type SkeletonWeek,
@@ -60,6 +62,8 @@ export interface Settings {
   /** Non-bike routine (gym, runs, swims...) by weekday or date, each for part of the season. */
   gym: TrainingPattern[];
   plan: PlanSettings;
+  /** How much training the plan may ask for and how fast it builds. Not chosen yet: the plan stays as it was. */
+  rider?: RiderStyle & { setOn: string };
   events: TrainingEvent[];
   /** Rider's swaps (easier, shorter...) by date, applied only if they validate. */
   swaps: Record<string, PlannedSessionInput>;
@@ -139,6 +143,9 @@ function derive(s: Settings, server: ServerPlan, readiness: ReadinessStatus | nu
   const availability = Object.fromEntries(span.map((d) => [d, s.dayMinutes[d] ?? s.week[(new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7] ?? 0]));
   const gymDays = expandPatterns(s.gym, span);
   skeleton = fitToAvailability(skeleton, availability);
+  // The rider's type shapes the weeks, with the hours the server worked out from their riding. Until
+  // the server has re-planned for a type just chosen, the weeks stay as they were.
+  if (s.rider && readiness?.hours && readiness.style === `${s.rider.type}/${s.rider.approach}`) skeleton = shapeWeeks(skeleton, s.rider, readiness.hours);
   const ctx: ValidationContext = { today, skeleton, availability, gymDays, events: s.events, healthFlags, history: [], ctl: 60, atl: 60, indoorDays: (s.indoorDays ?? []).filter((d) => d >= today) };
 
   const base = planHorizon({ today, goal: s.plan.goal, skeleton, ctx });
@@ -268,7 +275,7 @@ export function useApp() {
       const changed = (k: keyof Settings) => stable(prev?.[k]) !== stable(settings[k]);
       // Only changes to the plan's shape re-plan it. An FTP change re-sends the week with new
       // watts; "riding not on Intervals.icu" only changes the history, which the 8 pm update reads.
-      if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events") || changed("birthYear"))) {
+      if (prev && (changed("plan") || changed("week") || changed("gym") || changed("events") || changed("birthYear") || prev.rider?.type !== settings.rider?.type || prev.rider?.approach !== settings.rider?.approach)) {
         try {
           // Days in the next three whose usual time changed are re-designed, not held steady.
           const dow = (d: string) => (new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7;
@@ -327,7 +334,7 @@ export function useApp() {
       const [busy, plan] = await Promise.all([planStatus().then((r) => r.busy).catch(() => true), loadPlanned(todayLocal(), addDays(todayLocal(), 13))]);
       if (run !== watching.current) return;
       if (plan) setServer(plan); // show changes as they land
-      if (!busy || ++n >= 60) setReplanning(false);
+      if (!busy || ++n >= 60) { setReplanning(false); refreshPlanRef.current(); } // the week's hours too
       else setTimeout(tick, 3000);
     };
     setTimeout(tick, 2000);

@@ -9,7 +9,8 @@ import { type App, dayLabel, sessionName } from "../state";
 import { IconBolt } from "../ui/Icons";
 import { EditDay } from "../ui/EditDay";
 import { WorkoutDetail } from "../ui/WorkoutDetail";
-import { HealthCard, ReviewCard } from "../ui/Health";
+import { HealthCard, ReturnCheckCard, ReviewCard } from "../ui/Health";
+import { RiderTypeCard, RiderTypeSheet } from "../ui/RiderType";
 import { MinutesStepper, Segmented, Sheet } from "../ui/Sheet";
 import { Wave } from "../ui/Wave";
 
@@ -19,12 +20,22 @@ const DOT: Record<string, string> = { endurance: "var(--z2)", recovery: "var(--z
 const longDay = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" });
 const fmtMin = (m: number) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, "0")}`;
 
+let askedThisOpening = false;
+
 export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
   const { derived, settings, update } = app;
   const { today, skeleton, currentWeek, horizon } = derived;
   const [msg, setMsg] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [rpeOpen, setRpeOpen] = useState(false);
+  // Asked as the app opens until it's answered; "Not now" leaves the card, and it asks again next time.
+  const [askType, setAskType] = useState(false);
+  const unasked = app.auth === "signed_in" && app.account !== null && !settings.rider;
+  useEffect(() => {
+    if (!unasked || askedThisOpening) return;
+    askedThisOpening = true;
+    setAskType(true);
+  }, [unasked]);
   // A day picked in the week strip takes the hero's place until "Back to today" or the today tile.
   const [picked, setPicked] = useState<string | null>(null);
   const heroRef = useRef<HTMLDivElement>(null);
@@ -137,7 +148,10 @@ export function Today({ app, go }: { app: App; go: (tab: string) => void }) {
         </div>
       </section>
 
+      <ReturnCheckCard app={app} onMessage={setMsg} />
       <HealthCard app={app} onMessage={setMsg} />
+      <RiderTypeCard app={app} onOpen={() => setAskType(true)} onMessage={setMsg} />
+      {askType && <RiderTypeSheet app={app} onClose={() => setAskType(false)} onDone={(m) => { setAskType(false); setMsg(m); }} />}
       <ReviewCard app={app} onMessage={setMsg} />
 
       {ftpSug && (

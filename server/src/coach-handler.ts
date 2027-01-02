@@ -1,7 +1,7 @@
 // coach-chat Edge Function logic: authenticates the rider, runs a chat turn or accepts/keeps a
 // proposal, and stores the conversation. Chat history is kept verbatim (tool turns included).
 
-import { addDays, buildSession, calibrate, DEVICE_WORDS, cleanOutcome, type Difficulty, type System, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, reportedSession, rideMenu, weekStart } from "@coach/core";
+import { addDays, buildSession, calibrate, DEVICE_WORDS, cleanOutcome, type Difficulty, type System, describeWorkout, LIBRARY_BY_ID, REPORTED_KINDS, type ReportedKind, type ReturnAnswer, reportedSession, rideMenu, weekStart } from "@coach/core";
 import { createClient } from "@supabase/supabase-js";
 import { AnthropicChatLlm, AnthropicPlannerLlm, costGbp, ownKeyProblem } from "./anthropic";
 import { commitPlanChange } from "./commit";
@@ -12,7 +12,8 @@ import { type Deps, type RebalancePayload, rebalanceAfterSwap, REPORTED_REASON, 
 import { webPushNotifier } from "./notify";
 import { badges, streakWeeks, weekRecords } from "./progress";
 import { loadRider, returnStart } from "./rider";
-import { confirmMove, moveStore, planMove, undoMove } from "./advance";
+import { answerReturn, confirmMove, moveStore, planMove, returnCheck, undoMove } from "./advance";
+import { ridingProfile } from "./ridertype";
 import type { RiderDb } from "./rider-db";
 import { claudeKey, openRider, spentThisMonth } from "./riders";
 import { londonNow } from "./time";
@@ -112,10 +113,10 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   if (!open.apiKey) return json({ error: "Connect Intervals.icu first." }, 409);
   const { account, db, store, apiKey } = open;
   const words = DEVICE_WORDS[account.device];
-  const { data: prof } = await db.from("profile").select("weight_kg, ftp_w").maybeSingle();
+  const { data: prof } = await db.from("profile").select("weight_kg, ftp_w, rider_type, approach").maybeSingle();
   if (!prof) return json({ error: "Finish setting up first." }, 409);
 
-  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync" | "return-preview" | "return" | "review" | "move-preview" | "move" | "move-undo"; choice?: string; hours?: number; weeks?: number; stamp?: string; declared?: boolean; design?: boolean; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
+  const body = (await req.json()) as { action: "message" | "accept" | "keep" | "swap" | "report" | "bolt-status" | "plan-status" | "readiness" | "checkin" | "resend" | "ftp" | "replan" | "progress" | "test-push" | "options" | "ftp-sync" | "return-preview" | "return" | "review" | "move-preview" | "move" | "move-undo" | "rider-type" | "return-check"; choice?: string; hours?: number; weeks?: number; stamp?: string; declared?: boolean; design?: boolean; suggestionId?: number; accept?: boolean; text?: string; proposalId?: number; date?: string; dates?: string[]; libraryId?: string | null; params?: Record<string, number>; kind?: ReportedKind; answer?: string; end?: string; minutes?: number; rpe?: number; checkin?: Record<string, number>; indoor?: boolean };
   const now = () => Date.now();
   const today = () => londonNow(now()).date;
   const intervals = new IntervalsClient({ apiKey });
@@ -173,6 +174,15 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   }
   if (body.action === "move") return json(await confirmMove(deps, { ...move, ...(body.stamp ? { stamp: body.stamp } : {}), declared: body.declared === true }));
   if (body.action === "move-undo") return json(await undoMove(deps));
+
+  // After each week of a return: the question, then the one-tap answer. No AI call.
+  if (body.action === "return-check") {
+    if (!body.answer) return json({ due: await returnCheck(deps) });
+    if (!["easy", "right", "tough", "hurt"].includes(body.answer)) return json({ ok: false, message: "Pick one of the four answers." });
+    return json(await answerReturn(deps, body.answer as ReturnAnswer, String(body.end ?? "")));
+  }
+  // What the rider's own riding says about their type, to suggest one (the app saves their choice).
+  if (body.action === "rider-type") return json(await ridingProfile(db, today()));
 
   // "I'm ready to ride" on Today or in Settings: the outline first, then the return itself. No AI call.
   if (body.action === "return-preview") {
@@ -456,7 +466,7 @@ export async function handleCoach(req: Request, env: Env, llmOverride?: ChatLlm)
   const r0 = await deps.rider();
   const ctx = r0.ctx(today());
   const memory = (await db.from("coach_memory").select("text").eq("active", true)).data ?? [];
-  const context = `Today is ${today()} (Europe/London). Rider: FTP ${r0.ftp} W, weight ${deps.weightKg} kg, goal ${r0.goal}. Fitness ${Math.round(ctx.ctl)}, fatigue ${Math.round(ctx.atl)}, form ${Math.round(ctx.ctl - ctx.atl)}. Rider notes: ${memory.map((m) => m.text).join("; ") || "none"}.${account.device === "garmin" ? " They ride with a Garmin, not a Bolt: say Garmin and Garmin Connect." : ""}`;
+  const context = `Today is ${today()} (Europe/London). Rider: FTP ${r0.ftp} W, weight ${deps.weightKg} kg, goal ${r0.goal}${prof?.rider_type ? `, rider type ${prof.rider_type}, ${prof.approach ?? "balanced"} build (sets the hours and hard sessions a week; changed in Settings)` : ""}. Fitness ${Math.round(ctx.ctl)}, fatigue ${Math.round(ctx.atl)}, form ${Math.round(ctx.ctl - ctx.atl)}. Rider notes: ${memory.map((m) => m.text).join("; ") || "none"}.${account.device === "garmin" ? " They ride with a Garmin, not a Bolt: say Garmin and Garmin Connect." : ""}`;
 
   const llm = llmOverride ?? new AnthropicChatLlm({ apiKey: key });
   let turn: Awaited<ReturnType<typeof coachTurn>>;

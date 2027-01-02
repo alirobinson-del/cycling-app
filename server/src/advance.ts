@@ -1,7 +1,7 @@
 // Moving ahead in the plan: a rider's own override, in two steps. The preview works out the whole
 // fortnight as it would be and saves nothing; confirming needs the preview's stamp, so a plan that
 // has changed since the rider looked is shown again rather than applied. By rule, no AI.
-import { addDays, type Advance, advanceOptions, advanceTo, type AdvanceOption, buildSession, LIBRARY_BY_ID, type PlannedSessionInput, range, returnRamp, sessionTitle, stageOn, summarise, type Unrecorded } from "@coach/core";
+import { addDays, type Advance, advanceOptions, advanceTo, type AdvanceOption, buildSession, LIBRARY_BY_ID, type PlannedSessionInput, range, returnAfter, type ReturnAnswer, returnCheckDue, returnRamp, sessionTitle, stageOn, summarise, type Unrecorded, weekStart } from "@coach/core";
 import { commitPlanChange } from "./commit";
 import type { CoachDeps } from "./coach";
 import { REPORTED_REASON, RIDER_SWAP_REASON } from "./jobs";
@@ -56,21 +56,21 @@ function stampOf(x: unknown): string {
   return h.toString(36);
 }
 
-/** The fortnight under a changed view of the rider. Today stays as it is: it may be ridden already,
- * and it's on the head unit. Rides the rider chose are kept where the rules still allow them. */
-async function replan(d: CoachDeps, view: MoveView) {
+/** The fortnight under a changed view of the rider. Today stays as it is unless `openToday`: it may be
+ * ridden already, and it's on the head unit. Rides the rider chose are kept where the rules still allow them. */
+async function replan(d: CoachDeps, view: MoveView, openToday = false) {
   const today = d.today();
   const rider = await d.moving!.rider(view);
   const base = rider.ctx(today);
   const to = addDays(today, 13);
   const before = await d.store.sessionsBetween(today, to);
   const live = before.filter((s) => s.status !== "swapped");
-  const keep = (own: boolean): Plan => live.filter((s) => s.date === today || (own && (s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)))).map(({ date, slot, libraryId, params, reason }) => ({ date, slot, libraryId, params, reason }));
+  const keep = (own: boolean): Plan => live.filter((s) => (s.date === today && !openToday) || (own && (s.reason === RIDER_SWAP_REASON || s.reason.startsWith(REPORTED_REASON)))).map(({ date, slot, libraryId, params, reason }) => ({ date, slot, libraryId, params, reason }));
   // A ride that's kept was already agreed, so its day has room for it even if the day's time has changed since.
   const kept = keep(true).map((s) => [s.date, Math.max(base.availability[s.date] ?? 0, Math.ceil(summarise(buildSession(s.libraryId, s.params)).minutes))] as const);
   const ctx = { ...base, availability: { ...base.availability, ...Object.fromEntries(kept) } };
   const levels = await d.store.levels(today);
-  const run = (fixed: Plan) => planWithRules({ today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, levels, fixed, open: range(addDays(today, 1), 13).filter((x) => !fixed.some((s) => s.date === x)) });
+  const run = (fixed: Plan) => planWithRules({ today, goal: rider.goal, skeleton: rider.skeleton, ctx, ftp: rider.ftp, levels, fixed, open: range(addDays(today, openToday ? 0 : 1), openToday ? 14 : 13).filter((x) => !fixed.some((s) => s.date === x)) });
   let out = run(keep(true));
   if (!out.validation.ok) out = run(keep(false));
   return { rider, ctx, to, before, live, plan: out.plan as Plan, validation: out.validation };
@@ -144,6 +144,48 @@ export async function undoMove(d: CoachDeps) {
   return { ok: true as const, written: w.written };
 }
 
+// ---------- After each week back ----------
+
+export interface ReturnCheck { week: number; weeks: number; end: string }
+
+/** The week of the return to ask about, if one has just ended. */
+export async function returnCheck(d: CoachDeps): Promise<ReturnCheck | null> {
+  const due = await dueNow(d);
+  return due && { week: due.stage + 1, weeks: due.ramp.stages.length, end: due.end };
+}
+async function dueNow(d: CoachDeps) {
+  if (!d.moving) return null;
+  const [rider, seen] = await Promise.all([d.rider(), d.moving.checks()]);
+  return returnCheckDue(rider.ctx(d.today()).healthFlags, d.today(), seen.answered, seen.movedOn);
+}
+
+/** How the week went, in one tap. Fine: the plan carries on. Tough: that week again. Hurt: back to the
+ * week before it. By rule, no AI, and nothing is saved unless the plan could be changed to match. */
+export async function answerReturn(d: CoachDeps, answer: ReturnAnswer, end: string) {
+  const due = await dueNow(d);
+  if (!d.moving || !due || due.end !== end) return fail("That week has already been answered, or it's too long ago to ask about.");
+  const today = d.today();
+  const last = due.stage === due.ramp.stages.length - 1;
+  const ridden = await d.moving.riddenToday();
+  const from = returnAfter(answer, due.stage, ridden ? addDays(today, 1) : today);
+  if (!from) {
+    await d.moving.saveCheck(null, end, answer);
+    return { ok: true as const, changed: false, message: last ? "That was the last week of your return. You're back to normal training." : answer === "easy" ? "Good. The next week steps up as planned. If you're further on than that, you can move ahead in Plan." : "Good. The next week steps up as planned." };
+  }
+  // A week repeated at reduced hours puts the block back a week too, so it isn't a week of the block
+  // lost. Not with a race booked, whose date doesn't move.
+  const repeats = due.ramp.stages[answer === "tough" ? due.stage : Math.max(0, due.stage - 1)]!;
+  const view: MoveView = { rampFrom: from, weeks: repeats.share < 0.8 && (await d.moving.canDelay()) ? -1 : 0 };
+  const r = await replan(d, view, !ridden);
+  if (!r.validation.ok) return fail(`The plan couldn't be changed (${why(r.validation)}). Ask the coach to take the week easier.`);
+  const reason = answer === "tough" ? `Week ${due.stage + 1} of your return was tough, so it repeats before stepping up.` : "Something hurt, so your return has eased back a week.";
+  const w = await commitPlanChange(d.store, d.writer, { plan: r.plan, from: today, to: r.to, ctx: r.ctx, reason, rule: "return check", approvedBy: "rider", expectedBefore: r.before, ftp: r.rider.ftp });
+  if (!w.ok) return fail(w.reason === "stale" ? w.message : `The plan couldn't be changed (${why(w.validation)}).`);
+  await d.moving.saveCheck(view, end, answer);
+  await d.store.setCursor("horizon_end", r.to);
+  return { ok: true as const, changed: true, message: answer === "tough" ? "You'll repeat that week before stepping up." : "Your return has eased back a week. Stop if it hurts on a ride. If it doesn't settle in a few days, mark yourself injured in Settings and see a doctor or physio." };
+}
+
 // ---------- Saving ----------
 
 export const UNDO_DAYS = 14;
@@ -161,6 +203,7 @@ export function moveStore(db: RiderDb, today: () => string, rider: NonNullable<C
     const f = (await flags())[0];
     if (f) must(await db.from("health_flags").update({ ramp_from: from }).eq("cleared_at", f.cleared_at));
   };
+  const raced = async () => Boolean((await block())?.goals?.target_date);
   const shiftBlock = async (id: number, weeks: number) => {
     const b = await block();
     if (!weeks || !b || b.id !== id) return;
@@ -172,7 +215,35 @@ export function moveStore(db: RiderDb, today: () => string, rider: NonNullable<C
   };
   return {
     rider,
-    hasRace: async () => Boolean((await block())?.goals?.target_date),
+    hasRace: raced,
+    canDelay: async () => {
+      const b = await block();
+      return Boolean(b && !b.goals?.target_date && addDays(b.start_date, 7) <= weekStart(today()));
+    },
+    checks: async () => {
+      const since = addDays(today(), -60);
+      const [done, moved] = await Promise.all([
+        db.from("return_checks").select("week_end").gte("week_end", since),
+        db.from("plan_moves").select("made_on").is("undone_at", null).eq("ramp_moved", true).order("id", { ascending: false }).limit(1),
+      ]);
+      return { answered: (must(done) as { week_end: string }[]).map((x) => x.week_end), movedOn: (must(moved) as { made_on: string }[])[0]?.made_on ?? null };
+    },
+    riddenToday: async () => {
+      const t = today();
+      const [a, m] = await Promise.all([
+        db.from("activities").select("intervals_id").gte("start_utc", `${t}T00:00:00Z`).limit(1),
+        db.from("ride_marks").select("date").eq("date", t).limit(1),
+      ]);
+      return (must(a) as unknown[]).length > 0 || (must(m) as unknown[]).length > 0;
+    },
+    saveCheck: async (view, weekEnd, answer) => {
+      must(await db.from("return_checks").insert({ week_end: weekEnd, answer, made_on: today(), changed: Boolean(view) }));
+      if (!view) return;
+      if (view.rampFrom) await setRamp(view.rampFrom);
+      const b = await block();
+      if (b) await shiftBlock(b.id, view.weeks);
+      reload();
+    },
     save: async (view, label) => {
       const b = await block();
       must(await db.from("plan_moves").insert({
@@ -192,6 +263,9 @@ export function moveStore(db: RiderDb, today: () => string, rider: NonNullable<C
       // Nor if they've been off again: that return stands on its own.
       const open = must(await db.from("health_flags").select("id").or(`cleared_at.is.null,cleared_at.gt.${m.made_on}`).limit(1)) as unknown[];
       if (open.length) return null;
+      // Nor if a week back was repeated since: undoing the move would undo that as well.
+      const eased = must(await db.from("return_checks").select("week_end").eq("changed", true).gte("made_on", m.made_on).limit(1)) as unknown[];
+      if (eased.length) return null;
       return {
         view: { weeks: -m.weeks, without: m.id, ...(m.ramp_moved ? { rampBack: m.ramp_from_before } : {}) },
         undo: async () => {

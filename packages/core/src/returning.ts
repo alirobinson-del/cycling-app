@@ -60,7 +60,7 @@ export function stageOn(ramp: ReturnRamp | null, date: string): number | null {
 /** Riding minutes a stage allows: its share of a normal loading week in the block (never more than
  * the rider has time for). A scheduled easier week doesn't shrink it: the ramp is already lighter. */
 export function stageMinutes(ramp: ReturnRamp, i: number, skeleton: SkeletonWeek[]): number {
-  const hours = (w: SkeletonWeek) => Math.min(w.targetHours, w.recommendedHours ?? w.targetHours);
+  const hours = (w: SkeletonWeek) => Math.min(w.fullHours ?? w.targetHours, w.recommendedHours ?? w.targetHours);
   const end = addDays(ramp.until, 28);
   const loading = skeleton.filter((w) => w.start >= addDays(ramp.from, -6) && w.start <= end && ["base", "build", "specialty"].includes(w.type)).map(hours);
   const typical = loading.length ? [...loading].sort((a, b) => a - b)[Math.floor((loading.length - 1) / 2)]! : skeleton[0] ? hours(skeleton[0]) : 8;
@@ -76,4 +76,32 @@ export function shiftedStart(start: string, flag: { startedAt: string }, cleared
   const reduced = (STAGES.find((s) => daysOff >= s.minDaysOff)?.stages ?? []).filter((s) => s.share < 0.8).length;
   const weeksIn = Math.max(0, Math.floor(daysBetween(start, cleared) / 7));
   return addDays(start, 7 * Math.min(weeksIn, Math.floor(daysOff / 7) + reduced));
+}
+
+// ---------- After each week back: how did it go? ----------
+
+export type ReturnAnswer = "easy" | "right" | "tough" | "hurt";
+/** Days after a week of the return ends in which the rider is asked about it. */
+const ASK_DAYS = 3;
+
+/** The week of the return to ask about today, if any. `answered` holds the last days of the weeks
+ * already answered; `since` is when the rider last moved ahead (weeks they skipped aren't asked about). */
+export function returnCheckDue(flags: HealthFlag[], today: string, answered: string[], since?: string | null): { ramp: ReturnRamp; stage: number; end: string } | null {
+  if (activeFlag(flags)) return null;
+  const ramp = returnRamp(flags, today) ?? returnRamp(flags, addDays(today, -ASK_DAYS));
+  if (!ramp) return null;
+  for (let i = ramp.stages.length - 1; i >= 0; i--) {
+    const end = addDays(ramp.from, i * 7 + 6);
+    if (today <= end || today > addDays(end, ASK_DAYS)) continue;
+    const back = flags.map((f) => f.clearedAt ?? "").sort().at(-1)!;
+    return answered.includes(end) || end < addDays(back, 3) || (since && end < addDays(since, 3)) ? null : { ramp, stage: i, end };
+  }
+  return null;
+}
+
+/** Where the return counts from after the answer: the same week again, or the one before it. Null
+ * when it just carries on. `start` is the first day the change can take (today, or tomorrow if ridden). */
+export function returnAfter(answer: ReturnAnswer, stage: number, start: string): string | null {
+  if (answer === "easy" || answer === "right") return null;
+  return addDays(start, -7 * (answer === "tough" ? stage : Math.max(0, stage - 1)));
 }

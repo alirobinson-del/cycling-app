@@ -117,6 +117,12 @@ export interface CoachDeps extends Deps {
     rider: (view: MoveView) => Promise<Pick<Rider, "ftp" | "goal" | "skeleton" | "ctx">>;
     hasRace: () => Promise<boolean>;
     save: (view: MoveView, label: string) => Promise<void>;
+    /** After each week back: what's been answered, whether today is ridden, and saving the answer. */
+    checks: () => Promise<{ answered: string[]; movedOn: string | null }>;
+    riddenToday: () => Promise<boolean>;
+    /** The block can start a week later: no race, and it stays in the present. */
+    canDelay: () => Promise<boolean>;
+    saveCheck: (view: MoveView | null, weekEnd: string, answer: string) => Promise<void>;
     last: () => Promise<{ view: MoveView; undo: () => Promise<void> } | null>;
   };
   coachStore: CoachStore;

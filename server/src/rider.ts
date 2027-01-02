@@ -1,5 +1,5 @@
 // Load the rider's plan context from the database and Intervals.icu (used by every job).
-import { activeFlag, shiftCadence, unrecordedDays, unrecordedFitness, withRampFrom, addDays, daysBetween, assessReadiness, type HealthFlag, returnRamp, shiftedStart, stepFitness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
+import { activeFlag, buildHours, isApproach, isRiderType, maxRise, type RiderStyle, shapeWeeks, shiftCadence, unrecordedDays, unrecordedFitness, withRampFrom, addDays, daysBetween, assessReadiness, type HealthFlag, returnRamp, shiftedStart, stepFitness, type Cadence, buildSession, clampParams, buildSkeleton, fitToAvailability, loadingRunForAge, plannedSkeleton, type Readiness, durationS, estimateTss, type GoalType, type GymDay, range, type TrainingEvent, type ValidationContext, weekStart } from "@coach/core";
 import { type Fitness, expandPatterns, kindOfSport, syncedLegLoad, type TrainingPattern, type WellnessDay } from "@coach/core";
 import type { MoveView } from "./advance";
 import type { RiderDb } from "./rider-db";
@@ -69,12 +69,14 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
   const birthYear = Number(profile.data.birth_year ?? 0);
   const loadingRun = loadingRunForAge(birthYear > 1900 ? Number(today.slice(0, 4)) - birthYear : undefined);
   // Cadence decisions already made (a run extended last week stays extended), then today's.
-  let prior: Cadence | null = null;
-  try {
-    prior = (JSON.parse(String(lastReadiness.data?.value ?? "null")) as { cadence?: Cadence } | null)?.cadence ?? null;
-  } catch {
-    prior = null;
-  }
+  const was = ((): { cadence?: Cadence; style?: string; hours?: Record<string, number> } | null => {
+    try {
+      return JSON.parse(String(lastReadiness.data?.value ?? "null"));
+    } catch {
+      return null;
+    }
+  })();
+  let prior: Cadence | null = was?.cadence ?? null;
   if (prior && move) prior = shiftCadence(prior, move.weeks);
   const blockStart = (block?.start_date as string | undefined) ?? weekStart(today);
   const planned = plannedSkeleton({
@@ -85,7 +87,7 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
     ...(block?.goals?.target_date ? { eventDate: block.goals.target_date } : {}),
   }, addDays(today, 28), today, cadenceState, prior);
   const planSkeleton = planned.skeleton;
-  if (!opts.returning && !move) void db.from("app_state").upsert({ key: "cursor:readiness", value: JSON.stringify({ at: today, ...readiness, loadingRun, ...(planned.cadence ? { cadence: planned.cadence } : {}) }), updated_at: new Date().toISOString() }).then(() => undefined, () => undefined);
+  const style: RiderStyle | null = isRiderType(profile.data.rider_type) ? { type: profile.data.rider_type, approach: isApproach(profile.data.approach) ? profile.data.approach : "balanced" } : null;
 
   const week: number[] = [75, 90, 90, 90, 60, 240, 180];
   for (const a of avail.data ?? []) week[a.weekday] = a.max_minutes;
@@ -95,7 +97,7 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
   for (const o of overrides.data ?? []) availability[o.date as string] = o.max_minutes as number; // one-off day changes win
   // The plan uses the time the rider has (JOIN/TrainerRoad style): each week's hours come from
   // their availability; the block's own recommendation stays on each week for display.
-  const skeleton = fitToAvailability(planSkeleton, availability);
+  const fitted = fitToAvailability(planSkeleton, availability);
   // Non-bike training: the rider's routine for this part of the season, plus what Intervals.icu
   // synced (an unplanned gym session or run still keeps the next day's riding sensible).
   const patterns = ((gym.data ?? []) as GymRow[]).map(patternOfRow);
@@ -183,6 +185,15 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
   const history = range(addDays(today, -42), 42).map((d) => ({ date: d, minutes: byDay.get(d)?.minutes ?? 0, tss: byDay.get(d)?.tss ?? 0, hadKey: !estimatedDays.has(d) && hadKey(d), ...(estimatedDays.has(d) ? { estimated: true } : {}) }));
 
   const w = (wellnessLog as Awaited<ReturnType<IntervalsClient["wellness"]>>).filter((x) => x.ctl !== undefined).at(-1);
+  const ctl = Math.max(w?.ctl ?? 0, floor.ctl) + extra.ctl;
+  // The rider's type sets how many hours and hard sessions each week asks for, building from what they
+  // really ride (ridertype.ts). This week's figure is kept once worked out, so it doesn't drift.
+  const styleKey = style ? `${style.type}/${style.approach}` : undefined;
+  const settled = !move && !opts.returning && styleKey && was?.style === styleKey ? was.hours?.[weekStart(today)] : undefined;
+  const hours = style ? buildHours(fitted, { style, today, history, ctl, ramp: returnRamp(healthFlags, today), ...(settled !== undefined ? { prior: settled } : {}) }) : null;
+  const skeleton = shapeWeeks(fitted, style, hours);
+  // The app builds its own copy of the block from these decisions, so both show the same weeks.
+  if (!opts.returning && !move) void db.from("app_state").upsert({ key: "cursor:readiness", value: JSON.stringify({ at: today, ...readiness, loadingRun, ...(planned.cadence ? { cadence: planned.cadence } : {}), ...(hours ? { style: styleKey, hours } : {}) }), updated_at: new Date().toISOString() }).then(() => undefined, () => undefined);
 
   return {
     ftp: profile.data.ftp_w,
@@ -200,7 +211,8 @@ export async function loadRider(db: RiderDb, intervals: IntervalsClient, today: 
       healthFlags,
       history,
       indoorDays: (indoor.data ?? []).map((r) => String(r.date)),
-      ctl: Math.max(w?.ctl ?? 0, floor.ctl) + extra.ctl,
+      ctl,
+      ...(style ? { maxRise: maxRise(style) } : {}),
       atl: Math.max(w?.atl ?? 0, floor.atl) + extra.atl,
       // Amber only changes today and tomorrow, so it applies when planning from today.
       ...(t === today ? { readiness } : {}),

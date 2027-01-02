@@ -1,9 +1,9 @@
 // Off sick or injured, and coming back: one card on Today (and in Settings) that says what the plan
 // is doing about it, and starts the graded return. The return itself is worked out on the server.
 
-import { activeFlag, addDays, returnRamp, stageMinutes, stageOn } from "@coach/core";
+import { activeFlag, addDays, type ReturnAnswer, returnCheckDue, returnRamp, stageMinutes, stageOn } from "@coach/core";
 import { useCallback, useEffect, useState } from "react";
-import { previewReturn, type ReturnOutline, startReturn, type WeeklyReview, weeklyReview } from "../coachApi";
+import { answerReturnCheck, previewReturn, type ReturnCheck, returnCheck, type ReturnOutline, startReturn, type WeeklyReview, weeklyReview } from "../coachApi";
 import { cue } from "../cue";
 import { type App, sessionName } from "../state";
 import { Sheet } from "./Sheet";
@@ -18,7 +18,8 @@ export function HealthCard({ app, onMessage }: { app: App; onMessage: (m: string
   const [open, setOpen] = useState(false);
   const flag = activeFlag(ctx.healthFlags);
   const ramp = returnRamp(ctx.healthFlags, today);
-  const stage = stageOn(ramp, today);
+  // A week repeated from tomorrow (today was already ridden) shows as that week from now.
+  const stage = stageOn(ramp, today) ?? (ramp ? 0 : null);
   if (flag) {
     return (
       <article className="card">
@@ -85,6 +86,56 @@ function ReturnSheet({ app, onClose, onDone }: { app: App; onClose: () => void; 
       <div className="banner">After a head injury, a broken bone, surgery, chest symptoms or a fever, get a doctor or physio to clear you first. This app can't judge that.</div>
       {error && <div className="warn-text" role="alert">{error}</div>}
     </Sheet>
+  );
+}
+
+const ANSWERS: { id: ReturnAnswer; name: string; then: string }[] = [
+  { id: "easy", name: "Easy", then: "Carry on" },
+  { id: "right", name: "About right", then: "Carry on" },
+  { id: "tough", name: "Tough", then: "Repeat the week" },
+  { id: "hurt", name: "Something hurt", then: "Ease back a week" },
+];
+
+/** For three days after each week of a return: one tap on how it went, which decides what's next. */
+export function ReturnCheckCard({ app, onMessage }: { app: App; onMessage: (m: string) => void }) {
+  const { ctx, today } = app.derived;
+  const [due, setDue] = useState<ReturnCheck | null>(null);
+  const [busy, setBusy] = useState<ReturnAnswer | null>(null);
+  const maybe = app.auth === "signed_in" && returnCheckDue(ctx.healthFlags, today, []) !== null;
+  useEffect(() => {
+    setDue(null);
+    if (maybe) void returnCheck().then((r) => setDue(r.due)).catch(() => undefined);
+  }, [maybe, today]);
+  if (!due) return null;
+  const answer = async (a: ReturnAnswer) => {
+    setBusy(a);
+    try {
+      const r = await answerReturnCheck(a, due.end);
+      cue(r.ok ? "confirm" : "tick");
+      onMessage(`${r.message ?? "That couldn't be saved."}${r.changed ? ` ${app.words.sync} to update your ${app.words.unit}.` : ""}`);
+      if (r.ok) setDue(null);
+      if (r.changed) await app.reload();
+    } catch {
+      onMessage("Couldn't reach the server. Try again in a minute.");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <article className="card arrive" aria-busy={busy !== null}>
+      <div className="section-head">
+        <span style={{ fontWeight: 700, fontSize: 17 }}>How did week {due.week} back go?</span>
+        <span className="small">{due.week} of {due.weeks}</span>
+      </div>
+      <div className="return-answers">
+        {ANSWERS.map((a) => (
+          <button key={a.id} className="btn press" disabled={busy !== null} onClick={() => answer(a.id)}>
+            <span>{a.name}</span>
+            <span className="small">{busy === a.id ? "Saving…" : due.week === 1 && a.id === "hurt" ? "Repeat the week" : a.then}</span>
+          </button>
+        ))}
+      </div>
+    </article>
   );
 }
 

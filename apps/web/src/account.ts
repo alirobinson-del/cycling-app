@@ -19,6 +19,8 @@ export interface Connection {
   athlete?: { ftp: number | null; weightKg: number | null; maxHr: number | null; links: Record<Device, { rides: boolean; workouts: boolean }> };
   rides?: number;
   hidden?: number;
+  /** Hours in a typical good week, from those rides. */
+  hours?: number | null;
 }
 
 export interface Guest {

@@ -263,6 +263,37 @@ describe.skipIf(!REST || !PG)("two riders", () => {
     expect(everything(A)).toBe(before);
   }, 30_000);
 
+  it("plans for the rider's type once they choose one, and asks how each week back went", async () => {
+    const before = everything(A);
+    const hours = () => JSON.parse(sql(`select value from app_state where user_id='${B}' and key='cursor:readiness'`)) as { style?: string; hours?: Record<string, number> };
+    expect(hours().style).toBeUndefined();
+    expect(await coach({ action: "rider-type" }, B)).toMatchObject({ suggested: "new" }); // two short rides in a month
+    expect((await asUser(B, `profile?user_id=eq.${B}`, { method: "PATCH", body: JSON.stringify({ rider_type: "pro" }) })).status).toBe(400);
+    expect((await asUser(B, `profile?user_id=eq.${B}`, { method: "PATCH", body: JSON.stringify({ rider_type: "regular", approach: "gentle", rider_type_set_on: today }) })).status).toBe(200);
+    await coach({ action: "replan" }, B);
+    await work(B);
+    expect(sql(`select string_agg(last_error, ',') from jobs where user_id='${B}' and last_error is not null and kind='plan-horizon'`)).toBe("");
+    expect(hours().style).toBe("regular/gentle");
+    // Far less than the 10.75 hours free, because that's what they ride.
+    expect(hours().hours![weekStart(today)]).toBeLessThan(6);
+    expect((await coach({ action: "readiness" }, B)).hours).toEqual(hours().hours);
+
+    // Off for twelve days, back eight days ago: week 1 has just ended.
+    expect((await coach({ action: "return-check" }, B)).due).toBeNull();
+    sql(`insert into health_flags(user_id,kind,started_at,cleared_at) values('${B}','injured','${addDays(today, -20)}','${addDays(today, -8)}')`);
+    const { due } = await coach({ action: "return-check" }, B);
+    expect(due).toMatchObject({ week: 1, end: addDays(today, -2) });
+    expect(await coach({ action: "return-check", answer: "great", end: due.end }, B)).toMatchObject({ ok: false });
+    const r = await coach({ action: "return-check", answer: "tough", end: due.end }, B);
+    expect(r, JSON.stringify(r)).toMatchObject({ ok: true, changed: true });
+    expect(sql(`select ramp_from >= '${today}' from health_flags where user_id='${B}' and ramp_from is not null`)).toBe("t");
+    expect((await coach({ action: "return-check" }, B)).due).toBeNull();
+    expect(await (await asUser(B, "return_checks?select=answer")).json()).toEqual([{ answer: "tough" }]);
+    expect(await (await asUser(A, "return_checks?select=answer")).json()).toEqual([]);
+    expect((await asUser(B, "return_checks", { method: "POST", body: JSON.stringify({ user_id: B, week_end: today, answer: "easy", made_on: today }) })).status).toBe(403);
+    expect(everything(A)).toBe(before);
+  }, 60_000);
+
   it("keeps the owner's run going when the guest's Intervals.icu fails", async () => {
     icu["guest-key-000"]!.down = true;
     for (const id of [A, B]) sql(`insert into jobs(user_id,kind,dedupe_key) values('${id}','poll-activities','fail-test')`);

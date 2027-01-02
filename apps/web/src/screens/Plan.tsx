@@ -60,6 +60,9 @@ function BlockOutlook({ app, onMessage }: { app: App; onMessage: (m: string) => 
         <span className="small">week {ahead[0]!.weekNo} of {block.length}</span>
       </div>
       <p className="small" style={{ margin: "0 0 10px" }}>{GOAL_PROFILES[app.settings.plan.goal].method}</p>
+      {app.settings.rider && ahead[0]!.fullHours !== undefined && (
+        <p className="small" style={{ margin: "0 0 10px" }}>Hours build from what you've been riding, up to the {hrs(ahead[0]!.fullHours * 60)} you have. Easier weeks are shorter.</p>
+      )}
       {block[0]?.emphasis && (
         <p className="small" style={{ margin: "0 0 10px" }}>
           <span style={{ color: "var(--text)", fontWeight: 600 }}>
@@ -152,7 +155,7 @@ function Horizon({ app, open }: { app: App; open: (v: "catalogue" | "week" | "ev
     <main className="screen">
       <header className="section-head" style={{ alignItems: "center" }}>
         <div>
-          <div className="eyebrow">{goalName(settings.plan.goal)}, {settings.plan.hours} h a week</div>
+          <div className="eyebrow">{goalName(settings.plan.goal)}{settings.rider ? "" : `, ${settings.plan.hours} h a week`}</div>
           <h1 className="title">Next 14 days</h1>
         </div>
         <button className="btn press" style={{ minHeight: 44, padding: "0 14px", borderRadius: 14 }} onClick={() => { cue("tick"); open("setup-menu"); }}>Plan setup</button>
@@ -239,7 +242,7 @@ function SetupMenu({ app, onBack, open }: { app: App; onBack: () => void; open: 
       <Back onBack={onBack} label="Plan" />
       <h1 className="title">Plan setup</h1>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {row("Goal and block", `${goalName(settings.plan.goal)}, ${settings.plan.hours} h a week`, "catalogue")}
+        {row("Goal and block", `${goalName(settings.plan.goal)}${settings.rider ? "" : `, ${settings.plan.hours} h a week`}`, "catalogue")}
         {row("My usual week", `${weekly.toFixed(1)} h available, ${settings.gym.length ? `${settings.gym.length} off-bike ${settings.gym.length === 1 ? "session" : "sessions"}` : "no off-bike training"}`, "week")}
         {row("Races and group rides", upcoming ? `${upcoming} coming up` : "None booked", "event")}
       </div>

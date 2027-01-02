@@ -1,6 +1,6 @@
 // account Edge Function logic: invites, joining, connecting Intervals.icu, and the owner's rider
 // list. Joining needs a one-time invite from the owner; public sign-up stays off in Supabase.
-import { addDays, type Device } from "@coach/core";
+import { addDays, daysBetween, type Device, typicalHours } from "@coach/core";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { checkClaudeKey } from "./anthropic";
 import { kickWorker } from "./coach-handler";
@@ -23,12 +23,16 @@ export interface Connection {
   /** Rides the app can read in the last six weeks, and ones Strava's terms keep from it. */
   rides: number;
   hidden: number;
+  /** Hours in a typical good week, from those rides (null = none seen). */
+  hours: number | null;
 }
 
 async function look(client: IntervalsClient, today: string): Promise<{ id: string; seen: Connection }> {
   const [a, acts] = await Promise.all([client.athlete(), client.activities(addDays(today, -42), today)]);
   const { id, ...athlete } = readAthlete(a);
-  return { id, seen: { athlete, rides: acts.filter((x) => /Ride/.test(x.type ?? "")).length, hidden: acts.filter((x) => !x.type).length } };
+  const rides = acts.filter((x) => /Ride/.test(x.type ?? ""));
+  const weeks = [0, 1, 2, 3, 4, 5].map((k) => rides.filter((x) => { const ago = daysBetween(String(x.start_date_local).slice(0, 10), today); return ago >= 7 * k && ago < 7 * k + 7; }).reduce((t, x) => t + (x.moving_time ?? 0), 0) / 3600);
+  return { id, seen: { athlete, rides: rides.length, hidden: acts.filter((x) => !x.type).length, hours: rides.length ? Math.round(typicalHours(weeks) * 2) / 2 : null } };
 }
 
 /** Garmin unless Intervals.icu only talks to a Wahoo. */

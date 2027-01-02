@@ -7,7 +7,7 @@ import {
   legLoadOf,
   addDays,
   GOAL_PROFILES,
-  keysFor,
+  keysOf,
   EMPHASIS_NAMES,
   taperWindows,
   softenForReadiness,
@@ -220,7 +220,7 @@ export function userMessage(r: PlanRequest, open: string[]): string {
     goal_profile: {
       method: p.method,
       ...(emphasis ? { block_emphasis: EMPHASIS_NAMES[emphasis] } : {}),
-      keys: Object.fromEntries(phases.map((ph) => [ph, keysFor(r.goal, ph, emphasis).map((k) => `${k.role ?? "A"}: ${k.id}`)])),
+      keys: Object.fromEntries(phases.map((ph) => [ph, keysOf(r.goal, { type: ph, ...(emphasis ? { emphasis } : {}), ...(weeks.find((w) => w.type === ph)?.thresholdOnly ? { thresholdOnly: true } : {}) }).map((k) => `${k.role ?? "A"}: ${k.id}`)])),
       ...(weeks.some((w) => w.type === "taper" || w.type === "race" || w.taperFrom) ? { taper_sessions: p.taperKeys.map((k) => k.id) } : {}),
     },
     week_of_block: `${r.skeleton.find((w) => w.start === thisWeek)?.weekNo ?? 1} of ${blockOf(r.skeleton, r.today).length}`,
@@ -240,6 +240,7 @@ export function userMessage(r: PlanRequest, open: string[]): string {
     commute_available: r.commuteDays ?? [],
     required_sessions: r.required ?? [],
     situation: r.situation ?? null,
+    rider_type: weeks.some((w) => w.thresholdOnly) ? "new to hard training: threshold sessions only, no VO2 or sprints as key sessions" : null,
     rider_notes: r.memory ?? [],
   };
   const empty = (v: unknown) => v === null || v === undefined || (Array.isArray(v) && v.length === 0);
@@ -354,6 +355,9 @@ export async function planWithClaude(llm: PlannerLlm | null, r: PlanRequest, opt
       for (const d of parsed.days) {
         if (!open.includes(d.date)) continue; // fixed or out-of-range dates are ignored
         if (d.session === "rest") continue;
+        // New riders' hard sessions are controlled threshold work, whatever Claude picked.
+        const system = LIBRARY_BY_ID[d.session]?.energySystem;
+        if (r.skeleton.find((w) => w.start === weekStart(d.date))?.thresholdOnly && LIBRARY_BY_ID[d.session]?.isKey && system !== "threshold") Object.assign(d, { session: "threshold-5x6", params: [], reason: PURPOSE["threshold-5x6"]?.why ?? "Controlled threshold work." });
         const params = Object.fromEntries(d.params.map((p) => [p.name, p.value]));
         const filled = fillReason(d.reason, f, { libraryId: d.session, params });
         // A stray number in a reason ("zone 2") isn't worth another round trip: use the

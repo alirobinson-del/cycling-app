@@ -4,7 +4,7 @@
 import type { Difficulty, Fitness } from "@coach/core";
 import type { RideFacts } from "@coach/core";
 import type { RiderDb } from "./rider-db";
-import { clampParams, decayLevels, DEFAULT_LEVELS, type Levels, type System } from "@coach/core";
+import { clampParams, decayLevels, isRiderType, startLevels, type Levels, type System } from "@coach/core";
 import type { FtpSuggestion, Job, LevelEntry, PlanChange, Store, StoredActivity, CrossTrainingActivity, LoggedProjection, StoredSession, UsageRow } from "./store";
 
 type Row = Record<string, unknown>;
@@ -256,7 +256,9 @@ export class SupabaseStore implements Store {
 
   async levels(today?: string): Promise<Levels> {
     const r = this.check(await this.db.from("progression").select("levels").maybeSingle()) as Row | null;
-    const levels = { ...DEFAULT_LEVELS, ...((r?.levels as Partial<Levels>) ?? {}) };
+    // Nothing scored yet: progression starts where the rider's type says.
+    const type = r ? null : ((await this.db.from("profile").select("rider_type").maybeSingle()).data as Row | null)?.rider_type;
+    const levels = { ...startLevels(isRiderType(type) ? type : null), ...((r?.levels as Partial<Levels>) ?? {}) };
     if (!today) return levels;
     const log = this.check(await this.db.from("progression_log").select("system, date").order("date", { ascending: false }).limit(200)) as Row[];
     const last: Partial<Record<System, string>> = {};

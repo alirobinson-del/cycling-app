@@ -41,6 +41,9 @@ export interface ValidationContext {
   /** Fitness and fatigue at the start of `today` (from Intervals.icu). */
   ctl: number;
   atl: number;
+  /** Fitness gain in a loading week worth a warning, from the rider's type (ridertype.ts); 5 without one.
+   * Their planned hours stay under it; only a rider's own choices go over, up to the limit of 8. */
+  maxRise?: number;
   /** Today's readiness (readiness.ts): amber turns the next key session into easy riding. */
   readiness?: Readiness;
   /** Days the rider will ride indoors on the trainer (rule 16). */
@@ -299,7 +302,11 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     const keys = weekDays.reduce((t, x) => t + keysOn(x), 0);
 
     // Rule 3: weekly key budget by week type.
-    if (keys > KEY_MAX_BY_TYPE[sk.type]) fail(3, `${keys} key sessions in a ${sk.type} week (max ${KEY_MAX_BY_TYPE[sk.type]})`, ws);
+    const keyMax = Math.min(KEY_MAX_BY_TYPE[sk.type], sk.keyMax ?? Infinity);
+    // The rider type's lower limit is about what gets planned: hard riding already done, or a race
+    // they've entered, is theirs to choose and doesn't make the rest of the week invalid.
+    const plannedKeys = weekDays.some((d) => (days.get(d)?.sessions ?? []).some((s) => LIBRARY_BY_ID[s.libraryId]?.isKey));
+    if (keys > keyMax && (plannedKeys || keys > KEY_MAX_BY_TYPE[sk.type])) fail(3, `${keys} hard sessions in a ${sk.type} week (max ${keyMax}${keyMax < KEY_MAX_BY_TYPE[sk.type] ? " for your rider type, which you can change in Settings" : ""})`, ws);
 
     // Rule 4: middle zone ≤ 25% and phase bands ±5 points.
     if (load.minutes > 0) {
@@ -343,13 +350,16 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
     // how fast load really climbs.
     const refMinutes = ref ? (refKnown ? Math.max(weekMinutes(ref.start), ref.targetHours * 60) : ref.targetHours * 60) : sk.targetHours * 60;
     const mins = weekMinutes(ws);
-    if (LOADING.includes(sk.type) && ref && mins > refMinutes * 1.1 + 1) fail(6, `Week is ${(mins / 60).toFixed(1)} h, over 10% above the reference week (${(refMinutes / 60).toFixed(1)} h)`, ws);
+    // Hours that build from recent riding (ridertype.ts) are a target, not a ceiling: the rider can
+    // still add time up to what they have, and rule 1 guards how fast fitness really climbs.
+    const loadRef = ref?.fullHours ? Math.max(refMinutes, ref.fullHours * 60) : refMinutes;
+    if (LOADING.includes(sk.type) && ref && mins > loadRef * 1.1 + 1) fail(6, `Week is ${(mins / 60).toFixed(1)} h, over 10% above the reference week (${(loadRef / 60).toFixed(1)} h)`, ws);
     // A recovery week the rider keeps at full hours (easyVolume) takes the load out instead:
     // nothing above tempo beyond its one light key session, and little middle-zone time.
     if (sk.type === "recovery" && sk.easyVolume) {
       const hard = load.minutes > 0 ? (100 * (load.zones.mid + load.zones.high)) / load.minutes : 0;
       if (ws >= ctx.today && hard > 10) fail(9, `Easy recovery week has ${hard.toFixed(0)}% of its time at tempo or harder (max 10%)`, ws);
-    } else if (sk.type === "recovery" && mins > refMinutes * 0.7 + 1) fail(9, `Recovery week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 70%)`, ws);
+    } else if (sk.type === "recovery" && mins > refMinutes * (sk.fullHours ? 0.8 : 0.7) + 1) fail(9, `Recovery week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max ${sk.fullHours ? 80 : 70}%)`, ws);
     if (sk.type === "taper" && mins > refMinutes * 0.6 + 1) fail(10, `Taper week at ${Math.round((100 * mins) / refMinutes)}% of reference volume (max 60%)`, ws);
 
     // Rule 11: long ride when the week is 12 h or more. Only real riding counts: estimated days
@@ -369,7 +379,7 @@ export function validate(plan: PlannedSessionInput[], ctx: ValidationContext): V
         const loadingBetween = ctx.skeleton.filter((w) => w.start > ref.start && w.start <= ws && LOADING.includes(w.type)).length || 1;
         const rise = endCtl - refCtl;
         if (rise > 8 * loadingBetween) fail(1, `CTL rise ${rise.toFixed(1)} exceeds ceiling`, ws);
-        else if (rise > 5 * loadingBetween) warn(1, `CTL rise ${rise.toFixed(1)} above the default of 5 a week`, ws);
+        else if (rise > (ctx.maxRise ?? 5) * loadingBetween) warn(1, `CTL rise ${rise.toFixed(1)} above the usual ${ctx.maxRise ?? 5} a week`, ws);
         const prevEnd = ctlByDate.get(addDays(ws, -1)) ?? ctx.ctl;
         const weekRise = endCtl - prevEnd;
         consecutiveAbove6 = weekRise > 6 ? consecutiveAbove6 + 1 : 0;
